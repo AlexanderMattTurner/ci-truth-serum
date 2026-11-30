@@ -1,0 +1,10 @@
+overrides:
+  # GHSA-r7fv-28h4-cvq7, GHSA-gfr2-rv44-r23c: quadratic-time rendering in markdown-it
+  # markdownlint-cli2 pins 15.0.1; override to pick up the DoS patches.
+  markdown-it: ">=15.0.3"
+  # GHSA-r4xh-jqrq-34v2: quadratic-time parse() in smol-toml
+  # markdownlint-cli2 pins 1.8.0; override to pick up the patch.
+  smol-toml: ">=1.8.1"
+  # GHSA-2g4f-4pwh-qvx6: ReDoS via $data option in ajv
+  # @stryker-mutator/core pins ~8.17.1; 8.18.0 patches the ReDoS without breaking changes.
+  ajv: ">=8.18.0"
