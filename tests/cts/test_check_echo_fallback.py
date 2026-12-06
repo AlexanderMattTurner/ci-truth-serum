@@ -1,13 +1,16 @@
-"""Tests for ci_truth_serum/check_echo_fallback.py — the lint that bans `|| echo` /
-`|| printf` fallbacks which convert a failure into a benign parseable string
-(inside command substitutions, and as unaborted bare statements).
+"""Tests for ci_truth_serum/check_echo_fallback.py — the lint that bans an
+`|| echo` / `|| printf` fallback whose output a command substitution captures,
+so the fallback text becomes the value of the failed command.
 
 Drives ``violations()`` for the rules and ``main()`` for the argv/exit-code
 contract. The detector reads the bash grammar, so the cases below pin the
 STRUCTURAL verdicts a text scan gets wrong: the idiom quoted inside a message
-string, written in a heredoc body, or captured only to be handed to another
-command is not executed code that fakes a value.
+string, written in a heredoc body, standing outside every substitution, or
+redirected away from the capture is not a fallback that fakes a value.
 """
+
+import runpy
+import sys
 
 import pytest
 
@@ -34,16 +37,61 @@ def test_fallback_inside_substitution_is_flagged(src: str) -> None:
     assert mod.violations(src) == [1]
 
 
-# ── flagged: bare statement that narrates but does not abort ─────────────
+# ── a fallback outside every substitution produces no value ───────────────
 @pytest.mark.parametrize(
     "src",
     [
+        # narrated on the script's stdout, aborting or not
         'do_deploy || echo "deploy failed"\n',
         'make test || printf "tests failed"\n',
+        'cmd || echo "x" && exit 1\n',
+        'cmd || echo "x"; exit 1\n',
+        "f() { cmd || echo x; return 1; }\n",
+        'cmd || echo "x"\nexit 1\n',
+        # written to a file or discarded
+        'cmd || echo "x" >/dev/null\n',
+        'cmd || echo "x" > out.txt\n',
+        'cmd || echo "x" >> out.txt\n',
+        'cmd || echo "x" 2>&1\n',
+        # the substitution is the LEFT operand; the fallback stands outside it
+        "v=$(cmd) || echo 0\n",
+        'test "$(cmd)" || echo 0\n',
+        # a `>(…)` process writes to the script's own stdout
+        "tee >(cmd || echo x) <in\n",
     ],
 )
-def test_bare_unaborted_fallback_is_flagged(src: str) -> None:
-    assert mod.violations(src) == [1]
+def test_fallback_outside_a_capture_is_not_flagged(src: str) -> None:
+    assert mod.violations(src) == []
+
+
+# ── the real shapes this contract was drawn on ────────────────────────────
+# turntrout.com `.hooks/timestamp-worker.sh`, opt-out annotations removed.
+_TIMESTAMP_WORKER = """\
+rotate_log() {
+  if [ -f "$log_file" ] && [ "$(wc -c 2>/dev/null <"$log_file" || echo 0)" -gt 1048576 ]; then
+    mv -f "$log_file" "$log_file.1"
+  fi
+}
+acquire_lock() {
+  oldpid="$(cat "$lockdir/pid" 2>/dev/null || echo "")"
+}
+has_unpushed() {
+  local n
+  n="$(git -C "$timestamps_repo" rev-list --count origin/master..HEAD 2>/dev/null || echo 0)"
+  [ "${n:-0}" -gt 0 ]
+}
+process_queue() {
+  while IFS= read -r hash; do
+    stamp_one "$hash" || printf '%s\\n' "$hash" >>"$failed"
+  done <"$work"
+}
+"""
+
+
+def test_timestamp_worker_flags_only_the_captured_fallbacks() -> None:
+    """The test, the assignment and the `local`-then-assign capture feed a
+    value; the retry record on line 16 goes to a file."""
+    assert mod.violations(_TIMESTAMP_WORKER) == [2, 7, 11]
 
 
 # ── legitimate corpus: ZERO findings ─────────────────────────────────────
@@ -83,7 +131,7 @@ def test_opt_out_line_above() -> None:
 
 
 def test_multiple_violations_report_each_line() -> None:
-    src = 'a=$(x || echo "1")\n:\nb || echo "2"\n'
+    src = 'a=$(x || echo "1")\n:\nb=$(y || echo "2")\n'
     assert mod.violations(src) == [1, 3]
 
 
@@ -99,6 +147,19 @@ def test_main_clean_file_exits_zero(tmp_path) -> None:
     p = tmp_path / "s.sh"
     p.write_text('cmd || { echo "failed" >&2; exit 1; }\n', encoding="utf-8")
     assert mod.main([str(p)]) == 0
+
+
+def test_the_script_entry_point_exits_with_the_finding_status(
+    tmp_path, monkeypatch
+) -> None:
+    """Run as a script, the module hands argv to `main` and exits with its
+    status, so a finding fails the hook."""
+    p = tmp_path / "s.sh"
+    p.write_text('v=$(cmd || echo "error")\n', encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["check_echo_fallback", str(p)])
+    with pytest.raises(SystemExit) as done:
+        runpy.run_path(mod.__file__, run_name="__main__")
+    assert done.value.code == 1
 
 
 def test_main_reports_pathological_input_loudly(tmp_path, capsys) -> None:
@@ -118,13 +179,13 @@ def test_idiom_quoted_in_a_message_string_is_not_code(printer: str) -> None:
     """A `string` argument holds no commands, so the printing command needs no
     enumeration — which is the point, since a project's own logger names are
     unenumerable."""
-    assert mod.violations(f'{printer} "cmd || echo failed fakes a value"\n') == []
+    assert mod.violations(f'{printer} "v=$(cmd || echo failed)"\n') == []
 
 
 def test_the_same_idiom_outside_the_message_string_still_fires() -> None:
     """Positive marker for the case above: the string is what excuses it, not the
     words inside it."""
-    assert mod.violations('gb_warn "msg"\ncmd || echo "failed"\n') == [2]
+    assert mod.violations('gb_warn "msg"\nv=$(cmd || echo "failed")\n') == [2]
 
 
 # ── a heredoc body is data ────────────────────────────────────────────────
@@ -182,68 +243,63 @@ def test_capture_that_becomes_an_argument_is_not_flagged(src: str) -> None:
         # only the OUTER capture is the script's own value; the inner one is an
         # argument of the echo that prints it
         'v=$(cmd || echo "$(inner || echo deep)")\n',
+        # a `>(…)` process writes to the stdout of the capture around it
+        "v=$(tee >(cmd || echo x) <in)\n",
+        # piped on inside the capture, so the fallback text still shapes the value
+        "v=$( (cmd || echo 0) | tr -d ' ')\n",
     ],
 )
 def test_capture_the_script_itself_takes_is_flagged(src: str) -> None:
     assert mod.violations(src) == [1]
 
 
-# ── stderr redirects and aborts, read off the grammar ─────────────────────
+# ── redirects inside the capture, replayed in the order bash applies them ──
 @pytest.mark.parametrize(
     "src",
     [
-        'cmd || echo "x" 1>&2\n',
-        'cmd || echo "x" >& 2\n',
-        'cmd || echo "x" > /dev/stderr\n',
-        'cmd || echo "x" >> /dev/stderr\n',
+        'v=$(cmd || echo "x" 1>&2)\n',
+        'v=$(cmd || echo "x" >& 2)\n',
+        'v=$(cmd || echo >&2 "x")\n',
+        'v=$(cmd || echo "x" > /dev/stderr)\n',
+        'v=$(cmd || echo "x" >> /dev/stderr)\n',
         # narrated on stderr, then the statement continues
-        'cmd || echo "x" >&2 || true\n',
+        'v=$(cmd || echo "x" >&2 || true)\n',
         # the redirect sits on the enclosing block, so it still applies
-        '{ cmd || echo "x"; } >&2\n',
-        '( cmd || echo "x" ) >&2\n',
-        '[[ -n "$pin" ]] || echo "WARNING: may differ from CI." >&2\n',
+        'v=$({ cmd || echo "x"; } >&2)\n',
+        'v=$( ( cmd || echo "x" ) >&2)\n',
+        'v=$(other && { cmd || echo "x"; } >&2)\n',
+        # a file, the null device, a closed stream, or a descriptor the
+        # capture does not own
+        'v=$(cmd || echo "x" >/dev/null)\n',
+        'v=$(cmd || echo "x" 1>/dev/null)\n',
+        'v=$(cmd || echo "x" > out.txt)\n',
+        'v=$(cmd || echo "x" >> out.txt)\n',
+        'v=$(cmd || echo "x" &> out.txt)\n',
+        'v=$(cmd || echo "x" >&-)\n',
+        'v=$(exec 3>&1; cmd || echo "x" >&3)\n',
     ],
 )
-def test_stderr_spellings_are_not_flagged(src: str) -> None:
+def test_stdout_sent_away_from_the_capture_is_not_flagged(src: str) -> None:
     assert mod.violations(src) == []
 
 
 @pytest.mark.parametrize(
     "src",
     [
-        'cmd || echo "x" && exit 1\n',
-        'cmd || echo "x"; exit 1\n',
-        "f() { cmd || echo x; return 1; }\n",
-    ],
-)
-def test_bare_form_that_aborts_is_not_flagged(src: str) -> None:
-    assert mod.violations(src) == []
-
-
-@pytest.mark.parametrize(
-    "src",
-    [
-        'cmd || echo "x"\n',
-        'cmd || echo "x" 2>&1\n',
         'v=$(cmd || echo "x" 2>&1)\n',
-        'cmd || echo "x" 2>f\n',
-        # a file a later read can parse, stdout spelled as a path, or a
-        # failure silenced into /dev/null (no other lint catches that shape)
-        'cmd || echo "x" >/dev/null\n',
-        'cmd || echo "x" 1>/dev/null\n',
-        'cmd || echo "x" > out.txt\n',
-        'cmd || echo "x" >> out.txt\n',
+        'v=$(cmd || echo "x" 2>f)\n',
         'v=$(cmd || echo "x" >/dev/stdout)\n',
+        'v=$(cmd || echo "x" >/dev/fd/1)\n',
+        # the trailing `>f` binds to `b`, the list's last command
+        'v=$(cmd || echo "x" && b >f)\n',
+        'v=$({ cmd || echo "x"; } && b >f)\n',
+        # the block's `2>&1` applies first, so the echo's `>&2` lands on the
+        # capture
+        'v=$({ cmd || echo "x" >&2; } 2>&1)\n',
     ],
 )
-def test_stdout_still_reaching_stdout_is_flagged(src: str) -> None:
+def test_stdout_still_reaching_the_capture_is_flagged(src: str) -> None:
     assert mod.violations(src) == [1]
-
-
-def test_abort_on_a_later_line_does_not_excuse_the_fallback() -> None:
-    """The abort must belong to the fallback's own statement or line — a bare
-    `exit` further down the file recovers nothing at the failure site."""
-    assert mod.violations('cmd || echo "x"\nexit 1\n') == [1]
 
 
 def test_a_comment_inside_the_or_chain_hides_no_fallback() -> None:
@@ -251,10 +307,10 @@ def test_a_comment_inside_the_or_chain_hides_no_fallback() -> None:
     node. Paired with the operator, it read as the operand and the fallback went
     unseen. The shape is agent-glovebox's `app_watch_summary.sh` probe."""
     src = (
-        'awk 1 "$1" 2>/dev/null ||\n'
+        'report="$(awk 1 "$1" 2>/dev/null ||\n'
         "  # a guest with no awk still gets a report\n"
         '  tail -n 40 "$1" 2>/dev/null ||\n'
         "  # the line is the diagnostic\n"
-        '  echo "(neither awk nor tail could read $1)"\n'
+        '  echo "(neither awk nor tail could read $1)")"\n'
     )
     assert mod.violations(src) == [1]

@@ -487,8 +487,8 @@
   types_or: [shell, yaml]
 
 - id: check-echo-fallback
-  name: "opinionated: ban `|| echo` fallbacks that convert a failure into a parseable string"
-  description: '`$(cmd || echo "error")` hands the caller a benign-looking value where a failure happened.'
+  name: "opinionated: ban an `|| echo` fallback whose output a substitution captures as a value"
+  description: '`$(cmd || echo "error")` gives the caller a value that looks normal after a failure. A fallback whose output goes to a file or to stderr passes.'
   entry: python -m ci_truth_serum.check_echo_fallback
   language: python
   types: [shell]
