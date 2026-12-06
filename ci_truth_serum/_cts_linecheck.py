@@ -246,15 +246,22 @@ class CommentMap(dict[int, str]):
     OPENS may be a function that computes the lines. It then runs once, on the
     first read. Most files have no finding and so no opt-out lookup, and for
     Python the computation is a second tokenize, parse and tree walk of the file.
+
+    ANCHORS maps each line that can hold no comment, because it is inside a
+    multi-line value, to the line of the key that owns the value. A YAML reader
+    fills it (``yaml_value_anchors``). A marker for such a line goes above the
+    key, so ``annotation_window`` reads there too.
     """
 
     def __init__(
         self,
         items: Iterable[tuple[int, str]] = (),
         opens: "Iterable[int] | Callable[[], Iterable[int]]" = (),
+        anchors: "Mapping[int, int] | None" = None,
     ) -> None:
         super().__init__(items)
         self._opens = opens
+        self.anchors: Mapping[int, int] = anchors or {}
 
     @property
     def opens(self) -> frozenset[int]:
@@ -271,6 +278,7 @@ def annotation_window(
     start: int,
     end: int | None = None,
     opens: "frozenset[int] | set[int]" = frozenset(),
+    anchors: "Mapping[int, int] | None" = None,
 ) -> list[int]:
     """The 1-based lines that may carry the opt-out for a construct spanning
     START..END (1-based, inclusive; END defaults to START).
@@ -298,12 +306,38 @@ def annotation_window(
     ``CommentMap``). `if  # pin-exempt: …` opens the statement that holds the
     `curl` below it, so its reason covers that `curl`. `- macos-latest  # …`
     closes its entry, so its reason does not cover the sibling entry below.
+
+    A START inside a multi-line YAML value can hold no comment: in `if: >` a
+    `#` is part of the expression. ANCHORS (see ``CommentMap``) names the key
+    that owns such a line, and the key's own window counts too. So the marker
+    goes on the line above the key, or after a block scalar's `>`.
     """
     end = start if end is None else end
     span = range(start, min(end, len(lines)) + 1)
     direct = [start - 1] if start - 1 in opens else []
     candidates = {*comment_block_above(lines, start), *direct, *span}
+    key = (anchors or {}).get(start)
+    if key is not None:
+        candidates.update(annotation_window(lines, key, opens=opens))
     return sorted(n for n in candidates if 1 <= n <= len(lines))
+
+
+def marker_placement(comments: "Mapping[int, str]", lineno: int) -> str:
+    """A sentence that tells the author where the marker for LINENO goes, when
+    LINENO is inside a multi-line YAML value; else "".
+
+    A finding's message says "annotate `# <token>: <reason>`". On a line inside
+    `if: >`, that marker becomes part of the expression and breaks the
+    workflow, so the message has to say where it goes instead.
+    """
+    anchors = comments.anchors if isinstance(comments, CommentMap) else {}
+    key = anchors.get(lineno)
+    if key is None:
+        return ""
+    return (
+        f" Line {lineno} is inside a multi-line value, where a `#` is part of "
+        f"the value: write the marker on the line above the key on line {key}."
+    )
 
 
 class OptOutRead(NamedTuple):
@@ -387,7 +421,8 @@ def annotated_near(
     Under ``audit_opt_outs`` this also records each window line that held it.
     """
     opens = comments.opens if isinstance(comments, CommentMap) else frozenset()
-    window = annotation_window(lines, lineno, span_end, opens)
+    anchors = comments.anchors if isinstance(comments, CommentMap) else None
+    window = annotation_window(lines, lineno, span_end, opens, anchors)
     matcher = annotation_re(token, require_reason)
     audit = _AUDIT.get()
     if audit is None:
@@ -3055,7 +3090,44 @@ def yaml_marker_comments(
             if line.strip()
         ),
         workflow_opening_lines(text, scripts),
+        yaml_value_anchors(text, scripts),
     )
+
+
+def yaml_value_anchors(text: str, scripts: "list[RunScalar]") -> dict[int, int]:
+    """1-based line -> the line of its key, for each line of TEXT inside a
+    multi-line scalar value that can hold no comment.
+
+    In `if: >`, `with: script: |` or a plain value that wraps onto a second
+    line, a `#` is text of the value. A marker written there is not read, and in
+    an expression it breaks the workflow. The key line can hold one: a comment
+    above it, or after a block scalar's indicator. A value in SCRIPTS is a shell
+    script where `#` opens a real comment, so its lines keep their own markers.
+    The key line is where the `:` (or a sequence entry's `-`) sits. A text
+    PyYAML cannot scan has no anchors, so the window stays narrow.
+    """
+    script_starts = {scalar.start for scalar in scripts}
+    anchors: dict[int, int] = {}
+    previous = None
+    try:
+        for token in scan(text):
+            owner, previous = previous, token
+            if not isinstance(token, yaml.tokens.ScalarToken):
+                continue
+            if not isinstance(
+                owner, (yaml.tokens.ValueToken, yaml.tokens.BlockEntryToken)
+            ):
+                continue
+            if token.start_mark.index in script_starts:
+                continue
+            key = owner.start_mark.line + 1
+            last = _last_content_line(text, token.end_mark.index)
+            for line in range(token.start_mark.line + 1, last + 1):
+                if line != key:
+                    anchors[line] = key
+    except yaml.YAMLError:
+        return {}
+    return anchors
 
 
 def workflow_opening_lines(text: str, scripts: "list[RunScalar]") -> frozenset[int]:

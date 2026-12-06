@@ -440,3 +440,27 @@ def test_main_is_silent_and_exits_zero_when_every_grant_is_scoped(
 
     assert ug.main() == 0
     assert "::error" not in capsys.readouterr().out
+
+
+# ── a grant inside a folded value takes its marker above the key ──────────
+_FOLDED = (
+    "on:\n  push:\njobs:\n  j:\n    steps:\n      - uses: x/y@v1\n"
+    "        with:\n          claude_args: >-\n            --allowedTools Read\n"
+)
+
+
+def test_a_grant_inside_a_folded_value_says_where_the_marker_goes(tmp_path):
+    ((line, message),) = _verdict(tmp_path, _FOLDED)
+    assert line == 9
+    assert _is_bare(message)
+    assert message.endswith("write the marker on the line above the key on line 8.")
+
+
+def test_a_marker_above_the_folded_key_opts_the_grant_out(tmp_path):
+    marked = _FOLDED.replace(
+        "          claude_args:",
+        f"          # {ug.READ_OPT_OUT}: the runner holds no secret\n"
+        "          claude_args:",
+    )
+    assert marked != _FOLDED
+    assert _verdict(tmp_path, marked) == []

@@ -397,6 +397,20 @@ A run judges only the entries for the files it read. Pre-commit passes only the 
 
 A new check added to the tier upstream still arrives automatically through the aggregate. You opt out only of the checks you skip on purpose. To keep a check and narrow it, use `files` or `exclude` in `.ci-truth-serum.toml` instead.
 
+### Opt out of one finding
+
+Most findings name their marker, for example `# allow-conclusion-subset: <reason>`. Write the marker in a comment on the line of the finding, or in the comment block directly above it. The reason is required.
+
+In a workflow, a line inside a multi-line value can hold no comment. In `if: >`, a `#` is part of the expression, so a marker there changes the condition or breaks the workflow. For such a line, write the marker on the line above the key, or after the `>` or `|` indicator. The finding message tells you when this applies and gives the line of the key:
+
+```yaml
+# allow-conclusion-subset: only a failure pages the on-call
+if: >
+  github.event.workflow_run.conclusion == 'failure'
+```
+
+A `run:` script is different. It is bash, where a `#` opens a real comment, so a marker inside the script covers its own line.
+
 ### Autofix (opt-in): digest-pin base images
 
 `check-pinned-base-images` can rewrite what it finds. Pass `--fix`, and it resolves the current registry digest of each unpinned `FROM` and appends it, so `FROM node:22` becomes `FROM node:22@sha256:…`. It preserves a `--platform` flag and an `AS <stage>` suffix. The flag is opt-in because `--fix` makes a network call, a Docker Registry v2 manifest lookup. Detection stays offline. The check leaves an image untouched when it cannot resolve the digest, and it never guesses one.

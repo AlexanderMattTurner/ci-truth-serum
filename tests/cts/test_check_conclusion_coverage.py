@@ -815,3 +815,31 @@ def test_a_changed_consumer_alone_does_not_trigger_the_rescan(tmp_path: Path) ->
     result = _run(str(scanner), cwd=tmp_path)
     assert result.returncode == 0
     assert "every tracked consumer" not in result.stderr
+
+
+# ── a gate inside a folded `if: >` takes its marker above the key ─────────
+_FOLDED = _gate(">\n      github.event.workflow_run.conclusion == 'failure'")
+
+
+def test_a_finding_inside_a_folded_value_says_where_the_marker_goes() -> None:
+    (found,) = mod.violations(_FOLDED, WORKFLOW_PATH)
+    assert found[0] == 6
+    assert found[1].endswith(
+        " Line 6 is inside a multi-line value, where a `#` is part of the value: "
+        "write the marker on the line above the key on line 5."
+    )
+
+
+def test_a_finding_on_its_key_line_carries_no_placement_hint() -> None:
+    (found,) = mod.violations(
+        _gate("github.event.workflow_run.conclusion == 'failure'"), WORKFLOW_PATH
+    )
+    assert "multi-line value" not in found[1]
+
+
+def test_a_marker_above_the_folded_key_opts_the_gate_out() -> None:
+    marked = _FOLDED.replace(
+        "    if: >", f"    # {mod.OPT_OUT}: only a failure pages\n    if: >"
+    )
+    assert marked != _FOLDED
+    assert mod.violations(marked, WORKFLOW_PATH) == []

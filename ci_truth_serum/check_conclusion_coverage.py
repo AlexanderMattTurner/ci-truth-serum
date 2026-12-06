@@ -113,6 +113,7 @@ from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
 )
 from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     annotated_near,
+    marker_placement,
     is_python_source,
     is_shell_source,
     unparseable_shell_reason,
@@ -924,7 +925,8 @@ def violations(
         if not missing or annotated_near(physical, group.line, OPT_OUT, comments=said):
             continue
         remedy = _remedy(kind, group, required)
-        found.append((group.line, message(group, missing, remedy)))
+        hint = marker_placement(said, group.line)
+        found.append((group.line, message(group, missing, remedy) + hint))
     return sorted(found)
 
 

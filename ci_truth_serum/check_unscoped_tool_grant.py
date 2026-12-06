@@ -69,6 +69,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     annotated_near,
+    marker_placement,
     strip_yaml_comments,
     workflow_files as _workflow_files,
     yaml_marker_comments,
@@ -206,7 +207,8 @@ def findings(text: str) -> list[tuple[int, str]]:
         for bare, token in _BARE_CLASSES:
             hit = bare.search(scanned)
             if hit and not _opted_out(file_lines, marker_lines, index, token):
-                out.append((index + 1, _bare_message(hit.group("tool"), token)))
+                hint = marker_placement(marker_lines, index + 1)
+                out.append((index + 1, _bare_message(hit.group("tool"), token) + hint))
         inert = _INERT_PATH_RULE.search(scanned)
         if inert:
             out.append((index + 1, _inert_message(inert.group("tool"))))
