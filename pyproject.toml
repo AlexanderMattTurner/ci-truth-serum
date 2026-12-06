@@ -26,6 +26,8 @@ dependencies = [
     "pathspec==1.1.1",
     "dockerfile-parse==2.0.1",
     "identify==2.6.19",
+    # tsconfig.json is JSONC (comments, trailing commas); JSON5 is a superset.
+    "json5==0.17.3",
     "tree-sitter==0.26.0",
     "tree-sitter-bash==0.25.1",
     "tree-sitter-javascript==0.25.0",

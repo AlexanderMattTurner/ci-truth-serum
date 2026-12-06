@@ -614,6 +614,7 @@
   additional_dependencies:
     [
       PyYAML,
+      json5,
       tree-sitter,
       tree-sitter-bash,
       tree-sitter-javascript,
@@ -1024,11 +1025,11 @@
 
 - id: check-relative-imports
   name: "extra: a relative import specifier must resolve to a real file"
-  description: "Node's ESM resolver does no extension guessing and no directory-index fallback, so `./lib-hook-io` for `lib-hook-io.mjs` is ERR_MODULE_NOT_FOUND and a directory target is ERR_UNSUPPORTED_DIR_IMPORT."
+  description: "Node's ESM resolver adds no file extension and reads no directory index, so `./lib-hook-io` for `lib-hook-io.mjs` is ERR_MODULE_NOT_FOUND. The check applies this rule only to an ES module that Node resolves. A tsconfig.json with `bundler` or `node10` resolution turns the rule off for its files."
   entry: python -m ci_truth_serum.check_relative_imports
   language: python
   additional_dependencies:
-    [PyYAML, tree-sitter, tree-sitter-javascript, tree-sitter-typescript]
+    [PyYAML, json5, tree-sitter, tree-sitter-javascript, tree-sitter-typescript]
   types_or: [javascript, jsx, ts, tsx]
 
 - id: check-path-shadowed-interpreter
@@ -1112,6 +1113,7 @@
       PyYAML,
       dockerfile-parse,
       identify,
+      json5,
       pathspec,
       tree-sitter,
       tree-sitter-bash,
@@ -1128,6 +1130,7 @@
     [
       PyYAML,
       identify,
+      json5,
       pathspec,
       tree-sitter,
       tree-sitter-bash,
@@ -1148,6 +1151,7 @@
     [
       PyYAML,
       identify,
+      json5,
       pathspec,
       tree-sitter,
       tree-sitter-bash,
