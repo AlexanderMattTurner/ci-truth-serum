@@ -52,7 +52,6 @@ def test_a_table_names_its_check_by_hook_id_or_module(tmp_path) -> None:
 def test_scope_uses_gitignore_patterns(files, exclude, path, reported) -> None:
     config = mod.CheckConfig(files=files, exclude=exclude)
     assert config.in_scope(path) is reported
-    assert config.scoped is bool(files or exclude)
 
 
 @pytest.mark.parametrize(

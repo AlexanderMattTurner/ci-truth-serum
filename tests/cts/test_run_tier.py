@@ -683,6 +683,15 @@ def test_run_in_process_maps_a_members_exit_code(monkeypatch, code, status):
     assert rt.run_in_process("anything", ["a.py"]) == status
 
 
+def test_a_message_exit_prints_its_message_as_the_interpreter_does(monkeypatch, capsys):
+    def _exit(argv):
+        raise SystemExit("error: the config names no such file")
+
+    _stub_module(monkeypatch, _exit)
+    assert rt.run_in_process("anything", ["a.py"]) == 1
+    assert capsys.readouterr().err == "error: the config names no such file\n"
+
+
 def test_a_raising_member_is_a_failure_and_still_prints_its_traceback(
     monkeypatch, capsys
 ):
@@ -860,6 +869,42 @@ def test_the_parallel_pass_prints_what_the_serial_pass_prints(
     assert len(expected.err.splitlines()) == 28, "the fixture must produce findings"
     assert (parallel_rc, got.out, got.err) == (serial_rc, expected.out, expected.err)
     assert set(parallel) == set(serial) == {"check_bare_mkdir", "check_echo_fallback"}
+
+
+def test_the_parallel_pass_holds_findings_to_the_baseline_as_the_serial_does(
+    tmp_path, monkeypatch, capsys
+):
+    """The gate is pickled into each worker and the tallies are merged back, so
+    a baseline must clear the same findings there as in the serial loop."""
+    monkeypatch.chdir(tmp_path)
+    files = _parallel_tree(tmp_path)
+    members = [("check_bare_mkdir", files), ("check_echo_fallback", files)]
+    recorded = package_rt.Tally()
+    package_rt._run_files(
+        members, files, {}, {}, package_rt.Gate({}, None, update=True), recorded
+    )
+    baseline = {module: dict(paths) for module, paths in recorded.observed.items()}
+    del baseline["check_bare_mkdir"]["s00.sh"]
+    gate = package_rt.Gate({}, baseline)
+    capsys.readouterr()
+
+    serial = package_rt.Tally()
+    serial_rc = package_rt._run_files(members, files, {}, {}, gate, serial)
+    expected = capsys.readouterr()
+
+    pools = _real_pool_spy(monkeypatch)
+    parallel = package_rt.Tally()
+    parallel_rc = package_rt.run_per_file(members, files, {}, {}, gate, parallel)
+    got = capsys.readouterr()
+
+    assert pools == [2], "the pass fell back to the serial loop"
+    assert serial_rc == parallel_rc == 1
+    assert [line for line in got.err.splitlines() if ".sh:" in line] == [
+        f"{files[0]}:1: " + next(iter(recorded.observed["check_bare_mkdir"]["s00.sh"]))
+    ]
+    assert (got.out, got.err) == (expected.out, expected.err)
+    assert parallel.observed == serial.observed == recorded.observed
+    assert parallel.suppressed == serial.suppressed == recorded.suppressed - 1
 
 
 def test_a_worker_that_dies_ends_the_tier(tmp_path, monkeypatch):

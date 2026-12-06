@@ -332,6 +332,8 @@ def run_in_process(module: str, argv: list[str]) -> int:
         # exited 1 over findings, and a 2 (a usage error) must stay a 2.
         if stop.code is None or isinstance(stop.code, int):
             return stop.code or 0
+        # The interpreter prints a non-int code to stderr and exits 1.
+        print(stop.code, file=sys.stderr)
         return 1
     except Exception:  # pylint: disable=broad-except
         traceback.print_exc()
@@ -548,9 +550,7 @@ def load_gate(
         print(f"error: {exc}", file=sys.stderr)
         raise SystemExit(2) from None
     flags = {
-        module: [*configs[module].args, *extra.get(module, [])]
-        if module in configs
-        else extra[module]
+        module: [*configs.get(module, CheckConfig()).args, *extra.get(module, [])]
         for module in {*configs, *extra}
     }
     return flags, Gate(configs, baseline, update)
@@ -677,7 +677,7 @@ def settle(gate: Gate, run: TierRun, rerun: str) -> int:
             "the checks this run read; review the diff and commit it",
             file=sys.stderr,
         )
-        return 1 if run.status else 0
+        return run.status
     if run.tally.suppressed:
         print(
             f"note: {run.tally.suppressed} finding(s) are in {BASELINE_FILE}, so "
@@ -689,8 +689,8 @@ def settle(gate: Gate, run: TierRun, rerun: str) -> int:
         return run.status
     print(
         f"error: {BASELINE_FILE} holds {sum(g.count for g in gone)} finding(s) "
-        "that no longer occur. Remove them, so the file cannot hide one that "
-        "comes back:",
+        "that no longer occur or are now out of scope. Remove them, so the file "
+        "cannot hide one that comes back:",
         file=sys.stderr,
     )
     for entry in gone:

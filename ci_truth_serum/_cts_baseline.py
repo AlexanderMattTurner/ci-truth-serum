@@ -1,44 +1,22 @@
 """Read each member's findings out of its output, then scope them and hold them to a
 baseline.
 
-A check reports a finding as one line, in one of three shapes:
+A finding is one line: ``path:line[:col]: message``, GitHub's ``::error file=…::``
+annotation, or ``path: message`` when ``path`` exists. A path that holds a space
+counts only when it exists. Every other line is context.
 
-  * ``path:line: message`` (or ``path:line:column: message``);
-  * ``::error file=path,line=N::message``, GitHub's annotation command;
-  * ``path: message``, for a finding about a whole file, such as a file the parser
-    refused. This shape counts only when ``path`` names a file or directory.
+``judge`` drops each finding that the member's ``files``/``exclude`` scope puts out of
+reach, then each finding that ``.ci-truth-serum-baseline.json`` holds. The file keys a
+finding by its check, path and message, with a count and no line number. It only
+shrinks: an entry that a run owns and does not see fails the run, and
+``--update-baseline`` rewrites the file. A content check owns the paths it read, a
+workflow check owns all of its entries, and every run owns the entries of a path
+that is gone.
 
-A path that holds a space counts only when it names a file or directory. Without
-that test, `see a.sh:3: …` in a summary would read as a finding. With no space
-allowed at all, a new finding in `dir with spaces/b.sh` would read as context, and
-the run would pass when the baseline cleared the member's other findings.
-
-Every other line is context: a summary, a remedy, a traceback. ``judge`` reads one
-member's run and decides two things. It drops each finding that the member's
-``files``/``exclude`` scope puts out of reach (``_cts_config``). It then drops each
-finding that the baseline file already holds.
-
-THE BASELINE. ``.ci-truth-serum-baseline.json`` records the findings that a repository
-holds on the day it adopts a check. A run fails only on a finding the file does not
-hold. A finding is keyed by its check, its path and its message, with a count. The
-line number is not part of the key, so an edit above a finding does not make it new.
-
-The baseline only shrinks. A run that no longer sees a finding the file holds fails
-too, and names the entry. ``--update-baseline`` rewrites the file. So a fixed finding
-leaves the file in the same commit, and the file cannot hold a finding that is gone.
-That is the pay-down plan: the count in the file is the debt, and it can only go down
-unless a person writes a larger one into a reviewed commit.
-
-A run judges only the entries it owns. A content check that read three files owns
-the entries for those three paths, because pre-commit hands each run only the
-changed files. A workflow check finds its own input in the whole tree, so it owns
-every entry of its check. Every run owns the entries of a path that is gone.
-
-WHAT IS NEVER SUPPRESSED. A member's failure is cleared only when it exited 1, printed
-at least one finding, printed no traceback, and every finding it printed was dropped.
-An exit code above 1 is a usage or a config error. A member that failed but printed no
-finding failed for a reason this module cannot read. Either one fails the run with its
-output intact.
+A failure is cleared only when the member exited 1, printed at least one finding and
+no traceback, and every finding it printed was dropped. Anything else keeps its
+output and fails the run: an exit above 1 is a usage or config error, and a failure
+with no finding is one this module cannot read.
 """
 
 import json

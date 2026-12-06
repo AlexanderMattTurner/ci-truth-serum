@@ -60,11 +60,6 @@ class CheckConfig(NamedTuple):
     files: tuple[str, ...] = ()
     exclude: tuple[str, ...] = ()
 
-    @property
-    def scoped(self) -> bool:
-        """True when ``files`` or ``exclude`` narrows what the check reports."""
-        return bool(self.files or self.exclude)
-
     def in_scope(self, path: str) -> bool:
         """True when the check may report a finding at PATH (repo-relative)."""
         if self.files and not _spec(self.files).match_file(path):

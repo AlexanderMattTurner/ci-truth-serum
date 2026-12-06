@@ -215,6 +215,7 @@ def test_a_finding_with_no_path_is_never_out_of_scope():
     assert verdict.failed
 
 
+@pytest.mark.parametrize("update", [True, False])
 @pytest.mark.parametrize(
     ("status", "lines"),
     [
@@ -224,9 +225,9 @@ def test_a_finding_with_no_path_is_never_out_of_scope():
     ],
     ids=["usage error", "traceback", "no finding"],
 )
-def test_a_failure_no_finding_explains_is_never_cleared(status, lines):
+def test_a_failure_no_finding_explains_is_never_cleared(status, lines, update):
     baseline = {MODULE: {"a.sh": Counter(bad=1)}}
-    verdict = mod.judge(MODULE, status, lines, _gate(baseline, update=True))
+    verdict = mod.judge(MODULE, status, lines, _gate(baseline, update=update))
     assert verdict == mod.Verdict(True, lines, {}, 0, True)
 
 
