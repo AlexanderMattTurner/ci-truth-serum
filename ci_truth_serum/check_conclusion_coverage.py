@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Fail a consumer that classifies a workflow run as red on a subset of the
-conclusions GitHub actually returns.
+"""Fail a consumer that classifies a run as red on a subset of the conclusions
+GitHub returns for that event.
 
-A completed workflow run carries a `conclusion`. Most repositories write the
-word `failure` and stop, because that is the conclusion they have seen. GitHub
+A completed run carries a `conclusion`. Most repositories write the word
+`failure` and stop, because that is the conclusion they have seen. GitHub
 returns four that mean the run went red:
 
   * `failure` — a job failed;
@@ -18,6 +18,16 @@ main-branch scanner counted `failure` as breakage. Their authors wrote them
 months apart, and all three read as complete. A run that ended `timed_out` or
 `startup_failure` reached nobody through any of them. Nothing went red, because
 the code that decides what red means is the code that skipped it.
+
+EACH SOURCE HAS ITS OWN SET. `CONCLUSIONS` holds the values that GitHub
+documents for each source of a conclusion. A consumer owes only the red values
+that its source can return. A `workflow_job` conclusion is never
+`startup_failure`, so a job filter owes three values. A step conclusion
+(`steps.<id>.conclusion`) is red only as `failure`. The check names the source
+from what the code reads: a `github.event.<event>.conclusion` expression, or a
+Python read such as `event["workflow_job"]["conclusion"]`. A shell `$conclusion`
+names no source, so it owes the full set. A missed red value fails open, and an
+extra demand costs one word, so the unknown case takes the wider set.
 
 `cancelled` stays OUT of the required set. A run that a newer push supersedes
 ends `cancelled` in normal operation, and so does a run a `concurrency:` group
@@ -57,9 +67,9 @@ declares them once, in `.github/conclusion-coverage.yml`::
 
     extra: [stale]
 
-Every consumer in the tree then owes that widened set. The file is optional, and
-it is the ONE place that can widen the set. No consumer can narrow it, which is
-the property this check holds. A malformed file, or a name that is not a
+Every consumer in the tree then owes each added name that its source can
+return. The file is optional, and it is the ONE place that can widen the set.
+No consumer can narrow it, which is the property this check holds. A malformed file, or a name that is not a
 conclusion GitHub returns, is a hard error rather than an ignored line.
 
 A commit that widens the set changes no consumer, so a changed-file run would
@@ -119,18 +129,72 @@ from _cts_comments import marker_comments  # noqa: E402,I001  # pylint: disable=
 OPT_OUT = "allow-conclusion-subset"
 
 # The conclusions that mean the run went red and needs an answer. This is the
-# declared set a repository's override widens; no consumer may narrow it.
+# declared set a repository's override widens; no consumer may narrow it. A
+# consumer owes the part of it that its source can return (`required_for`).
 TERMINAL_RED = frozenset({"failure", "timed_out", "startup_failure", "action_required"})
 
 # The conclusion whose presence says a site is answering "did this run go red?".
 # See the module docstring: the other three name a specific cause.
 TRIGGER = "failure"
 
-# The rest of GitHub's conclusion vocabulary. Recognized so an override naming
-# one is accepted and a typo is not, never required of a consumer. `cancelled`
-# sits here on purpose: a superseded run is not a failure.
-OPTIONAL = frozenset({"success", "neutral", "skipped", "cancelled", "stale"})
-VOCABULARY = TERMINAL_RED | OPTIONAL
+# The sources whose conclusion the check can name: the four webhook payloads that
+# carry one, and a step's own conclusion in a workflow expression.
+CHECK_RUN, CHECK_SUITE = "check_run", "check_suite"
+WORKFLOW_RUN, WORKFLOW_JOB = "workflow_run", "workflow_job"
+PAYLOADS = frozenset({CHECK_RUN, CHECK_SUITE, WORKFLOW_RUN, WORKFLOW_JOB})
+STEP = "step"
+
+# Every conclusion GitHub documents for each source. The REST schema and the
+# webhook schema disagree for some sources, and each entry then holds the UNION:
+# a value left out fails open, so a doubtful value stays in. The webhook enums
+# come from the `webhook-*` schemas in GitHub's OpenAPI description, which the
+# webhook page renders: https://github.com/github/rest-api-description
+CONCLUSIONS: dict[str, frozenset[str]] = {
+    # https://docs.github.com/en/rest/checks/runs lists 7 values. The webhook
+    # (https://docs.github.com/en/webhooks/webhook-events-and-payloads#check_run)
+    # adds `stale`, `startup_failure`, `pending` and `waiting`.
+    CHECK_RUN: frozenset(
+        {"action_required", "cancelled", "failure", "neutral", "pending"}
+        | {"skipped", "stale", "startup_failure", "success", "timed_out", "waiting"}
+    ),
+    # https://docs.github.com/en/rest/checks/suites and the `check_suite` webhook
+    # agree.
+    CHECK_SUITE: frozenset(
+        {"action_required", "cancelled", "failure", "neutral", "skipped"}
+        | {"stale", "startup_failure", "success", "timed_out"}
+    ),
+    # https://docs.github.com/en/rest/actions/workflow-runs types the field as a
+    # plain string. The `workflow_run` webhook lists these 9.
+    WORKFLOW_RUN: frozenset(
+        {"action_required", "cancelled", "failure", "neutral", "skipped"}
+        | {"stale", "startup_failure", "success", "timed_out"}
+    ),
+    # https://docs.github.com/en/rest/actions/workflow-jobs and the
+    # `workflow_job` webhook agree: a job never ends `startup_failure`.
+    WORKFLOW_JOB: frozenset(
+        {"action_required", "cancelled", "failure", "neutral", "skipped"}
+        | {"success", "timed_out"}
+    ),
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#steps-context
+    STEP: frozenset({"success", "failure", "cancelled", "skipped"}),
+}
+
+# Every name any source returns. An override is checked against it, and a
+# consumer whose source is unknown is read against it. `cancelled` is in it, but
+# never in TERMINAL_RED: a superseded run is not a failure.
+VOCABULARY = frozenset().union(*CONCLUSIONS.values())
+
+
+def vocabulary_of(source: str | None) -> frozenset[str]:
+    """The conclusions SOURCE can return; every name when SOURCE is unknown."""
+    return CONCLUSIONS.get(source, VOCABULARY)
+
+
+def required_for(source: str | None, declared: frozenset[str]) -> frozenset[str]:
+    """The part of the DECLARED red set that SOURCE can return. The check never
+    asks a consumer for a value its source cannot produce."""
+    return declared & vocabulary_of(source)
+
 
 # The repository's one machine-readable widening of the declared set.
 CONFIG_PATH = Path(".github") / "conclusion-coverage.yml"
@@ -159,11 +223,27 @@ class Group:
     `[[ a || b ]]` test each spread one classification over several comparisons,
     and judging a comparison alone would report a complete classifier as a
     partial one. `line` is where the first recognized conclusion is written.
+    `source` names the event the compared value comes from, or is None when the
+    code does not say. `subject` is the expression a workflow compares.
     """
 
     line: int
     literals: frozenset[str]
     negates_success: bool
+    source: str | None
+    subject: str
+
+
+class Fact(NamedTuple):
+    """One comparison against a run conclusion: the literal, the operator, the
+    1-based line it was written on, the source it reads, and, in a workflow, the
+    expression it compares."""
+
+    conclusion: str
+    operator: str
+    line: int
+    source: str | None
+    subject: str = ""
 
 
 def load_extra(config_path: Path) -> frozenset[str]:
@@ -219,19 +299,28 @@ def required_set(config_path: Path = CONFIG_PATH) -> frozenset[str]:
 # ── judging one group ────────────────────────────────────────────────────
 
 
-def missing_from(group: Group, required: frozenset[str]) -> frozenset[str]:
-    """The conclusions GROUP fails to recognize, or an empty set when GROUP is
-    not classifying red at all."""
+def missing_from(group: Group, declared: frozenset[str]) -> frozenset[str]:
+    """The red conclusions GROUP's source can return and GROUP fails to
+    recognize, or an empty set when GROUP is not classifying red at all."""
     if TRIGGER not in group.literals or group.negates_success:
         return frozenset()
-    return frozenset(required - group.literals)
+    return required_for(group.source, declared) - group.literals
+
+
+def _what(source: str | None) -> str:
+    """The kind of conclusion SOURCE holds, as a finding names it."""
+    if source is None:
+        return "a run conclusion"
+    if source == STEP:
+        return "a step conclusion"
+    return f"a `{source}` conclusion"
 
 
 def message(group: Group, missing: frozenset[str], remedy: str) -> str:
     """The finding a reader fixes from, with no other context to hand."""
     return (
-        "this consumer classifies a workflow-run conclusion but recognizes only "
-        f"{sorted(group.literals & VOCABULARY)}. GitHub also returns "
+        f"this consumer classifies {_what(group.source)} but recognizes only "
+        f"{sorted(group.literals)}. GitHub also returns "
         f"{sorted(missing)}, and a run that ends in one of those is red and "
         f"reaches nobody here. {remedy} Widen the whole repository's set in "
         f"`{CONFIG_PATH}` if it is the set that is wrong, or annotate "
@@ -239,24 +328,23 @@ def message(group: Group, missing: frozenset[str], remedy: str) -> str:
     )
 
 
-def _remedy(required: frozenset[str]) -> dict[str, str]:
-    """The rewrite that recognizes REQUIRED, one spelling per surface."""
-    names = sorted(required)
-    array = json.dumps(names)
-    return {
-        "workflow": (
-            "Test the whole set: "
-            f"`contains(fromJSON('{array}'), github.event.workflow_run.conclusion)`."
-        ),
-        "shell": (
+def _remedy(kind: str, group: Group, declared: frozenset[str]) -> str:
+    """The rewrite that recognizes everything GROUP owes, in KIND's spelling."""
+    names = sorted(required_for(group.source, declared))
+    if kind == "workflow":
+        return (
+            f"Test the whole set: `contains(fromJSON('{json.dumps(names)}'), "
+            f"{group.subject})`."
+        )
+    if kind == "shell":
+        return (
             "Test the whole set: "
             f'`case "$conclusion" in {"|".join(names)}) ... ;; esac`.'
-        ),
-        "python": (
-            "Test the whole set: `conclusion in "
-            f"{{{', '.join(repr(name) for name in names)}}}`."
-        ),
-    }
+        )
+    return (
+        "Test the whole set: `conclusion in "
+        f"{{{', '.join(repr(name) for name in names)}}}`."
+    )
 
 
 # ── workflow YAML ────────────────────────────────────────────────────────
@@ -296,15 +384,41 @@ def _haystack_literals(haystack: str) -> set[str]:
     return set()
 
 
-def expression_facts(expression: str) -> list[tuple[str, str]]:
-    """(conclusion name, `==` or `!=`) for every conclusion test in EXPRESSION.
+def expression_source(path: str) -> str | None:
+    """The source a GitHub expression PATH reads its conclusion from, or None.
+
+    Only the contexts whose shape GitHub fixes count: `steps.<id>.conclusion`,
+    and `github.event.<payload>.conclusion`, where the payload is the object the
+    conclusion sits in (`github.event.check_run.check_suite.conclusion` is a
+    `check_suite` conclusion).
+    """
+    parts = path.split(".")
+    if parts[-1] != "conclusion":
+        return None
+    if len(parts) == 3 and parts[0] == "steps":
+        return STEP
+    if parts[:2] == ["github", "event"] and parts[-2] in PAYLOADS:
+        return parts[-2]
+    return None
+
+
+class Comparison(NamedTuple):
+    """One conclusion test in a GitHub expression, before it has a line."""
+
+    conclusion: str
+    operator: str
+    path: str
+
+
+def expression_facts(expression: str) -> list[Comparison]:
+    """A Comparison for every conclusion test in EXPRESSION.
 
     Matched as text, because a GitHub expression is not YAML and GitHub ships no
     grammar for it — the same decision `check_multi_cron_gating` records for
     `if:`. What keeps it narrow is that one side must be a path whose last
     component names a conclusion, so a bare `'failure'` in prose matches nothing.
     """
-    facts: list[tuple[str, str]] = []
+    facts: list[Comparison] = []
     for match in _COMPARISON.finditer(expression):
         path = match.group("left") or match.group("right") or ""
         literal = match.group("rlit")
@@ -312,11 +426,13 @@ def expression_facts(expression: str) -> list[tuple[str, str]]:
             literal = match.group("llit")
         operator = match.group("op") or match.group("op2")
         if _CONCLUSION.search(path.rsplit(".", 1)[-1]) and literal is not None:
-            facts.append((literal, operator))
+            facts.append(Comparison(literal, operator, path))
     for match in _CONTAINS.finditer(expression):
-        if not _CONCLUSION.search(match.group("needle").rsplit(".", 1)[-1]):
+        needle = match.group("needle")
+        if not _CONCLUSION.search(needle.rsplit(".", 1)[-1]):
             continue
-        facts += [(name, "==") for name in _haystack_literals(match.group("haystack"))]
+        haystack = _haystack_literals(match.group("haystack"))
+        facts += [Comparison(name, "==", needle) for name in haystack]
     return facts
 
 
@@ -350,27 +466,44 @@ def _scalar_line(physical: list[str], node: yaml.ScalarNode, needle: str) -> int
 
 
 def workflow_groups(text: str) -> list[Group]:
-    """One group per YAML scalar that tests a run conclusion."""
+    """One group per source per YAML scalar that tests a run conclusion."""
     physical = text.split("\n")
     groups = []
     for node in _scalar_nodes(text):
         if not _CONCLUSION.search(node.value):
             continue
-        facts = expression_facts(node.value)
-        group = _group(facts, lambda needle: _scalar_line(physical, node, needle))
-        if group:
-            groups.append(group)
+        facts = [
+            Fact(
+                name,
+                operator,
+                _scalar_line(physical, node, name),
+                expression_source(path),
+                path,
+            )
+            for name, operator, path in expression_facts(node.value)
+        ]
+        groups += _groups(facts)
     return groups
 
 
-def _group(facts: list[tuple[str, str]], line_of) -> "Group | None":
-    """FACTS as one Group, or None when they name no conclusion at all."""
-    literals = {name for name, _ in facts if name in VOCABULARY}
-    if not literals:
-        return None
-    negates = any(name == "success" and op == "!=" for name, op in facts)
-    anchor = TRIGGER if TRIGGER in literals else sorted(literals)[0]
-    return Group(line_of(anchor), frozenset(literals), negates)
+def _groups(facts: list[Fact]) -> list[Group]:
+    """FACTS as one Group per source they read.
+
+    One decision may test two sources (`steps.a.conclusion` beside
+    `github.event.workflow_run.conclusion`), and each source owes its own set.
+    A source whose facts name no conclusion it can return yields no group.
+    """
+    groups = []
+    for source in dict.fromkeys(fact.source for fact in facts):
+        own = [fact for fact in facts if fact.source == source]
+        literals = {fact.conclusion for fact in own} & vocabulary_of(source)
+        if not literals:
+            continue
+        negates = any(f.conclusion == "success" and f.operator == "!=" for f in own)
+        anchor = TRIGGER if TRIGGER in literals else min(literals)
+        line = min(fact.line for fact in own if fact.conclusion == anchor)
+        groups.append(Group(line, frozenset(literals), negates, source, own[0].subject))
+    return groups
 
 
 # ── shell ────────────────────────────────────────────────────────────────
@@ -381,7 +514,7 @@ _TEST_OPS = frozenset({"==", "=", "!=", "=~"})
 _FIXED = frozenset({"word", "extglob_pattern", "raw_string", "number"})
 
 
-def _shell_literal(node) -> "str | None":
+def _shell_literal(node) -> str | None:
     """The fixed string NODE spells, or None when the shell computes it.
 
     A `"$c"` is not a literal, and neither is `"pre$suffix"`: reading either as
@@ -407,17 +540,10 @@ def _shell_names_conclusion(node) -> bool:
     return False
 
 
-class Fact(NamedTuple):
-    """One comparison against a run conclusion: the literal, the operator, and
-    the 1-based line it was written on."""
-
-    conclusion: str
-    operator: str
-    line: int
-
-
 def _condition_facts(node) -> list[Fact]:
-    """(conclusion, operator, 1-based line) for every comparison under NODE."""
+    """A Fact for every comparison under NODE. The source is always None: a
+    shell variable's name is its author's choice, and nothing in the grammar
+    says which payload the value came from."""
     facts = []
     for expression in iter_nodes(node, "binary_expression"):
         children = expression.children
@@ -433,7 +559,8 @@ def _condition_facts(node) -> list[Fact]:
         literal = _shell_literal(value)
         if literal is not None:
             operator_text = "!=" if operator.type == "!=" else "=="
-            facts.append(Fact(literal, operator_text, expression.start_point[0] + 1))
+            line = expression.start_point[0] + 1
+            facts.append(Fact(literal, operator_text, line, None))
     return facts
 
 
@@ -462,7 +589,7 @@ def _if_conditions(statement) -> list:
 
 
 def _case_facts(statement) -> list[Fact]:
-    """(conclusion, `==`, line) for a `case` whose subject is a conclusion."""
+    """A Fact for every pattern of a `case` whose subject is a conclusion."""
     subject = []
     for child in statement.children:
         if child.type == "in":
@@ -478,7 +605,7 @@ def _case_facts(statement) -> list[Fact]:
                 break
             literal = _shell_literal(child)
             if literal is not None:
-                facts.append(Fact(literal, "==", child.start_point[0] + 1))
+                facts.append(Fact(literal, "==", child.start_point[0] + 1, None))
     return facts
 
 
@@ -493,29 +620,13 @@ def shell_groups(text: str) -> list[Group]:
         for condition in conditions:
             claimed.update(test.id for test in iter_nodes(condition, "test_command"))
             facts += _condition_facts(condition)
-        group = _facts_to_group(facts)
-        if group:
-            groups.append(group)
+        groups += _groups(facts)
     for test in iter_nodes(root, "test_command"):
-        if test.id in claimed:
-            continue
-        group = _facts_to_group(_condition_facts(test))
-        if group:
-            groups.append(group)
+        if test.id not in claimed:
+            groups += _groups(_condition_facts(test))
     for statement in iter_nodes(root, "case_statement"):
-        group = _facts_to_group(_case_facts(statement))
-        if group:
-            groups.append(group)
+        groups += _groups(_case_facts(statement))
     return sorted(groups, key=lambda found: found.line)
-
-
-def _facts_to_group(facts: list[Fact]) -> "Group | None":
-    """Facts that already carry their own line numbers, as one Group."""
-    lines = {name: line for name, _, line in facts}
-    return _group(
-        [(name, operator) for name, operator, _ in facts],
-        lambda needle: lines.get(needle, min(lines.values(), default=1)),
-    )
 
 
 # ── Python ───────────────────────────────────────────────────────────────
@@ -545,6 +656,43 @@ def _is_conclusion_key(node: ast.AST) -> bool:
         and isinstance(node.value, str)
         and bool(_CONCLUSION.search(node.value))
     )
+
+
+def _py_member(node: ast.AST) -> tuple[ast.expr, str] | None:
+    """(container, key) when NODE reads one named member of a container:
+    `x["key"]`, `x.get("key")` or `x.key`. None for any other node."""
+    if isinstance(node, ast.Attribute):
+        return node.value, node.attr
+    if isinstance(node, ast.Subscript):
+        container, key = node.value, node.slice
+    elif (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "get"
+        and node.args
+    ):
+        container, key = node.func.value, node.args[0]
+    else:
+        return None
+    if isinstance(key, ast.Constant) and isinstance(key.value, str):
+        return container, key.value
+    return None
+
+
+def _py_source(node: ast.AST) -> str | None:
+    """The webhook payload NODE reads its conclusion out of, or None.
+
+    Only a key or an attribute names the payload, because GitHub fixes those:
+    `event["workflow_job"]["conclusion"]`, `event.check_run.conclusion`. A bare
+    variable named `job` is its author's choice, so it names no source.
+    """
+    member = _py_member(node)
+    if member is None or member[1] != "conclusion":
+        return None
+    holder = _py_member(member[0])
+    if holder is None or holder[1] not in PAYLOADS:
+        return None
+    return holder[1]
 
 
 # The nodes that open a new Python scope. A name bound inside one is invisible
@@ -621,25 +769,30 @@ def _py_literals(node: ast.AST, constants: dict[str, set[str]]) -> set[str]:
 
 
 def _compare_facts(
-    compare: ast.Compare, constants: dict[str, set[str]]
-) -> list[tuple[str, str]]:
-    """(conclusion, `==` or `!=`) for every conclusion test in one comparison."""
+    compare: ast.Compare, constants: dict[str, set[str]], line: int
+) -> list[Fact]:
+    """A Fact at LINE for every conclusion test in one comparison."""
     operands = [compare.left, *compare.comparators]
-    facts: list[tuple[str, str]] = []
+    facts: list[Fact] = []
     for index, operator in enumerate(compare.ops):
         left, right = operands[index], operands[index + 1]
         if isinstance(operator, (ast.Eq, ast.NotEq)):
             if _py_names_conclusion(left):
-                value = right
+                read, value = left, right
             elif _py_names_conclusion(right):
-                value = left
+                read, value = right, left
             else:
                 continue
             sign = "!=" if isinstance(operator, ast.NotEq) else "=="
-            facts += [(name, sign) for name in _py_literals(value, constants)]
         elif isinstance(operator, (ast.In, ast.NotIn)) and _py_names_conclusion(left):
+            read, value = left, right
             sign = "!=" if isinstance(operator, ast.NotIn) else "=="
-            facts += [(name, sign) for name in _py_literals(right, constants)]
+        else:
+            continue
+        source = _py_source(read)
+        facts += [
+            Fact(name, sign, line, source) for name in _py_literals(value, constants)
+        ]
     return facts
 
 
@@ -673,23 +826,16 @@ def _scope_groups(
     for node in nodes:
         if not isinstance(node, ast.If) or id(node) in continuations:
             continue
-        facts: list[tuple[str, str]] = []
+        facts: list[Fact] = []
         for test in _chain_tests(node):
             for compare in ast.walk(test):
                 if isinstance(compare, ast.Compare):
                     claimed.add(id(compare))
-                    facts += _compare_facts(compare, constants)
-        group = _group(facts, lambda _needle, at=node.lineno: at)
-        if group:
-            out.append(group)
+                    facts += _compare_facts(compare, constants, node.lineno)
+        out += _groups(facts)
     for node in nodes:
-        if not isinstance(node, ast.Compare) or id(node) in claimed:
-            continue
-        group = _group(
-            _compare_facts(node, constants), lambda _needle, at=node.lineno: at
-        )
-        if group:
-            out.append(group)
+        if isinstance(node, ast.Compare) and id(node) not in claimed:
+            out += _groups(_compare_facts(node, constants, node.lineno))
     for nested in nodes:
         if isinstance(nested, _SCOPES):
             _scope_groups(nested, constants, out)
@@ -743,10 +889,11 @@ def tracked_consumers() -> list[str]:
 def violations(
     text: str, path: str, required: frozenset[str] = TERMINAL_RED
 ) -> list[tuple[int, str]]:
-    """(1-based line, message) for every consumer in TEXT that recognizes a
-    strict subset of REQUIRED. Empty when PATH is a kind this check cannot read.
+    """(1-based line, message) for every consumer in TEXT that misses a member
+    of REQUIRED its source can return. REQUIRED is the declared red set, before
+    `required_for` cuts it to each source. Empty when PATH is a kind this check
+    cannot read.
     """
-    remedies = _remedy(required)
     if is_workflow_path(path):
         try:
             groups, kind = workflow_groups(text), "workflow"
@@ -776,7 +923,8 @@ def violations(
         missing = missing_from(group, required)
         if not missing or annotated_near(physical, group.line, OPT_OUT, comments=said):
             continue
-        found.append((group.line, message(group, missing, remedies[kind])))
+        remedy = _remedy(kind, group, required)
+        found.append((group.line, message(group, missing, remedy)))
     return sorted(found)
 
 
