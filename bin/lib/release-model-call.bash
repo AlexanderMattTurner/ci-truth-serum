@@ -27,9 +27,11 @@ ANTHROPIC_API_URL="${ANTHROPIC_API_URL:-https://api.anthropic.com/v1/messages}"
 # The credential env vars to try, in order: the subscription tokens in the order
 # every other caller uses, then the metered key, which bills, only once each token
 # is rejected. The workflow decides which secrets exist; an unset or empty rung is
-# skipped rather than attempted and failed.
+# skipped rather than attempted and failed. The release job runs a copy of this
+# file from $RUNNER_TEMP, where no repository path sits beside it, so the job
+# stages the ladder too and names it in $OAUTH_LADDER_LIB.
 # shellcheck source=../../.github/scripts/lib/claude-oauth-ladder.bash
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../.github/scripts/lib/claude-oauth-ladder.bash"
+source "${OAUTH_LADDER_LIB:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../.github/scripts/lib/claude-oauth-ladder.bash}"
 RELEASE_CREDENTIAL_ORDER=("${CLAUDE_OAUTH_LADDER_VARS[@]}" ANTHROPIC_API_KEY)
 
 # release_credential_ladder — print the NAME of every non-empty credential env
