@@ -1095,6 +1095,7 @@
     [
       PyYAML,
       identify,
+      pathspec,
       tree-sitter,
       tree-sitter-bash,
       tree-sitter-javascript,
@@ -1111,6 +1112,7 @@
       PyYAML,
       dockerfile-parse,
       identify,
+      pathspec,
       tree-sitter,
       tree-sitter-bash,
       tree-sitter-javascript,
@@ -1126,6 +1128,7 @@
     [
       PyYAML,
       identify,
+      pathspec,
       tree-sitter,
       tree-sitter-bash,
       tree-sitter-javascript,
@@ -1145,6 +1148,7 @@
     [
       PyYAML,
       identify,
+      pathspec,
       tree-sitter,
       tree-sitter-bash,
       tree-sitter-javascript,

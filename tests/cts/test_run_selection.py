@@ -7,11 +7,14 @@ pin the three refusals — no `--select`, an unknown selector, an empty selectio
 and the note that names the members no file reached.
 """
 
+import sys
 from pathlib import Path
 
 from tests._helpers import load_hook, unscanned_note
 
 rs = load_hook("run_selection.py", "run_selection")
+# The `run_tier` that `run_selection` imported, so a stub returns its own types.
+tier = sys.modules[rs.run_members.__module__]
 reg = load_hook("_cts_registry.py", "_registry_for_selection")
 
 
@@ -124,7 +127,12 @@ def test_parse_args_splits_flags_from_files():
         ["tier:1"],
         ["tag:docs"],
         ["a.sh"],
+        False,
     )
+
+
+def test_parse_args_reads_update_baseline():
+    assert rs.parse_args(["--update-baseline", "--select", "all"]).update is True
 
 
 def test_a_flag_without_a_value_raises():
@@ -226,9 +234,9 @@ def test_a_selection_gives_each_member_its_configured_flags(tmp_path, monkeypatc
     monkeypatch.chdir(tmp_path)
     seen = {}
 
-    def _record(members, files, extra):
+    def _record(members, files, extra, gate):
         seen.update(extra)
-        return 0, [], {}
+        return tier.TierRun(0, [], {}, tier.Tally(), {})
 
     monkeypatch.setattr(rs, "run_members", _record)
     assert rs.main(["--select", "check:check-retry-loop"]) == 0

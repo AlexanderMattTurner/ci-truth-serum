@@ -642,13 +642,14 @@ def test_run_in_process_passes_the_argv_through(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("code", "status"), [(0, 0), (None, 0), (1, 1), (2, 1)], ids=str
+    ("code", "status"),
+    [(0, 0), (None, 0), (1, 1), (2, 2), ("a message", 1)],
+    ids=str,
 )
 def test_run_in_process_maps_a_members_exit_code(monkeypatch, code, status):
     """`run_file_cli` exits 2 for a usage error and 1 for findings, and a member
-    that completes exits 0. Only 0 is a pass, so everything else is a failed
-    run — reporting a usage error as a pass is the false green this pack
-    refuses."""
+    that completes exits 0. The code survives as it is, because the gate clears
+    only a 1 that findings explain: a 2 read as a 1 could be cleared."""
 
     def _exit(argv):
         raise SystemExit(code)
@@ -820,7 +821,9 @@ def test_the_parallel_pass_prints_what_the_serial_pass_prints(
     members = [("check_bare_mkdir", files), ("check_echo_fallback", files)]
 
     serial: dict[str, float] = {}
-    serial_rc = package_rt._run_files(members, files, {}, serial)
+    serial_rc = package_rt._run_files(
+        members, files, {}, serial, package_rt.Gate({}, None), package_rt.Tally()
+    )
     expected = capsys.readouterr()
 
     pools = _real_pool_spy(monkeypatch)
@@ -906,7 +909,9 @@ def test_the_parallel_pass_interleaves_the_streams_as_the_serial_pass(
     serial: list[tuple[str, str]] = []
     monkeypatch.setattr(sys, "stdout", _Merged(serial, "out"))
     monkeypatch.setattr(sys, "stderr", _Merged(serial, "err"))
-    serial_rc = package_rt._run_files(members, files, {}, {})
+    serial_rc = package_rt._run_files(
+        members, files, {}, {}, package_rt.Gate({}, None), package_rt.Tally()
+    )
 
     parallel: list[tuple[str, str]] = []
     monkeypatch.setattr(sys, "stdout", _Merged(parallel, "out"))
@@ -930,6 +935,17 @@ def test_a_write_the_real_stream_cannot_encode_fails_inside_the_member():
         recorder.write("café\n")
 
 
+def test_a_recorder_over_a_recorder_refuses_what_the_real_stream_refuses():
+    """A worker's member call is captured by a recorder that writes into the
+    worker's own recorder, so the inner one must read the encoding through it."""
+    real = _Merged([], "out")
+    real.encoding = "ascii"
+    inner = rt._Recorder([], "stdout", rt._Recorder([], "stdout", real))
+    assert (inner.encoding, inner.errors) == ("ascii", real.errors)
+    with pytest.raises(UnicodeEncodeError):
+        inner.write("café\n")
+
+
 def test_a_host_that_cannot_start_a_pool_runs_the_pass_serially(
     tmp_path, monkeypatch, capsys
 ):
@@ -938,7 +954,9 @@ def test_a_host_that_cannot_start_a_pool_runs_the_pass_serially(
 
     files = _parallel_tree(tmp_path)
     members = [("check_bare_mkdir", files)]
-    serial_rc = package_rt._run_files(members, files, {}, {})
+    serial_rc = package_rt._run_files(
+        members, files, {}, {}, package_rt.Gate({}, None), package_rt.Tally()
+    )
     expected = capsys.readouterr()
 
     monkeypatch.setattr(package_rt, "ProcessPoolExecutor", _no_semaphores)

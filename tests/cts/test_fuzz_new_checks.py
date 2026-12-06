@@ -10,7 +10,8 @@ check_divergent_action_pins, check_stderr_merge_parse, check_echo_fallback,
 check_case_default, check_soft_timeout, check_flock_fixed_fd, check_redirect_order,
 check_bare_return_status, check_silent_exit,
 check_lockstep_pins, check_cron_comment, check_toolchain_skips,
-check_conclusion_coverage, _cts_config (the `.ci-truth-serum.toml` reader), and
+check_conclusion_coverage, _cts_config (the `.ci-truth-serum.toml` reader),
+_cts_baseline (the finding-line and baseline-file readers), and
 release_canary's changelog/semver parsing.
 """
 
@@ -40,6 +41,7 @@ redirect_order = load_hook("check_redirect_order.py", "fuzz_check_redirect_order
 bare_return = load_hook("check_bare_return_status.py", "fuzz_check_bare_return_status")
 silent_exit = load_hook("check_silent_exit.py", "fuzz_check_silent_exit")
 cts_config = load_hook("_cts_config.py", "fuzz_cts_config")
+cts_baseline = load_hook("_cts_baseline.py", "fuzz_cts_baseline")
 lockstep = load_hook("check_lockstep_pins.py", "fuzz_check_lockstep_pins")
 cron_comment = load_hook("check_cron_comment.py", "fuzz_check_cron_comment")
 toolchain = load_hook("check_toolchain_skips.py", "fuzz_check_toolchain_skips")
@@ -295,18 +297,91 @@ _TOML_TOKENS = [
         st.one_of(st.sampled_from(_TOML_TOKENS), st.text(max_size=12)), max_size=12
     ).map("\n".join)
 )
-def test_config_reader_returns_flags_or_refuses(text: str) -> None:
-    """Any file either yields a module -> non-empty list of strings map, or raises
-    ConfigFileError: no other exception, and no table that configures nothing."""
+def test_config_reader_returns_settings_or_refuses(text: str) -> None:
+    """Any file either yields a module -> settings map, or raises ConfigFileError:
+    no other exception, and no table that configures nothing."""
     with tempfile.TemporaryDirectory() as root:
         (Path(root) / cts_config.CONFIG_FILE).write_text(text, encoding="utf-8")
         try:
-            flags = cts_config.check_args(
+            configs = cts_config.check_configs(
                 {"check_retry_loop", "check_curl_retry"}, Path(root)
             )
         except cts_config.ConfigFileError:
             return
-    assert set(flags) <= {"check_retry_loop", "check_curl_retry"}
-    assert all(
-        args and all(isinstance(a, str) for a in args) for args in flags.values()
-    )
+    assert set(configs) <= {"check_retry_loop", "check_curl_retry"}
+    for config in configs.values():
+        assert config.args or config.files or config.exclude
+        assert all(isinstance(a, str) for a in config.args)
+        config.in_scope("src/a.py")
+
+
+_FINDING_TOKENS = [
+    "::error file=",
+    "::warning ",
+    ",line=",
+    "::",
+    "%2C",
+    "%3A",
+    "a.sh:",
+    "12:",
+    "3: ",
+    ": ",
+    "./",
+    "\\",
+    "\r",
+    "Traceback (most recent call last):",
+]
+
+
+@given(
+    st.lists(
+        st.one_of(st.sampled_from(_FINDING_TOKENS), st.text(max_size=8)), max_size=10
+    ).map("".join)
+)
+def test_a_finding_line_parses_to_a_path_and_message_or_to_none(line: str) -> None:
+    """Any line is either context (None) or a finding whose message is a suffix of
+    the line and whose path holds no line ending."""
+    finding = cts_baseline.parse_finding(line)
+    if finding is None:
+        return
+    assert line.rstrip("\r").endswith(finding.message)
+    assert "\n" not in finding.path
+
+
+_JSON_TOKENS = [
+    "{",
+    "}",
+    '"check_retry_loop"',
+    '"check_no_such"',
+    '"a.sh"',
+    '"msg"',
+    ":",
+    ",",
+    "1",
+    "0",
+    "-2",
+    "true",
+    "[]",
+    "null",
+]
+
+
+@given(st.lists(st.sampled_from(_JSON_TOKENS), max_size=16).map("".join))
+def test_the_baseline_reader_returns_a_ledger_or_refuses(text: str) -> None:
+    """Any file either loads as module -> path -> message -> positive count and
+    dumps back to the same ledger, or raises BaselineFileError."""
+    with tempfile.TemporaryDirectory() as root:
+        (Path(root) / cts_baseline.BASELINE_FILE).write_text(text, encoding="utf-8")
+        try:
+            ledger = cts_baseline.load({"check_retry_loop"}, Path(root))
+        except cts_baseline.BaselineFileError:
+            return
+        assert set(ledger) <= {"check_retry_loop"}
+        for paths in ledger.values():
+            for messages in paths.values():
+                assert all(count > 0 for count in messages.values())
+        (Path(root) / cts_baseline.BASELINE_FILE).write_text(
+            cts_baseline.dump(ledger), encoding="utf-8"
+        )
+        again = cts_baseline.load({"check_retry_loop"}, Path(root))
+    assert {m: p for m, p in ledger.items() if any(p.values())} == again

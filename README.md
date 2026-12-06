@@ -28,7 +28,7 @@ repos:
       - id: check-tier1 # every honesty + identity + security check
 ```
 
-Then run `pre-commit run --all-files` once, to sweep the files you already have.
+Then run `pre-commit run --all-files` once, to sweep the files you already have. To enable a check before you fix every finding it has, record those findings in a baseline (see [Adopt every tier on an existing tree](#adopt-every-tier-on-an-existing-tree)).
 
 The pack sorts its checks on two axes, and the [Usage](#usage) section shows how to select on each:
 
@@ -343,37 +343,59 @@ A tag is not a file type. The files a check reads come from its own `types:`, so
 
 The five checks that sit in no aggregate carry no tag either, so no selector reaches them. `check-stale-opt-out`, `check-absolute-symlinks`, `check-lockstep-pins`, `check-env-symmetry`, and `check-bash32-portability` stay standalone ids.
 
-### Scope one check to specific paths
-
-One check in a tier can need tighter file scoping than the rest. For example, `check-exit-suppression` may be too strict for your `tests/` directory. Use `--skip <module_name>` to drop that check from the aggregate. Then add it again as a standalone hook with the usual pre-commit `files:` and `exclude:` filters:
-
-```yaml
-- repo: https://github.com/AlexanderMattTurner/ci-truth-serum
-  rev: v1.16.1
-  hooks:
-    - id: check-tier1
-      args: [--skip, check_exit_suppression] # drop it from the aggregate...
-    - id: check-exit-suppression # ...then add it again with scoped filters
-      files: '^(bin/|setup\.bash$|\.devcontainer/|\.claude/hooks/)'
-      exclude: "^bin/(bench-|check-)"
-```
-
-`--skip` is repeatable: pass one `--skip <name>` pair per check you drop. **An unknown name is a hard error**, which catches a typo that would otherwise include the check again in silence. Module names use underscores and match the registry in `ci_truth_serum/_cts_registry.py`. Write `check_exit_suppression`, not `check-exit-suppression`.
-
-This keeps the property that matters. A new check added to the tier upstream still arrives automatically through the aggregate. You opt out only of the checks you scope on purpose.
-
-`check-exit-suppression` also takes `--producer-only`, which restricts it to the captured-producer rule (a suppressed `$(gh api …)`/`$(jq …)` capture) and skips the uncaptured rule (a bare `cmd || true` with output kept). A consumer that wants the producer rule over a wider tree than it has ever enforced the uncaptured rule on adds a second `check-exit-suppression` entry with that flag and a broader `files:`, instead of widening the first entry's scope and inheriting uncaptured findings it never opted into.
-
 ### Configure a check in a tier
 
-A tier hook runs many checks, so its `args:` cannot say which flag belongs to which check. Write those flags once, in `.ci-truth-serum.toml` at the repository root:
+A tier hook runs many checks, so its own `args:`, `files:` and `exclude:` cannot say which check they belong to. Write per-check settings once, in `.ci-truth-serum.toml` at the repository root. Every tier hook and `check-select` read this file, whichever one runs the check:
 
 ```toml
 [checks.check-retry-loop]
 args = ["--wrapper=retry_cmd", "--retry-helper=bin/lib/retry.bash"]
+
+[checks.check-exit-suppression]
+exclude = ["tests/", "vendor/**"]
+
+[checks.check-relative-imports]
+files = ["src/"]
 ```
 
-Each table names one aggregated check, by its hook id or its module name. Its `args` reach the check before its file arguments, one token per item. Every tier hook and `check-select` read the file. A `--check-arg <check>=<flag>` in a hook's `args:` adds flags after the configured ones. **A table that names no aggregated check, a key other than `args`, or an empty `args` list is a hard error**, because it would otherwise configure nothing while the run looks configured. A standalone hook keeps its flags in its own `args:`.
+Each table names one aggregated check, by its hook id or its module name. It takes one or more of these keys:
+
+- `args`: the tokens the check gets before its file arguments, one token per item. A `--check-arg <check>=<flag>` in a hook's `args:` adds flags after them.
+- `files`: the paths the check reports on. With no `files`, the check reports on every path.
+- `exclude`: the paths the check does not report on.
+
+`files` and `exclude` take gitignore-style patterns, relative to the repository root. They control which findings a check reports, not which files it reads. So a check that compares files still sees every file, and a workflow check is scoped the same way as a content check. **A table that names no aggregated check, an unknown key, an empty list, or a bad pattern is a hard error**, because it would otherwise configure nothing while the run looks configured. A standalone hook keeps its settings in its own hook entry.
+
+`check-exit-suppression` also takes `--producer-only`, which restricts it to the captured-producer rule (a suppressed `$(gh api …)`/`$(jq …)` capture) and skips the uncaptured rule (a bare `cmd || true` with output kept). A consumer that wants the producer rule over a wider tree than it has ever enforced the uncaptured rule on adds a second `check-exit-suppression` entry with that flag and a broader `files:`, instead of widening the first entry's scope and inheriting uncaptured findings it never opted into.
+
+### Adopt every tier on an existing tree
+
+Enable all the aggregates. Then record the findings the tree already has in a baseline file, so that the hooks fail only on new ones:
+
+```bash
+git ls-files -z | xargs -0 python -m ci_truth_serum.run_tier 1 --update-baseline
+git ls-files -z | xargs -0 python -m ci_truth_serum.run_tier 2 --update-baseline
+git ls-files -z | xargs -0 python -m ci_truth_serum.run_tier extras --update-baseline
+```
+
+Each command writes the findings of its tier to `.ci-truth-serum-baseline.json`. Review the file and commit it. Every tier hook and `check-select` then read it:
+
+- A finding that the file holds does not fail the run. The key is the check, the path and the message, so an edit that moves a finding to a different line does not make it new.
+- A finding that the file does not hold fails the run, as before.
+- A finding that the file holds and the tree no longer has also fails the run, and the error names it. Run the same command again to remove it. So the file only shrinks, and it cannot hide a finding that comes back.
+
+A run judges only the entries for the files it read. Pre-commit passes only the changed files, so a commit that does not touch a file does not judge that file's entries. A workflow check reads the whole tree, so every run judges all of its entries. Each finding that the baseline clears is counted in a note at the end of the run.
+
+### Skip a check in a tier
+
+`--skip <module_name>` drops one check from an aggregate. It is repeatable. **An unknown name is a hard error**, which catches a typo that would otherwise include the check again in silence. Module names use underscores and match the registry in `ci_truth_serum/_cts_registry.py`.
+
+```yaml
+- id: check-tier2
+  args: [--skip, check_full_history_blobs]
+```
+
+A new check added to the tier upstream still arrives automatically through the aggregate. You opt out only of the checks you skip on purpose. To keep a check and narrow it, use `files` or `exclude` in `.ci-truth-serum.toml` instead.
 
 ### Autofix (opt-in): digest-pin base images
 
