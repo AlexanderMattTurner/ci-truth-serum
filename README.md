@@ -388,7 +388,7 @@ A run judges only the entries for the files it read. Pre-commit passes only the 
 
 ### Skip a check in a tier
 
-`--skip <module_name>` drops one check from an aggregate. It is repeatable. **An unknown name is a hard error**, which catches a typo that would otherwise include the check again in silence. Module names use underscores and match the registry in `ci_truth_serum/_cts_registry.py`.
+`--skip <check>` drops one check from an aggregate. It is repeatable, and it takes the module name or the hook id. **A name that is not in the hook's tier is a hard error**, which catches a typo that would otherwise include the check again in silence. When the check is in a different tier, the error names the hook that runs it.
 
 ```yaml
 - id: check-tier2

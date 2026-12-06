@@ -748,6 +748,44 @@ def report_unscanned(
         )
 
 
+def aggregate_hook(tier: str) -> str:
+    """The `.pre-commit-hooks.yaml` id of the aggregate that runs TIER."""
+    return "check-extras" if tier == "extras" else f"check-tier{tier}"
+
+
+def refuse_outside(names: set[str], tier: str) -> None:
+    """Exit 2 naming each of NAMES and the tier that runs it, if any is outside TIER.
+
+    A check the pack ships in another tier is not a typo, so the message says
+    where it is. The hook that runs it takes the flag, and `.ci-truth-serum.toml`
+    takes its settings whichever aggregate runs it.
+    """
+    tier_of = {check.module: check.tier for check in CHECKS}
+    outside = sorted(name for name in names if tier_of.get(name) != tier)
+    if not outside:
+        return
+    print(f"error: not in tier {tier!r}:", file=sys.stderr)
+    for name in outside:
+        if name in tier_of:
+            home = tier_of[name]
+            print(
+                f"  {name} runs in tier {home!r}; pass it to `{aggregate_hook(home)}`",
+                file=sys.stderr,
+            )
+        else:
+            print(f"  {name} names no check in this pack", file=sys.stderr)
+    print(
+        f"  tier {tier!r}: {', '.join(mod for mod, _ in TIERS[tier])}",
+        file=sys.stderr,
+    )
+    print(
+        "  `.ci-truth-serum.toml` takes a check's args, files and exclude "
+        "whichever aggregate runs it",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+
+
 def main(argv: list[str] | None = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
     if not argv or argv[0] not in TIERS:
@@ -772,7 +810,7 @@ def main(argv: list[str] | None = None) -> None:
             if i + 1 >= len(rest):
                 print("error: --skip requires an argument", file=sys.stderr)
                 raise SystemExit(2)
-            skips.add(rest[i + 1])
+            skips.add(rest[i + 1].replace("-", "_"))
             i += 2
         elif rest[i] == "--check-arg":
             if i + 1 >= len(rest):
@@ -785,7 +823,7 @@ def main(argv: list[str] | None = None) -> None:
                     file=sys.stderr,
                 )
                 raise SystemExit(2)
-            extra.setdefault(module, []).append(flag)
+            extra.setdefault(module.replace("-", "_"), []).append(flag)
             i += 2
         elif rest[i].startswith("--"):
             # A misspelled flag must not become a filename. `--skp <name>` would
@@ -797,18 +835,7 @@ def main(argv: list[str] | None = None) -> None:
             files.append(rest[i])
             i += 1
 
-    members_of_tier = {mod for mod, _ in TIERS[tier]}
-    unknown = (skips | set(extra)) - members_of_tier
-    if unknown:
-        print(
-            f"error: unknown check(s) for tier {tier!r}: {', '.join(sorted(unknown))}",
-            file=sys.stderr,
-        )
-        print(
-            f"  valid: {', '.join(mod for mod, _ in TIERS[tier])}",
-            file=sys.stderr,
-        )
-        raise SystemExit(2)
+    refuse_outside(skips | set(extra), tier)
 
     # A check both skipped and configured is a contradiction: the flags would
     # silently do nothing, and the caller believes they configured the check.

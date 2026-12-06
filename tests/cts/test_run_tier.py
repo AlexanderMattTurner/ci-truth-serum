@@ -308,7 +308,29 @@ def test_skip_removes_named_member(tmp_path, monkeypatch):
 def test_skip_unknown_name_exits_nonzero(capsys):
     rc = _run(["1", "--skip", "check_does_not_exist"])
     assert rc == 2
-    assert "unknown" in capsys.readouterr().err
+    assert "check_does_not_exist names no check in this pack" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("spelling", ["check_cwd_scoped_git", "check-cwd-scoped-git"])
+def test_a_check_from_another_tier_is_named_with_the_hook_that_runs_it(
+    capsys, spelling
+):
+    """A consumer put an extras check under the tier 2 hook. The check exists, so
+    the error says where it runs instead of calling it unknown."""
+    assert _run(["2", "--skip", spelling]) == 2
+    err = capsys.readouterr().err
+    assert "error: not in tier '2':" in err
+    assert (
+        "check_cwd_scoped_git runs in tier 'extras'; pass it to `check-extras`" in err
+    )
+
+
+def test_a_hook_id_spelling_skips_like_the_module_name(tmp_path, monkeypatch):
+    called = _record_argv(monkeypatch)
+    shell_file = tmp_path / "x.sh"
+    shell_file.write_text("echo hi\n", encoding="utf-8")
+    assert _run(["1", "--skip", "check-exit-suppression", str(shell_file)]) == 0
+    assert "check_exit_suppression" not in called
 
 
 def test_a_misspelled_flag_is_not_a_filename(capsys):
@@ -434,9 +456,12 @@ def test_a_config_file_that_names_no_aggregated_check_exits_nonzero(
 
 
 def test_check_arg_for_a_check_outside_the_tier_exits_nonzero(capsys):
-    rc = _run(["1", "--check-arg", "check_does_not_exist=--flag"])
+    rc = _run(["1", "--check-arg", "check_retry_loop=--flag"])
     assert rc == 2
-    assert "unknown" in capsys.readouterr().err
+    assert (
+        "check_retry_loop runs in tier '2'; pass it to `check-tier2`"
+        in capsys.readouterr().err
+    )
 
 
 def test_check_arg_without_an_equals_exits_nonzero(capsys):

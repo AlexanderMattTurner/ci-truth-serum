@@ -1,0 +1,1 @@
+- `--skip` and `--check-arg` on a tier aggregate: a check from a different tier is no longer reported as unknown. The error now names the tier and the hook that run the check. Both flags also accept the hook id (`check-cwd-scoped-git`) as well as the module name.
