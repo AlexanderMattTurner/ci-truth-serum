@@ -8,6 +8,11 @@ A check reports a finding as one line, in one of three shapes:
   * ``path: message``, for a finding about a whole file, such as a file the parser
     refused. This shape counts only when ``path`` names a file or directory.
 
+A path that holds a space counts only when it names a file or directory. Without
+that test, `see a.sh:3: …` in a summary would read as a finding. With no space
+allowed at all, a new finding in `dir with spaces/b.sh` would read as context, and
+the run would pass when the baseline cleared the member's other findings.
+
 Every other line is context: a summary, a remedy, a traceback. ``judge`` reads one
 member's run and decides two things. It drops each finding that the member's
 ``files``/``exclude`` scope puts out of reach (``_cts_config``). It then drops each
@@ -27,7 +32,7 @@ unless a person writes a larger one into a reviewed commit.
 A run judges only the entries it owns. A content check that read three files owns
 the entries for those three paths, because pre-commit hands each run only the
 changed files. A workflow check finds its own input in the whole tree, so it owns
-every entry of its check.
+every entry of its check. Every run owns the entries of a path that is gone.
 
 WHAT IS NEVER SUPPRESSED. A member's failure is cleared only when it exited 1, printed
 at least one finding, printed no traceback, and every finding it printed was dropped.
@@ -50,13 +55,13 @@ from _cts_config import CheckConfig  # noqa: E402,I001  # pylint: disable=wrong-
 
 BASELINE_FILE = ".ci-truth-serum-baseline.json"
 
-# path:line: message, with an optional column. The path holds no space and no
-# colon, which keeps `note: …` and `ERROR: 3 …` out of this shape.
-_LINE_FINDING = re.compile(r"^(?P<path>[^\s:]+):(?P<line>\d+)(?::\d+)?: (?P<msg>.*)$")
+# path:line: message, with an optional column. The path holds no colon, which
+# keeps `note: …` and `ERROR: 3 …` out of this shape.
+_LINE_FINDING = re.compile(r"^(?P<path>[^:]+):(?P<line>\d+)(?::\d+)?: (?P<msg>.*)$")
 _ANNOTATION = re.compile(
     r"^::(?:error|warning|notice)(?: (?P<props>[^:]*))?::(?P<msg>.*)$"
 )
-_FILE_FINDING = re.compile(r"^(?P<path>[^\s:]+): (?P<msg>.+)$")
+_FILE_FINDING = re.compile(r"^(?P<path>[^:]+): (?P<msg>.+)$")
 _TRACEBACK = "Traceback (most recent call last):"
 # GitHub's workflow-command escapes for a property value.
 _PROPERTY_ESCAPES = {"%25": "%", "%0D": "\r", "%0A": "\n", "%3A": ":", "%2C": ","}
@@ -95,6 +100,11 @@ def _unescape(value: str) -> str:
     )
 
 
+def _names_a_path(path: str) -> bool:
+    """True when PATH can be a finding's path: it holds no space, or it exists."""
+    return not any(char.isspace() for char in path) or os.path.exists(path)
+
+
 def parse_finding(line: str) -> Reported | None:
     """The finding LINE reports, or None when LINE is context (see the module doc).
 
@@ -110,7 +120,7 @@ def parse_finding(line: str) -> Reported | None:
         )
         return Reported(normalize(_unescape(props.get("file", ""))), match.group("msg"))
     match = _LINE_FINDING.match(line)
-    if match:
+    if match and _names_a_path(match.group("path")):
         return Reported(normalize(match.group("path")), match.group("msg"))
     match = _FILE_FINDING.match(line)
     if match and os.path.exists(match.group("path")):
@@ -252,8 +262,15 @@ def merge(into: Ledger, module: str, observed: Mapping[str, Counter]) -> None:
 
 
 def owns(owned: "frozenset[str] | None", where: str) -> bool:
-    """True when a run that read OWNED (None: the whole tree) judges entries at WHERE."""
-    return owned is None or where in owned
+    """True when a run that read OWNED (None: the whole tree) judges entries at WHERE.
+
+    Every run owns the entries of a path that no longer exists. Pre-commit never
+    passes a deleted file, so without this its entries would stay in the file,
+    and a file restored at that path would get their allowance back.
+    """
+    return (
+        owned is None or where in owned or (bool(where) and not os.path.exists(where))
+    )
 
 
 class Stale(NamedTuple):

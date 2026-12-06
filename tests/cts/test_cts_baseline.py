@@ -51,6 +51,39 @@ def test_parse_finding_reads_each_shape(line, finding, tmp_path, monkeypatch):
     assert mod.parse_finding(line) == expected
 
 
+@pytest.mark.parametrize(
+    ("line", "finding"),
+    [
+        ("dir with spaces/b.sh:3: bad", ("dir with spaces/b.sh", "bad")),
+        (
+            "dir with spaces/b.sh: could not parse",
+            ("dir with spaces/b.sh", "could not parse"),
+        ),
+        ("see a.sh:3: the remedy", None),
+    ],
+)
+def test_a_path_with_a_space_counts_only_when_it_exists(
+    line, finding, tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "dir with spaces").mkdir()
+    (tmp_path / "dir with spaces" / "b.sh").write_text("", encoding="utf-8")
+    expected = None if finding is None else mod.Reported(*finding)
+    assert mod.parse_finding(line) == expected
+
+
+def test_a_new_finding_in_a_spaced_path_is_not_hidden_by_a_cleared_one(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "dir with spaces").mkdir()
+    (tmp_path / "dir with spaces" / "b.sh").write_text("", encoding="utf-8")
+    lines = _err("a.sh:1: bad", "dir with spaces/b.sh:1: bad")
+    verdict = mod.judge(MODULE, 1, lines, _gate({MODULE: {"a.sh": Counter(bad=1)}}))
+    assert verdict.failed
+    assert verdict.lines == _err("dir with spaces/b.sh:1: bad")
+
+
 def test_a_file_level_finding_needs_the_path_to_exist(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "real.sh").write_text("", encoding="utf-8")
@@ -212,13 +245,22 @@ BASELINE = {
 }
 
 
-def test_a_content_run_judges_only_the_paths_it_read():
+@pytest.fixture
+def tree(tmp_path, monkeypatch):
+    """A working tree that holds every path BASELINE names."""
+    monkeypatch.chdir(tmp_path)
+    for name in ("a.sh", "b.sh", "c.sh"):
+        (tmp_path / name).write_text("", encoding="utf-8")
+    return tmp_path
+
+
+def test_a_content_run_judges_only_the_paths_it_read(tree):
     observed = {MODULE: {"a.sh": Counter(bad=1)}}
     gone = mod.stale(BASELINE, observed, {MODULE: frozenset({"a.sh"})})
     assert gone == [mod.Stale(MODULE, "a.sh", "bad", 1)]
 
 
-def test_a_whole_tree_run_judges_every_entry_of_its_check():
+def test_a_whole_tree_run_judges_every_entry_of_its_check(tree):
     gone = mod.stale(BASELINE, {}, {MODULE: None})
     assert gone == [
         mod.Stale(MODULE, "a.sh", "bad", 2),
@@ -226,11 +268,11 @@ def test_a_whole_tree_run_judges_every_entry_of_its_check():
     ]
 
 
-def test_a_check_that_did_not_run_judges_nothing():
+def test_a_check_that_did_not_run_judges_nothing(tree):
     assert mod.stale(BASELINE, {}, {}) == []
 
 
-def test_updated_replaces_only_what_the_run_judged():
+def test_updated_replaces_only_what_the_run_judged(tree):
     observed = {MODULE: {"a.sh": Counter(bad=1), "new.sh": Counter(m=1)}}
     result = mod.updated(BASELINE, observed, {MODULE: frozenset({"a.sh", "new.sh"})})
     assert result == {
@@ -242,6 +284,24 @@ def test_updated_replaces_only_what_the_run_judged():
         "check_other": {"c.sh": Counter(m=1)},
     }
     assert mod.updated(None, observed, {MODULE: None}) == observed
+
+
+def test_every_run_owns_the_entries_of_a_deleted_path(tree):
+    """Pre-commit never passes a deleted file. Non-vacuity: before the delete,
+    the same run does not judge b.sh."""
+    owned = {MODULE: frozenset({"a.sh"})}
+    observed = {MODULE: {"a.sh": Counter(bad=2)}}
+    assert mod.stale(BASELINE, observed, owned) == []
+    (tree / "b.sh").unlink()
+    assert mod.stale(BASELINE, observed, owned) == [
+        mod.Stale(MODULE, "b.sh", "worse", 1)
+    ]
+    assert mod.updated(BASELINE, observed, owned)[MODULE] == observed[MODULE]
+
+
+def test_no_run_owns_a_path_less_entry_it_did_not_read(tree):
+    baseline = {MODULE: {"": Counter(m=1)}}
+    assert mod.stale(baseline, {}, {MODULE: frozenset({"a.sh"})}) == []
 
 
 # ── end to end through run_tier ───────────────────────────────────────────────
