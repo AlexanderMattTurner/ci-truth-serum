@@ -130,6 +130,7 @@ FUZZ_REQUIRED = {
     "_cts_step_reach": "reach",
     "_cts_gha_expr": "parse",
     "_cts_cache_scope": "cache_scope",
+    "_cts_action_tags": "parse_ls_remote",
     "check_bare_mkdir": "violations",
     "check_big_tuple_annotations": "violations",
     "check_curl_retry": "violations",

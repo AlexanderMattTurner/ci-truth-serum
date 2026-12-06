@@ -107,6 +107,7 @@ repos:
             dockerfile-parse,
             identify,
             json5,
+            packaging,
             pathspec,
             tree-sitter,
             tree-sitter-bash,

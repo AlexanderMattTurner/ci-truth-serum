@@ -2,12 +2,28 @@
 SHA-pinned GitHub Action pinned to ONE SHA repo-wide.
 
 Drives ``pin_records()`` for line parsing, ``check_files()`` for the cross-file
-divergence rule, and ``main()`` for discovery and the exit-code contract.
+divergence rule, ``fix_files()`` for the `--fix` convergence, and ``main()`` for
+discovery and the exit-code contract.
 """
 
-from tests._helpers import load_hook
+import runpy
+import sys
+
+import pytest
+
+from tests._helpers import (
+    CHECKOUT_LS_REMOTE,
+    CHECKOUT_URL,
+    CHECKOUT_V602,
+    CHECKOUT_V603_TAG_OBJECT,
+    CHECKOUT_V701,
+    HOOKS_DIR,
+    FakeLsRemote,
+    load_hook,
+)
 
 mod = load_hook("check_divergent_action_pins.py", "check_divergent_action_pins")
+config = load_hook("_cts_config.py", "divergent_pins_cts_config")
 
 SHA_A = "de0fac2e4500dabe0009e67214ff5f5447ce83dd"
 SHA_B = "0057852bfaa89a56745cba8c7296529d2fc39830"
@@ -202,7 +218,9 @@ def test_main_flags_and_locates(tmp_path, monkeypatch, capsys) -> None:
         ("a.yaml", f"steps:\n  - uses: actions/checkout@{SHA_A}\n"),
         ("b.yaml", f"steps:\n  - uses: actions/checkout@{SHA_B}\n"),
     )
-    assert mod.main() == 1
+    with pytest.raises(SystemExit) as stop:
+        mod.main([])
+    assert stop.value.code == 1
     out = capsys.readouterr().out
     assert "::error file=.github/workflows/a.yaml,line=2::" in out
     assert "::error file=.github/workflows/b.yaml,line=2::" in out
@@ -214,7 +232,7 @@ def test_main_clean_repo_passes(tmp_path, monkeypatch) -> None:
         monkeypatch,
         ("ci.yaml", f"steps:\n  - uses: actions/checkout@{SHA_A}\n"),
     )
-    assert mod.main() == 0
+    assert mod.main([]) is None
 
 
 def test_composite_action_divergence_is_found(tmp_path, monkeypatch) -> None:
@@ -234,4 +252,185 @@ def test_composite_action_divergence_is_found(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(mod, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(mod, "WORKFLOWS_DIR", wf)
     monkeypatch.setattr(mod, "ACTIONS_DIR", tmp_path / ".github" / "actions")
-    assert mod.main() == 1
+    with pytest.raises(SystemExit) as stop:
+        mod.main([])
+    assert stop.value.code == 1
+
+
+# ── --fix ────────────────────────────────────────────────────────────────
+# `v7` alone at one commit and `v7.0.0` alone at another name the same version.
+_TIED = f"{SHA_A}\trefs/tags/v7\n{SHA_B}\trefs/tags/v7.0.0\n"
+_FAKE_TAGS = {CHECKOUT_URL: CHECKOUT_LS_REMOTE, "https://github.com/o/r": _TIED}
+
+
+def _fix(*texts: str) -> tuple[list[str], list[str], list[str]]:
+    texts_in = [(f"f{i}.yaml", t) for i, t in enumerate(texts)]
+    result = mod.fix_files(texts_in, FakeLsRemote(_FAKE_TAGS))
+    assert [p for p, _t in result.texts] == [p for p, _t in texts_in]
+    return [t for _p, t in result.texts], result.rewrites, result.unfixed
+
+
+OLD = f"actions/checkout@{CHECKOUT_V602}"
+NEW = f"actions/checkout@{CHECKOUT_V701}"
+
+
+@pytest.mark.parametrize(
+    "older, converged",
+    [
+        (f"  - uses: {OLD} # v6.0.2\n", f"  - uses: {NEW} # v7.0.1\n"),
+        (
+            f"  - uses: {OLD} # v6.0.2 # zizmor: ignore[artipacked]\n",
+            f"  - uses: {NEW} # v7.0.1 # zizmor: ignore[artipacked]\n",
+        ),
+        (f"  - uses: {OLD}\n", f"  - uses: {NEW} # v7.0.1\n"),
+        (f'  - uses: "{OLD}"\n', f'  - uses: "{NEW}" # v7.0.1\n'),
+        (
+            f"steps:\r\n  - uses: {OLD} # v6\r\n  - run: make\r\n",
+            f"steps:\r\n  - uses: {NEW} # v7.0.1\r\n  - run: make\r\n",
+        ),
+    ],
+)
+def test_fix_converges_across_two_files_on_the_newest_sha(
+    older: str, converged: str
+) -> None:
+    newer = f"  - uses: {NEW} # v7.0.1\n"
+    fixed, rewrites, unfixed = _fix(older, newer)
+    assert fixed == [converged, newer]
+    line = older.count("\n", 0, older.index("uses:")) + 1
+    assert rewrites == [f"f0.yaml:{line}: rewrote `{OLD}` -> `{NEW} # v7.0.1`"]
+    assert unfixed == []
+    assert mod.check_files([("f0.yaml", converged), ("f1.yaml", newer)]) == []
+
+
+def test_fix_picks_the_newest_by_tag_not_by_comment() -> None:
+    """Both comments are false. The release tags say the v7.0.1 commit is the
+    newer one, so the pin that CLAIMS v7.0.1 is the one that moves."""
+    fixed, rewrites, _unfixed = _fix(
+        f"  - uses: {NEW} # v6\n", f"  - uses: {OLD} # v7.0.1\n"
+    )
+    assert fixed == [f"  - uses: {NEW} # v6\n", f"  - uses: {NEW} # v7.0.1\n"]
+    assert rewrites == [f"f1.yaml:1: rewrote `{OLD}` -> `{NEW} # v7.0.1`"]
+
+
+def test_fix_keeps_an_opted_out_pin_and_can_converge_on_it() -> None:
+    opted = f"  - uses: {NEW} # v7.0.1 # divergent-pin-ok: canary of the next major\n"
+    fixed, _rewrites, _unfixed = _fix(f"  - uses: {OLD} # v6.0.2\n", opted)
+    assert fixed == [f"  - uses: {NEW} # v7.0.1\n", opted]
+    older_opted = f"  - uses: {OLD} # v6.0.2 # divergent-pin-ok: held back on purpose\n"
+    fixed, rewrites, _unfixed = _fix(older_opted, f"  - uses: {NEW} # v7.0.1\n")
+    assert fixed[0] == older_opted and rewrites == []
+
+
+def test_fix_asks_no_repository_when_nothing_diverges() -> None:
+    fake = FakeLsRemote({})
+    texts = [
+        ("a.yaml", f"  - uses: o/r@{SHA_A} # v7\n  - uses: o/r@{SHA_A} # v7\n"),
+        ("b.yaml", f"  - uses: {OLD} # x # divergent-pin-ok: all opted out\n"),
+        ("c.yaml", f"  - uses: {NEW} # y # divergent-pin-ok: all opted out\n"),
+        ("d.yaml", "\tbroken\n"),
+    ]
+    assert mod.fix_files(texts, fake) == (texts, [], [])
+    assert fake.urls == []
+
+
+@pytest.mark.parametrize(
+    "texts, message",
+    [
+        (
+            (
+                f"  - uses: actions/checkout@{CHECKOUT_V603_TAG_OBJECT}\n",
+                f"  - uses: {NEW}\n",
+            ),
+            f"f0.yaml:1: cannot converge `actions/checkout`: no release tag points "
+            f"at `{CHECKOUT_V603_TAG_OBJECT}`, so its version is not known.",
+        ),
+        (
+            (f"  - uses: o/r@{SHA_A} # v7\n", f"  - uses: o/r@{SHA_B} # v7.0.0\n"),
+            f"f1.yaml:1: cannot converge `o/r`: `{SHA_B}` (v7.0.0), `{SHA_A}` (v7) "
+            "have the same version, so none of them is the newest.",
+        ),
+    ],
+)
+def test_fix_never_guesses_the_newest(texts: tuple[str, ...], message: str) -> None:
+    fixed, rewrites, unfixed = _fix(*texts)
+    assert fixed == list(texts) and rewrites == []
+    assert unfixed == [message]
+
+
+def test_main_fix_rewrites_in_place_and_fails_once(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    older = f"steps:\n  - uses: {OLD} # v6.0.2\n"
+    newer = f"steps:\n  - uses: {NEW} # v7.0.1\n"
+    _wire(tmp_path, monkeypatch, ("a.yaml", older), ("b.yaml", newer))
+    fake = FakeLsRemote(_FAKE_TAGS)
+    with pytest.raises(SystemExit) as stop:
+        mod.main(["--fix"], ls_remote=fake)
+    assert stop.value.code == 1
+    wf = tmp_path / ".github" / "workflows"
+    assert (wf / "a.yaml").read_text(encoding="utf-8") == newer
+    out = capsys.readouterr().out
+    assert f".github/workflows/a.yaml:2: rewrote `{OLD}` -> `{NEW} # v7.0.1`" in out
+    assert "::error" not in out
+    assert mod.main(["--fix"], ls_remote=fake) is None
+
+
+def test_main_fix_fails_on_an_action_it_cannot_converge(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    texts = (
+        ("a.yaml", f"steps:\n  - uses: o/r@{SHA_A} # v7\n"),
+        ("b.yaml", f"steps:\n  - uses: o/r@{SHA_B} # v7.0.0\n"),
+    )
+    _wire(tmp_path, monkeypatch, *texts)
+    with pytest.raises(SystemExit) as stop:
+        mod.main(["--fix"], ls_remote=FakeLsRemote(_FAKE_TAGS))
+    assert stop.value.code == 1
+    wf = tmp_path / ".github" / "workflows"
+    assert [(n, (wf / n).read_text(encoding="utf-8")) for n, _t in texts] == list(texts)
+    out = capsys.readouterr().out
+    assert "cannot converge `o/r`" in out and "::error file=" in out
+
+
+def test_fix_reaches_the_check_through_the_config_file(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """A tier aggregate hands a check the `args` of its `.ci-truth-serum.toml`
+    table as argv, so `--fix` written there must reach the rewrite."""
+    (tmp_path / ".ci-truth-serum.toml").write_text(
+        '[checks.check-divergent-action-pins]\nargs = ["--fix"]\n', encoding="utf-8"
+    )
+    argv = list(
+        config.check_configs(["check_divergent_action_pins"], tmp_path)[
+            "check_divergent_action_pins"
+        ].args
+    )
+    assert argv == ["--fix"]
+    _wire(
+        tmp_path,
+        monkeypatch,
+        ("a.yaml", f"  - uses: {OLD}\n"),
+        ("b.yaml", f"  - uses: {NEW}\n"),
+    )
+    with pytest.raises(SystemExit):
+        mod.main(argv, ls_remote=FakeLsRemote(_FAKE_TAGS))
+    assert f"rewrote `{OLD}` -> `{NEW} # v7.0.1`" in capsys.readouterr().out
+
+
+def test_run_as_main_reads_argv_and_exits_nonzero(tmp_path, monkeypatch) -> None:
+    """The `__main__` guard hands argv to `main`, and a finding exits 1."""
+    wf = tmp_path / ".github" / "workflows"
+    wf.mkdir(parents=True)
+    (wf / "ci.yaml").write_text(
+        f"steps:\n  - uses: {OLD}\n  - uses: {NEW}\n", encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["check_divergent_action_pins"])
+    # REPO_ROOT comes from this module, read from the cwd at import time, so the
+    # run must import it afresh inside the tree above.
+    monkeypatch.delitem(sys.modules, "check_pin_comment_truth", raising=False)
+    with pytest.raises(SystemExit) as stop:
+        runpy.run_path(
+            str(HOOKS_DIR / "check_divergent_action_pins.py"), run_name="__main__"
+        )
+    assert stop.value.code == 1
