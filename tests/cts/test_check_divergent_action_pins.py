@@ -5,7 +5,17 @@ Drives ``pin_records()`` for line parsing, ``check_files()`` for the cross-file
 divergence rule, and ``main()`` for discovery and the exit-code contract.
 """
 
-from tests._helpers import load_hook
+import pytest
+
+from tests._helpers import (
+    CHECKOUT_LS_REMOTE,
+    CHECKOUT_URL,
+    CHECKOUT_V602,
+    CHECKOUT_V603_TAG_OBJECT,
+    CHECKOUT_V701,
+    FakeLsRemote,
+    load_hook,
+)
 
 mod = load_hook("check_divergent_action_pins.py", "check_divergent_action_pins")
 
@@ -202,7 +212,8 @@ def test_main_flags_and_locates(tmp_path, monkeypatch, capsys) -> None:
         ("a.yaml", f"steps:\n  - uses: actions/checkout@{SHA_A}\n"),
         ("b.yaml", f"steps:\n  - uses: actions/checkout@{SHA_B}\n"),
     )
-    assert mod.main() == 1
+    with pytest.raises(SystemExit, match="1"):
+        mod.main([])
     out = capsys.readouterr().out
     assert "::error file=.github/workflows/a.yaml,line=2::" in out
     assert "::error file=.github/workflows/b.yaml,line=2::" in out
@@ -214,7 +225,7 @@ def test_main_clean_repo_passes(tmp_path, monkeypatch) -> None:
         monkeypatch,
         ("ci.yaml", f"steps:\n  - uses: actions/checkout@{SHA_A}\n"),
     )
-    assert mod.main() == 0
+    assert mod.main([]) is None
 
 
 def test_composite_action_divergence_is_found(tmp_path, monkeypatch) -> None:
@@ -234,4 +245,74 @@ def test_composite_action_divergence_is_found(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(mod, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(mod, "WORKFLOWS_DIR", wf)
     monkeypatch.setattr(mod, "ACTIONS_DIR", tmp_path / ".github" / "actions")
-    assert mod.main() == 1
+    with pytest.raises(SystemExit, match="1"):
+        mod.main([])
+
+
+# ── --fix ────────────────────────────────────────────────────────────────
+OLD_PIN = f"actions/checkout@{CHECKOUT_V602}"
+NEW_PIN = f"actions/checkout@{CHECKOUT_V701}"
+OLD, NEW = f"  - uses: {OLD_PIN}", f"  - uses: {NEW_PIN}"
+_MOVED = f"f0.yaml:1: rewrote `{OLD_PIN}` -> `{NEW_PIN} # v7.0.1`"
+
+
+def _fix(*texts: str) -> tuple[list[str], list[str], list[str], list[str]]:
+    """The fixed texts, the rewrites, the unconverged actions, the URLs asked."""
+    # `v7` alone at one commit and `v7.0.0` alone at another are one version.
+    tied = f"{SHA_A}\trefs/tags/v7\n{SHA_B}\trefs/tags/v7.0.0\n"
+    fake = FakeLsRemote(
+        {CHECKOUT_URL: CHECKOUT_LS_REMOTE, "https://github.com/o/r": tied}
+    )
+    result = mod.fix_files([(f"f{i}.yaml", t) for i, t in enumerate(texts)], fake)
+    return [t for _p, t in result.texts], result.rewrites, result.unfixed, fake.urls
+
+
+@pytest.mark.parametrize(
+    "older, converged",
+    [
+        (f"{OLD} # v6.0.2 # zizmor: x\n", f"{NEW} # v7.0.1 # zizmor: x\n"),
+        (f'  - uses: "{OLD_PIN}"\r\n', f'  - uses: "{NEW_PIN}" # v7.0.1\r\n'),
+        # Both comments are false: the tags, not the comments, name the newest.
+        (f"{OLD} # v7.0.1\n", f"{NEW} # v7.0.1\n"),
+    ],
+)
+def test_fix_converges_on_the_newest_sha_by_release_tag(older, converged) -> None:
+    newer = f"{NEW} # v6\n"
+    assert _fix(older, newer) == ([converged, newer], [_MOVED], [], [CHECKOUT_URL])
+    assert mod.check_files([("f0.yaml", converged), ("f1.yaml", newer)]) == []
+
+
+def test_fix_keeps_an_opted_out_pin_and_can_converge_on_it() -> None:
+    newer = f"{NEW} # v7.0.1 # divergent-pin-ok: canary\n"
+    assert _fix(f"{OLD}\n", newer)[:2] == ([f"{NEW} # v7.0.1\n", newer], [_MOVED])
+    older = f"{OLD} # divergent-pin-ok: held back\n"
+    assert _fix(older, f"{NEW}\n")[:2] == ([older, f"{NEW}\n"], [])
+
+
+def test_fix_asks_nothing_about_an_action_that_does_not_diverge() -> None:
+    texts = (
+        f"  - uses: o/r@{SHA_A} # v7\n  - uses: o/r@{SHA_A}\n",
+        f"{OLD} # divergent-pin-ok: all opted out\n",
+        f"{NEW} # divergent-pin-ok: all opted out\n",
+        "\tbroken\n",
+    )
+    assert _fix(*texts) == (list(texts), [], [], [])
+
+
+@pytest.mark.parametrize(
+    "texts, unfixed",
+    [
+        (
+            (f"  - uses: actions/checkout@{CHECKOUT_V603_TAG_OBJECT}\n", f"{NEW}\n"),
+            "f0.yaml:1: cannot converge `actions/checkout`: no release tag points "
+            f"at `{CHECKOUT_V603_TAG_OBJECT}`, so its version is not known.",
+        ),
+        (
+            (f"  - uses: o/r@{SHA_A} # v7\n", f"  - uses: o/r@{SHA_B} # v7.0.0\n"),
+            f"f1.yaml:1: cannot converge `o/r`: `{SHA_B}` (v7.0.0), `{SHA_A}` (v7) "
+            "have the same version, so none of them is the newest.",
+        ),
+    ],
+)
+def test_fix_never_guesses_the_newest(texts: tuple[str, ...], unfixed: str) -> None:
+    assert _fix(*texts)[:3] == (list(texts), [], [unfixed])

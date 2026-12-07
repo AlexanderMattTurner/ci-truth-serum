@@ -57,7 +57,7 @@ TEST_DIR = "tests/cts"
 # sub-shards that each mutate the whole module but run only a disjoint slice of
 # its mutants (see run-mutation-shard.sh's work_items partition). cosmic-ray
 # emits roughly one mutant per source line and each mutant costs ~1.2 s, so this
-# caps a shard at ~250 mutants ≈ ~5 min of exec + setup — comfortably under the
+# caps a shard at ~270 mutants ≈ ~5.5 min of exec + setup — comfortably under the
 # job's 15-minute timeout. Line count is a cheap, drift-proof proxy computed at plan time,
 # exactly as agent-input-sanitizer's `splitEvery` slices its big files. Below the
 # cap a module is a single shard whose id is the bare module stem.
@@ -65,7 +65,7 @@ TEST_DIR = "tests/cts"
 # The value also trades against MATRIX_JOB_LIMIT below: a smaller slice buys
 # wall-clock and spends matrix slots. The pack grows with every new check, so
 # test_the_real_matrix_stays_under_the_job_limit fails first when it outgrows them.
-SPLIT_EVERY_LINES = 250
+SPLIT_EVERY_LINES = 270
 
 # The two run scopes. The daily run skips the modules that cosmic-ray.toml's
 # `[mutation] weekly-modules` lists; the weekly full run mutates every module.

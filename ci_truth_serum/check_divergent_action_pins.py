@@ -21,6 +21,12 @@ Composing (rather than fully constructing) the document walks only mapping and
 sequence nodes, so a multi-line string's contents are a scalar LEAF the walk
 never descends into — a `uses:` string typed inside one is never visited.
 
+`--fix` asks `git ls-remote --tags` only about the actions the check flags. It
+moves each of their pins to the SHA the repo pins with the highest release tag,
+and writes that tag as the version comment. A comment can be false, so the fix
+never reads it. An opted-out pin keeps its SHA. A SHA with no release tag, or
+two SHAs with the same version, keep the action as it is, and the run fails.
+
 Opt out with a same-line `# divergent-pin-ok: <reason>` — the reason is
 REQUIRED, matching the sibling `check_exit_suppression` /
 `check_substitution_exit_swallow` contract. Opting out ONE occurrence does not
@@ -41,7 +47,8 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_linecheck import annotated  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import yaml_comment_view  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_linecheck import yaml_comment_text, yaml_comment_view  # noqa: E402,I001  # pylint: disable=wrong-import-position
+import _cts_action_tags as pin_fix  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_fastyaml import compose  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from check_pin_comment_truth import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     ACTIONS_DIR,
@@ -100,23 +107,27 @@ class ActionPinRecord(NamedTuple):
     opted_out: bool
 
 
-def pin_records(text: str) -> list[ActionPin]:
-    """(1-based line, action, sha, opted_out) for every SHA-pinned `uses:`
-    reference composed from TEXT."""
+def _pin_nodes(text: str):
+    """Each SHA-pinned `uses:` reference composed from TEXT, with its value node."""
     # The COMMENTS of each line, not the lines: a `#` inside a quoted scalar is
     # content, so `name: "x # divergent-pin-ok: why"` suppresses nothing.
     raw = yaml_comment_view(text)
-    records: list[ActionPin] = []
     for value_node in _iter_uses_nodes(compose(text)):
         m = _SHA_PIN.match(value_node.value)
         if not m:
             continue
         lineno = value_node.start_mark.line + 1
         line = raw[lineno - 1] if 0 < lineno <= len(raw) else ""
-        records.append(
-            ActionPin(lineno, m.group("ref"), m.group("sha"), annotated(line, OPT_OUT))
+        pin = ActionPin(
+            lineno, m.group("ref"), m.group("sha"), annotated(line, OPT_OUT)
         )
-    return records
+        yield pin, value_node
+
+
+def pin_records(text: str) -> list[ActionPin]:
+    """(1-based line, action, sha, opted_out) for every SHA-pinned `uses:`
+    reference composed from TEXT."""
+    return [pin for pin, _node in _pin_nodes(text)]
 
 
 def check_files(texts: list[tuple[str, str]]) -> list[Violation]:
@@ -182,26 +193,91 @@ def check_files(texts: list[tuple[str, str]]) -> list[Violation]:
     return parse_errors + found
 
 
+def _newest(action: str, group: list, index: pin_fix.TagIndex) -> tuple | str:
+    """The newest (SHA, release tag) that GROUP pins ACTION to, or the line that
+    reports why no SHA is the newest."""
+    where = {pin.sha: f"{path}:{pin.line}" for path, _t, pin, _n in reversed(group)}
+    tagged: dict[str, str] = {}
+    for sha in sorted(where):
+        if (tag := pin_fix.most_specific(index.tags_at(action, sha))) is None:
+            return (
+                f"{where[sha]}: cannot converge `{action}`: no release tag points "
+                f"at `{sha}`, so its version is not known."
+            )
+        tagged[sha] = tag
+    top = max(pin_fix.release_version(tag) for tag in tagged.values())
+    newest = [sha for sha in tagged if pin_fix.release_version(tagged[sha]) == top]
+    if len(newest) > 1:
+        names = ", ".join(f"`{sha}` ({tagged[sha]})" for sha in newest)
+        return (
+            f"{where[newest[0]]}: cannot converge `{action}`: {names} have the "
+            "same version, so none of them is the newest."
+        )
+    return newest[0], tagged[newest[0]]
+
+
+def fix_files(
+    texts: list[tuple[str, str]], ls_remote: pin_fix.LsRemote
+) -> pin_fix.PinFix:
+    """TEXTS with every pin of each divergent action moved to the newest SHA that
+    TEXTS pin it to. Only divergent actions reach LS_REMOTE."""
+    by_action = defaultdict(list)
+    for path, text in texts:
+        try:
+            sites = list(_pin_nodes(text))
+        except yaml.YAMLError:
+            continue  # `check_files` reports the file.
+        for pin, node in sites:
+            by_action[pin.action].append((path, text, pin, node))
+    divergent = {
+        action: group
+        for action, group in by_action.items()
+        if len({pin.sha for _path, _text, pin, _node in group}) > 1
+        and not all(pin.opted_out for _path, _text, pin, _node in group)
+    }
+    index = pin_fix.TagIndex(divergent, ls_remote)
+    edits: dict[str, list[pin_fix.Edit]] = defaultdict(list)
+    rewrites: list[str] = []
+    unfixed: list[str] = []
+    for action, group in divergent.items():
+        newest = _newest(action, group, index)
+        if isinstance(newest, str):
+            unfixed.append(newest)
+            continue
+        sha, tag = newest
+        for path, text, pin, node in group:
+            if pin.opted_out or pin.sha == sha:
+                continue
+            end = node.end_mark.index
+            at = text.rindex(f"@{pin.sha}", node.start_mark.index, end) + 1
+            comments = yaml_comment_text(text)
+            edits[path] += [
+                pin_fix.Edit(at, at + len(sha), sha),
+                pin_fix.version_comment_edit(text, comments, end, tag),
+            ]
+            rewrites.append(
+                f"{path}:{pin.line}: rewrote `{action}@{pin.sha}` -> "
+                f"`{action}@{sha} # {tag}`"
+            )
+    fixed = [(path, pin_fix.apply_edits(text, edits[path])) for path, text in texts]
+    return pin_fix.PinFix(fixed, rewrites, unfixed)
+
+
 def workflow_files() -> list[Path]:
     return _workflow_files(WORKFLOWS_DIR, ACTIONS_DIR)
 
 
-def main() -> int:
-    texts = [
-        (str(path.relative_to(REPO_ROOT)), path.read_text(encoding="utf-8"))
-        for path in workflow_files()
-    ]
-    violations = check_files(texts)
-    for path, line, message in violations:
-        print(f"::error file={path},line={line}::{message}")
-    if violations:
-        print(f"\nERROR: {len(violations)} divergent action pin(s) found.")
-        print(
-            "Pin each action to ONE SHA repo-wide, and update every call site "
-            "together — a divergent pin means a bump missed one of them."
-        )
-        return 1
-    return 0
+def main(
+    argv: list[str] | None = None,
+    ls_remote: pin_fix.LsRemote = pin_fix.git_ls_remote_tags,
+) -> None:
+    summary = (
+        "\nERROR: {n} divergent action pin(s) found.\nPin each action to ONE SHA "
+        "repo-wide, and update every call site together — a divergent pin means "
+        "a bump missed one of them."
+    )
+    check = pin_fix.PinCheck(check_files, fix_files, summary)
+    pin_fix.run_pin_check(check, REPO_ROOT, workflow_files(), argv, ls_remote)
 
 
 if __name__ == "__main__":

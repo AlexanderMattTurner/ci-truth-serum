@@ -86,6 +86,52 @@ def test_ref_after_a_closed_fence_still_fires() -> None:
     assert mod.violations(body) == [(4, "foo.sh:12")]
 
 
+# -- example paths: a first directory that the repo does not have ---------------
+
+TREE = ["quartz/index.ts", "scripts/deploy.sh", "docs/examples/x.py", "LICENSE"]
+
+
+@pytest.mark.parametrize(
+    ("doc", "ref", "fires"),
+    [
+        # Placeholders from a consumer repo with no `src/` and no `path/`.
+        ("docs/guide.md", "src/auth/session.ts:42", False),
+        ("docs/guide.md", "src/api/users.ts:30-48", False),
+        ("docs/guide.md", "path/to/file.py:42", False),
+        ("notes.md", "examples/x.py:4", False),  # beside docs/guide.md only
+        ("notes.md", "LICENSE/x.py:4", False),  # a file, not a directory
+        ("notes.md", f"{'d' * 300}/x.py:4", False),  # too long for a file name
+        # Each can name a repo file, so a missing file is drift, not an example.
+        ("docs/guide.md", "scripts/deploy.sh:12", True),
+        ("docs/guide.md", "scripts/renamed.sh:12", True),
+        ("docs/guide.md", "quartz/gone/x.ts:3-9", True),
+        ("docs/guide.md", "./quartz/index.ts:7", True),
+        ("docs/guide.md", "worker.ts:88", True),
+        ("docs/guide.md", "../src/auth.ts:4", True),
+        ("docs/guide.md", "/src/auth.ts:4", True),
+        ("docs/guide.md", "examples/x.py:4", True),
+    ],
+)
+def test_a_ref_fires_only_when_it_can_name_a_repo_file(
+    tmp_path: Path, monkeypatch, capsys, doc: str, ref: str, fires: bool
+) -> None:
+    for rel in [*TREE, doc]:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(f"see `{ref}`\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert mod.main([doc]) == int(fires)
+    expected = f"{doc}:1: `{ref}` — {mod.MESSAGE}\n" if fires else ""
+    assert capsys.readouterr().err == expected
+    # Non-vacuous: with no tree to consult, every path is a finding.
+    assert mod.violations(f"see `{ref}`\n") == [(1, ref)]
+
+
+def test_a_tree_excuses_only_the_example_path() -> None:
+    line = "like `path/to/file.py:42`, see `scripts/deploy.sh:12`\n"
+    assert mod.violations(line, frozenset({"scripts"})) == [(1, "scripts/deploy.sh:12")]
+    assert mod.violations("the merge (L102)\n", frozenset()) == [(1, "(L102)")]
+
+
 # -- escape hatch ---------------------------------------------------------------
 
 

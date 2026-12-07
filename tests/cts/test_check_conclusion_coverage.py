@@ -157,7 +157,11 @@ def _gate(expression: str) -> str:
     "name, expression",
     [
         ("equality", "github.event.workflow_run.conclusion == 'failure'"),
-        ("reversed operands", "'failure' == github.event.workflow_run.conclusion"),
+        # Wrapped: bare, a quote cannot start a YAML scalar, and the parse error passes.
+        (
+            "reversed operands",
+            "${{ 'failure' == github.event.workflow_run.conclusion }}",
+        ),
         ("double quotes", 'github.event.workflow_run.conclusion == "failure"'),
         (
             "wrapped in an expression",
@@ -172,14 +176,11 @@ def _gate(expression: str) -> str:
             "a space-separated haystack",
             "contains('failure cancelled', github.event.workflow_run.conclusion)",
         ),
-        (
-            "a step's own conclusion",
-            "steps.build.conclusion == 'failure'",
-        ),
     ],
 )
 def test_a_short_workflow_gate_is_flagged(name: str, expression: str) -> None:
-    assert len(mod.violations(_gate(expression), WORKFLOW_PATH)) == 1, name
+    (found,) = mod.violations(_gate(expression), WORKFLOW_PATH)
+    assert "recognizes only" in found[1], name
 
 
 @pytest.mark.parametrize(
@@ -199,11 +200,123 @@ def test_a_short_workflow_gate_is_flagged(name: str, expression: str) -> None:
             "github.event.workflow_run.conclusion == 'startup_failure'",
         ),
         ("a job result, not a run conclusion", "needs.build.result == 'failure'"),
+        ("a step's own conclusion", "steps.build.conclusion == 'failure'"),
         ("no conclusion at all", "github.event_name == 'push'"),
     ],
 )
 def test_a_gate_that_is_not_classifying_red_passes(name: str, expression: str) -> None:
     assert mod.violations(_gate(expression), WORKFLOW_PATH) == [], name
+
+
+# ── each source owes only the red conclusions it can return ──────────────
+# Written out, NOT read from the module, for the same reason as REQUIRED. The
+# `check_run` webhook lists `startup_failure` though REST does not; a job never
+# returns it; a step ends only success, failure, cancelled or skipped.
+RED_BY_SOURCE = {
+    "check_run": REQUIRED,
+    "check_suite": REQUIRED,
+    "workflow_run": REQUIRED,
+    "workflow_job": ["action_required", "failure", "timed_out"],
+    "step": ["failure"],
+}
+
+
+SUBJECT = {s: f"github.event.{s}.conclusion" for s in RED_BY_SOURCE}
+SUBJECT["step"] = "steps.build.conclusion"
+
+
+def _source_gate(source: str, names: list[str]) -> str:
+    return _gate(f"contains(fromJSON('{json.dumps(names)}'), {SUBJECT[source]})")
+
+
+def test_each_source_owes_the_red_values_it_can_return() -> None:
+    owed = {s: sorted(mod.required_for(s, mod.TERMINAL_RED)) for s in mod.CONCLUSIONS}
+    assert owed == RED_BY_SOURCE
+    assert mod.required_for(None, mod.TERMINAL_RED) == mod.TERMINAL_RED
+
+
+@pytest.mark.parametrize("source", sorted(RED_BY_SOURCE))
+def test_a_consumer_naming_its_source_s_whole_red_set_passes(source: str) -> None:
+    owed = RED_BY_SOURCE[source]
+    assert mod.violations(_source_gate(source, owed), WORKFLOW_PATH) == []
+    if source != "step":  # a step has no payload key in Python
+        handler = f'if event["{source}"]["conclusion"] in {tuple(owed)}:\n    n()\n'
+        assert mod.violations(handler, "scan.py") == []
+
+
+DROPS = [(s, n) for s, row in RED_BY_SOURCE.items() for n in row if n != "failure"]
+
+
+@pytest.mark.parametrize("source, dropped", DROPS)
+def test_dropping_one_of_a_source_s_values_names_only_that_value(
+    source: str, dropped: str
+) -> None:
+    owed = RED_BY_SOURCE[source]
+    kept = [name for name in owed if name != dropped]
+    (found,) = mod.violations(_source_gate(source, kept), WORKFLOW_PATH)
+    assert f"a `{source}` conclusion but recognizes only {kept}." in found[1]
+    assert f"GitHub also returns {[dropped]}," in found[1]
+    # The remedy spells the source's own set against the value the gate reads.
+    assert f"contains(fromJSON('{json.dumps(owed)}'), {SUBJECT[source]})" in found[1]
+
+
+def test_two_sources_in_one_gate_are_judged_apart() -> None:
+    """A complete step test excuses no partial run test beside it."""
+    gate = "steps.build.conclusion == 'failure' || github.event.workflow_run.conclusion == 'failure'"
+    (found,) = mod.violations(_gate(gate), WORKFLOW_PATH)
+    assert "a `workflow_run` conclusion" in found[1]
+
+
+def test_a_value_the_source_cannot_return_is_not_read_as_a_test() -> None:
+    """A step never ends `timed_out`; the `failure` group proves the read."""
+    assert mod.workflow_groups(_gate("steps.build.conclusion == 'timed_out'")) == []
+    assert len(mod.workflow_groups(_gate("steps.build.conclusion == 'failure'"))) == 1
+
+
+def test_an_override_reaches_only_the_sources_that_return_the_name() -> None:
+    """`stale` is never a job's or a step's conclusion; `cancelled` is a step's."""
+    declared = mod.TERMINAL_RED | {"stale", "cancelled"}
+    job = _source_gate("workflow_job", [*RED_BY_SOURCE["workflow_job"], "cancelled"])
+    assert mod.violations(job, WORKFLOW_PATH, declared) == []
+    step = _gate("steps.build.conclusion == 'failure'")
+    (found,) = mod.violations(step, WORKFLOW_PATH, declared)
+    assert "a step conclusion" in found[1]
+    assert "GitHub also returns ['cancelled']," in found[1]
+
+
+@pytest.mark.parametrize(
+    "surface, read, source",
+    [
+        # the payload is the object that holds the value
+        ("yaml", "github.event.check_run.check_suite.conclusion", "check_suite"),
+        # an input, an env value or a step output holds what its author put there
+        ("yaml", "env.RUN_CONCLUSION", None),
+        ("yaml", "inputs.conclusion", None),
+        ("yaml", "github.event.inputs.conclusion", None),
+        ("yaml", "steps.build.outputs.conclusion", None),
+        # in Python only a payload key or attribute names the source
+        ("py", 'event["workflow_job"]["conclusion"]', "workflow_job"),
+        ("py", "event.workflow_job.conclusion", "workflow_job"),
+        ("py", 'event.workflow_job.get("conclusion")', "workflow_job"),
+        ("py", 'event.get("check_suite")["conclusion"]', "check_suite"),
+        ("py", 'job["conclusion"]', None),
+        ("py", 'event[kind]["conclusion"]', None),
+        ("py", 'fetch()["conclusion"]', None),
+        ("py", 'event["job"]["conclusion"]', None),
+        ("py", "event.workflow_job.run_conclusion", None),
+        ("py", "conclusion", None),
+    ],
+)
+def test_only_a_payload_github_fixes_names_the_source(
+    surface: str, read: str, source: str | None
+) -> None:
+    if surface == "yaml":
+        (found,) = mod.violations(_gate(f"{read} == 'failure'"), WORKFLOW_PATH)
+    else:
+        (found,) = mod.violations(f'if {read} == "failure":\n    n()\n', "scan.py")
+    owed = RED_BY_SOURCE[source] if source else REQUIRED
+    assert f"classifies {f'a `{source}`' if source else 'a run'} conclusion" in found[1]
+    assert f"also returns {[name for name in owed if name != 'failure']}," in found[1]
 
 
 def test_the_finding_lands_on_the_comparison_inside_a_folded_scalar() -> None:
@@ -347,6 +460,7 @@ def test_a_short_python_classifier_is_flagged(name: str, src: str) -> None:
         ("a supersession test", 'if conclusion == "cancelled":\n    skip()\n'),
         ("one specific cause", 'if run["conclusion"] == "startup_failure":\n    s()\n'),
         ("a different key", 'if run["status"] == "failure":\n    n()\n'),
+        ("a substring test", 'if "fail" in run["conclusion"]:\n    n()\n'),
         ("a string that only mentions it", 'msg = "conclusion was failure"\n'),
     ],
 )
@@ -606,3 +720,31 @@ def test_a_changed_consumer_alone_does_not_trigger_the_rescan(tmp_path: Path) ->
     result = _run(str(scanner), cwd=tmp_path)
     assert result.returncode == 0
     assert "every tracked consumer" not in result.stderr
+
+
+# ── a gate inside a folded `if: >` takes its marker above the key ─────────
+_FOLDED = _gate(">\n      github.event.workflow_run.conclusion == 'failure'")
+
+
+def test_a_finding_inside_a_folded_value_says_where_the_marker_goes() -> None:
+    (found,) = mod.violations(_FOLDED, WORKFLOW_PATH)
+    assert found[0] == 6
+    assert found[1].endswith(
+        " Line 6 is inside a multi-line value, where a `#` is part of the value: "
+        "write the marker on the line above the key on line 5."
+    )
+
+
+def test_a_finding_on_its_key_line_carries_no_placement_hint() -> None:
+    (found,) = mod.violations(
+        _gate("github.event.workflow_run.conclusion == 'failure'"), WORKFLOW_PATH
+    )
+    assert "multi-line value" not in found[1]
+
+
+def test_a_marker_above_the_folded_key_opts_the_gate_out() -> None:
+    marked = _FOLDED.replace(
+        "    if: >", f"    # {mod.OPT_OUT}: only a failure pages\n    if: >"
+    )
+    assert marked != _FOLDED
+    assert mod.violations(marked, WORKFLOW_PATH) == []

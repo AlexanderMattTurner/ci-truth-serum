@@ -19,6 +19,8 @@ import pytest
 from tests._helpers import REPO_ROOT
 
 LIB = REPO_ROOT / "bin" / "lib" / "release-model-call.bash"
+LADDER = REPO_ROOT / ".github" / "scripts" / "lib" / "claude-oauth-ladder.bash"
+BOOTSTRAP = REPO_ROOT / ".github" / "scripts" / "release-prep-bump-version.sh"
 
 # A credential-shaped needle: if any log line interpolates a credential VALUE
 # instead of its variable NAME, this string shows up in the captured output.
@@ -441,4 +443,40 @@ def test_non_json_error_body_still_reports_the_rung(tmp_path: Path) -> None:
     assert (
         "Credential CLAUDE_CODE_OAUTH_TOKEN failed (HTTP 502); response body was not Anthropic-shaped."
         in result.stderr
+    )
+
+
+@pytest.mark.parametrize("staged", [True, False])
+def test_a_copy_outside_the_repo_reads_the_ladder_the_job_stages(
+    tmp_path: Path, staged: bool
+) -> None:
+    """The release job runs a copy of the library from $RUNNER_TEMP. The copy
+    finds the ladder only through $OAUTH_LADDER_LIB; with no override, the
+    relative path from the copy reaches nothing and the source fails."""
+    copy = tmp_path / "runner_temp" / LIB.name
+    copy.parent.mkdir()
+    copy.write_text(LIB.read_text(encoding="utf-8"), encoding="utf-8")
+    env = {"PATH": "/usr/bin:/bin", "CLAUDE_CODE_OAUTH_TOKEN": "t"}
+    if staged:
+        env["OAUTH_LADDER_LIB"] = str(LADDER)
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f'set -euo pipefail\nsource "{copy}"\nrelease_credential_ladder',
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert (result.returncode == 0) is staged
+    assert ("CLAUDE_CODE_OAUTH_TOKEN" in result.stdout) is staged
+
+
+def test_the_release_job_stages_the_ladder_with_the_library() -> None:
+    source = BOOTSTRAP.read_text(encoding="utf-8")
+    assert "stage_trusted bin/lib/release-model-call.bash MODEL_CALL_LIB" in source
+    assert (
+        "stage_trusted .github/scripts/lib/claude-oauth-ladder.bash OAUTH_LADDER_LIB"
+        in source
     )

@@ -52,6 +52,7 @@ import sys
 import time
 import traceback
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from itertools import repeat
 from pathlib import Path
 from typing import NamedTuple, TextIO
 
@@ -59,7 +60,8 @@ from identify import identify
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_linecheck import is_workflow_path  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_config import ConfigFileError, check_args  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_config import CheckConfig, ConfigFileError, check_configs  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_baseline import BASELINE_FILE, BaselineFileError, Gate, dump, load, normalize  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_registry import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     CHECKS,
     COMMENTED_CODE,
@@ -167,6 +169,17 @@ class TierRun(NamedTuple):
     seconds: dict[str, float]
 
 
+def _as_lines(writes: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """WRITES, (stream, text) pairs from calls such as `print`'s, as whole lines."""
+    lines: list[tuple[str, str]] = []
+    pending = {"stdout": "", "stderr": ""}
+    for stream, text in writes:
+        *done, pending[stream] = (pending[stream] + text).split("\n")
+        lines.extend((stream, line) for line in done)
+    lines.extend((stream, rest) for stream, rest in pending.items() if rest)
+    return lines
+
+
 def run_check(module: str, argv: list[str]) -> CheckRun:
     """Run one member as its own subprocess; return its exit code and output.
 
@@ -199,6 +212,7 @@ def workers() -> int:
 def run_whole_list(
     members: list[tuple[str, list[str]]],
     seconds: dict[str, float],
+    gate: Gate | None = None,
 ) -> int:
     """Run each whole-list MEMBER over the files of its kind, several at once.
 
@@ -209,6 +223,7 @@ def run_whole_list(
     """
     if not members:
         return 0
+    gate = gate or Gate()
 
     def one(member: tuple[str, list[str]]) -> MemberRun:
         module, argv = member
@@ -225,11 +240,18 @@ def run_whole_list(
         # this job at its cap, and holding the output to the end would lose
         # every finding already in hand — the case this runner exists for.
         for run in pool.map(one, members):
-            sys.stdout.buffer.write(run.stdout)
-            sys.stderr.buffer.write(run.stderr)
+            # `surrogateescape` writes back the bytes each line held, whatever they were.
+            out, err = (
+                b.decode("utf-8", "surrogateescape") for b in (run.stdout, run.stderr)
+            )
+            lines = _as_lines([("stdout", out)]) + _as_lines([("stderr", err)])
+            failed, lines = gate.judge(run.module, run.status, lines)
+            for stream, text in lines:
+                out = sys.stdout if stream == "stdout" else sys.stderr
+                out.buffer.write((text + "\n").encode("utf-8", "surrogateescape"))
             sys.stdout.flush()
             sys.stderr.flush()
-            if run.status:
+            if failed:
                 rc = 1
     return rc
 
@@ -254,9 +276,13 @@ def run_in_process(module: str, argv: list[str]) -> int:
         # fails to import would otherwise escape and end the whole tier, where
         # the subprocess it replaced recorded it as failed and let the rest run.
         check = importlib.import_module(f"ci_truth_serum.{module}")
-        return check.main(argv)
+        return check.main(argv) or 0
     except SystemExit as stop:
-        return 0 if stop.code in (0, None) else 1
+        # The code itself: the gate clears only a 1, so a usage error must stay a 2.
+        if stop.code is None or isinstance(stop.code, int):
+            return stop.code or 0
+        print(stop.code, file=sys.stderr)  # as the interpreter does, with status 1
+        return 1
     except Exception:  # pylint: disable=broad-except
         traceback.print_exc()
         return 1
@@ -280,7 +306,8 @@ class _Recorder(io.TextIOBase):
         super().__init__()
         self._log = log
         self._stream = stream
-        self._real = real
+        # Inside a worker's recorder, check each write against the real stream.
+        self._real = real._real if isinstance(real, _Recorder) else real
 
     def writable(self) -> bool:
         return True
@@ -301,6 +328,7 @@ class ChunkRun(NamedTuple):
     status: int
     writes: list[tuple[str, str]]
     seconds: dict[str, float]
+    gate: Gate
 
 
 def _run_files(
@@ -308,9 +336,12 @@ def _run_files(
     files: list[str],
     extra: dict[str, list[str]],
     seconds: dict[str, float],
+    gate: Gate | None = None,
 ) -> int:
     """The per-file loop itself, in this process: every member of each file in
-    turn. See `run_per_file` for why it is file-outer."""
+    turn. See `run_per_file` for why it is file-outer. Each call's output is held
+    until it ends, because the gate judges a call by everything it printed."""
+    gate = gate or Gate()
     # Each member's files were classified once already, in `run_members`. This
     # tests membership against that answer rather than asking `matches` again
     # per (file, member) — a second classification sweep is the duplicate work
@@ -322,8 +353,16 @@ def _run_files(
             if path not in mine[module]:
                 continue
             started = time.monotonic()
-            failed = run_in_process(module, [*extra.get(module, []), path])
+            writes: list[tuple[str, str]] = []
+            with contextlib.redirect_stdout(_Recorder(writes, "stdout", sys.stdout)):
+                with contextlib.redirect_stderr(
+                    _Recorder(writes, "stderr", sys.stderr)
+                ):
+                    status = run_in_process(module, [*extra.get(module, []), path])
             seconds[module] = seconds.get(module, 0.0) + time.monotonic() - started
+            failed, lines = gate.judge(module, status, _as_lines(writes))
+            for stream, text in lines:
+                (sys.stdout if stream == "stdout" else sys.stderr).write(text + "\n")
             if failed:
                 rc = 1
     return rc
@@ -333,15 +372,18 @@ def _run_chunk(
     members: list[tuple[str, list[str]]],
     files: list[str],
     extra: dict[str, list[str]],
+    gate: Gate,
 ) -> ChunkRun:
     """`_run_files` over one contiguous slice of the files, in a worker process,
     with everything it prints recorded for the parent to replay."""
     writes: list[tuple[str, str]] = []
     seconds: dict[str, float] = {}
+    # A fresh tally: the parent's copy already counts what ran before this pass.
+    gate = Gate(gate.configs, gate.baseline, gate.update)
     with contextlib.redirect_stdout(_Recorder(writes, "stdout", sys.stdout)):
         with contextlib.redirect_stderr(_Recorder(writes, "stderr", sys.stderr)):
-            status = _run_files(members, files, extra, seconds)
-    return ChunkRun(status, writes, seconds)
+            status = _run_files(members, files, extra, seconds, gate)
+    return ChunkRun(status, writes, seconds, gate)
 
 
 def _chunks(files: list[str], count: int) -> list[list[str]]:
@@ -360,6 +402,7 @@ def run_per_file(
     files: list[str],
     extra: dict[str, list[str]],
     seconds: dict[str, float],
+    gate: Gate | None = None,
 ) -> int:
     """Run each per-file MEMBER over FILES, one FILE at a time; return the status.
 
@@ -380,10 +423,11 @@ def run_per_file(
     Only a member the registry marks `per_file` may come through here. See
     `Check.per_file`.
     """
+    gate = gate or Gate()
     wanted = {path for _module, argv in members for path in argv}
     files = [path for path in files if path in wanted]
     if len(files) < PARALLEL_MIN_FILES or workers() == 1:
-        return _run_files(members, files, extra, seconds)
+        return _run_files(members, files, extra, seconds, gate)
     # More slices than workers, so a slice of large files does not leave the
     # other workers idle at the end of the pass. Each slice carries only its own
     # files in each member's list, so what a worker is sent stays slice-sized.
@@ -399,9 +443,11 @@ def run_per_file(
     except (NotImplementedError, OSError):
         # A host with no working semaphores (no `/dev/shm`) cannot start a pool.
         # The serial loop reaches the same answer, only on one core.
-        return _run_files(members, files, extra, seconds)
+        return _run_files(members, files, extra, seconds, gate)
     with pool:
-        runs = pool.map(_run_chunk, shares, chunks, [extra] * len(chunks), chunksize=1)
+        runs = pool.map(
+            _run_chunk, shares, chunks, repeat(extra), repeat(gate), chunksize=1
+        )
         # `map` yields in submission order, so each slice prints as it lands and
         # the slices print in file order. Each write replays as the same call on
         # the same stream, and nothing here flushes, so a caller that merges the
@@ -411,37 +457,43 @@ def run_per_file(
                 (sys.stdout if stream == "stdout" else sys.stderr).write(text)
             for module, took in run.seconds.items():
                 seconds[module] = seconds.get(module, 0.0) + took
+            gate.absorb(run.gate)
             if run.status:
                 rc = 1
     return rc
 
 
-def configured_flags(extra: dict[str, list[str]]) -> dict[str, list[str]]:
-    """Each module's flags: those `.ci-truth-serum.toml` gives it, then EXTRA's.
-
-    Exits 2 on a config file `_cts_config` refuses. A table for a check this hook
-    skips is not an error: the file is shared, and another hook may run that check."""
+def load_gate(
+    extra: dict[str, list[str]], update: bool = False
+) -> tuple[dict[str, list[str]], Gate]:
+    """Each module's flags (`.ci-truth-serum.toml`'s, then EXTRA's), and the gate
+    for its findings. Exits 2 on a config or baseline file its reader refuses. A
+    skipped check's table or entry is no error: another hook may run that check."""
+    modules = [check.module for check in CHECKS]
     try:
-        configured = check_args(check.module for check in CHECKS)
-    except ConfigFileError as exc:
+        configs = check_configs(modules)
+        baseline = load(modules)
+    except (ConfigFileError, BaselineFileError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         raise SystemExit(2) from None
-    return {
-        module: [*configured.get(module, []), *extra.get(module, [])]
-        for module in {*configured, *extra}
+    flags = {
+        module: [*configs.get(module, CheckConfig()).args, *extra.get(module, [])]
+        for module in {*configs, *extra}
     }
+    return flags, Gate(configs, baseline, update)
 
 
 def run_members(
     members: list[tuple[str, str]],
     files: list[str],
     extra: dict[str, list[str]] | None = None,
+    gate: Gate | None = None,
 ) -> TierRun:
     """Run each (module, kind) member over FILES; return the exit code, the
     members that had no file of their kind to scan, and each member's seconds.
 
-    EXTRA maps a module to its flags (see `configured_flags`). They precede the
-    file arguments, which is where argparse wants them.
+    EXTRA maps a module to its flags (see `load_gate`). They precede the file
+    arguments, which is where argparse wants them. GATE holds their findings.
 
     The second value is what separates a member that passed from one that never
     ran: both leave exit code 0, and a caller that reports one as the other is
@@ -453,6 +505,7 @@ def run_members(
     `report_seconds` prints them.
     """
     extra = extra or {}
+    gate = gate or Gate()
     rc = 0
     unscanned: list[str] = []
     seconds: dict[str, float] = {}
@@ -468,10 +521,18 @@ def run_members(
         argv = selected_files(kind, files)
         if argv is None:
             unscanned.append(module)
-        else:
-            scannable.append((module, argv))
+            continue
+        scannable.append((module, argv))
+        # A content member owns a path it read even when its scope drops it.
+        reads = None if kind == WORKFLOW else frozenset(map(normalize, argv))
+        gate.owned[module] = reads
 
-    per_file = [(m, a) for m, a in scannable if m in PER_FILE]
+    # A per-file call reports on its one file, so an out-of-scope file is skipped.
+    per_file = [
+        (m, [path for path in a if gate.in_scope(m, path)])
+        for m, a in scannable
+        if m in PER_FILE
+    ]
     whole_list = [(m, a) for m, a in scannable if m not in PER_FILE]
 
     if whole_list:
@@ -487,7 +548,7 @@ def run_members(
                 flush=True,
             )
         prepared = [(m, [*extra.get(m, []), *a]) for m, a in whole_list]
-        if run_whole_list(prepared, seconds):
+        if run_whole_list(prepared, seconds, gate):
             rc = 1
 
     if per_file:
@@ -498,9 +559,55 @@ def run_members(
                 file=sys.stderr,
                 flush=True,
             )
-        if run_per_file(per_file, files, extra, seconds):
+        if run_per_file(per_file, files, extra, seconds, gate):
             rc = 1
     return TierRun(rc, unscanned, seconds)
+
+
+def _say(*lines: str) -> None:
+    print(*lines, sep="\n", file=sys.stderr)
+
+
+def settle(gate: Gate, status: int, rerun: str) -> int:
+    """STATUS, or 1 for what only the whole run can judge: a baseline it may not
+    write, or an entry it owns and did not reproduce. RERUN scans the tree."""
+    path = Path(BASELINE_FILE)
+    if gate.update and gate.unexplained:
+        names = ", ".join(sorted(gate.unexplained))
+        _say(
+            f"error: {path} not written: these checks failed with no finding to "
+            f"record: {names}"
+        )
+        return 1
+    if gate.update:
+        text = dump(gate.updated())
+        if text != "{}\n" or path.is_file():
+            path.write_text(text, encoding="utf-8")
+        _say(
+            f"{path}: recorded {gate.suppressed} finding(s) from the checks this run "
+            "read; review the diff and commit it"
+        )
+        return status
+    if gate.suppressed:
+        _say(
+            f"note: {gate.suppressed} finding(s) are in {path}, so they did not fail "
+            "this run"
+        )
+    gone = gate.stale()
+    if not gone:
+        return status
+    _say(
+        f"error: {path} holds {sum(g[3] for g in gone)} finding(s) that no longer "
+        "occur or are now out of scope. Remove them, so the file cannot hide one "
+        "that comes back:",
+        *(
+            f"  {module}: {where or '(no path)'}: {message}"
+            + (f" (x{count})" if count > 1 else "")
+            for module, where, message, count in gone
+        ),
+        f"  to rewrite it: git ls-files -z | xargs -0 {rerun} --update-baseline",
+    )
+    return 1
 
 
 def report_seconds(seconds: dict[str, float], subject: str) -> None:
@@ -545,12 +652,33 @@ def report_unscanned(
         )
 
 
+def refuse_outside(names: set[str], tier: str) -> None:
+    """Exit 2 if any of NAMES is outside TIER, naming the hook that runs each one."""
+    tier_of = {check.module: check.tier for check in CHECKS}
+    outside = sorted(name for name in names if tier_of.get(name) != tier)
+    if not outside:
+        return
+    lines = [f"error: not in tier {tier!r}:"]
+    for name in outside:
+        home = tier_of.get(name)
+        hook = "check-extras" if home == "extras" else f"check-tier{home}"
+        where = f"runs in tier {home!r}; pass it to `{hook}`"
+        lines.append(f"  {name} {where if home else 'names no check in this pack'}")
+    _say(
+        *lines,
+        f"  tier {tier!r}: {', '.join(mod for mod, _ in TIERS[tier])}",
+        "  `.ci-truth-serum.toml` takes a check's args, files and exclude "
+        "whichever aggregate runs it",
+    )
+    raise SystemExit(2)
+
+
 def main(argv: list[str] | None = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
     if not argv or argv[0] not in TIERS:
         print(
             f"usage: run_tier <{'|'.join(TIERS)}> [--skip <check>]... "
-            "[--check-arg <check>=<flag>]... [files...]",
+            "[--check-arg <check>=<flag>]... [--update-baseline] [files...]",
             file=sys.stderr,
         )
         raise SystemExit(2)
@@ -559,13 +687,17 @@ def main(argv: list[str] | None = None) -> None:
     skips: set[str] = set()
     extra: dict[str, list[str]] = {}
     files: list[str] = []
+    update = False
     i = 0
     while i < len(rest):
-        if rest[i] == "--skip":
+        if rest[i] == "--update-baseline":
+            update = True
+            i += 1
+        elif rest[i] == "--skip":
             if i + 1 >= len(rest):
                 print("error: --skip requires an argument", file=sys.stderr)
                 raise SystemExit(2)
-            skips.add(rest[i + 1])
+            skips.add(rest[i + 1].replace("-", "_"))
             i += 2
         elif rest[i] == "--check-arg":
             if i + 1 >= len(rest):
@@ -578,7 +710,7 @@ def main(argv: list[str] | None = None) -> None:
                     file=sys.stderr,
                 )
                 raise SystemExit(2)
-            extra.setdefault(module, []).append(flag)
+            extra.setdefault(module.replace("-", "_"), []).append(flag)
             i += 2
         elif rest[i].startswith("--"):
             # A misspelled flag must not become a filename. `--skp <name>` would
@@ -590,18 +722,7 @@ def main(argv: list[str] | None = None) -> None:
             files.append(rest[i])
             i += 1
 
-    members_of_tier = {mod for mod, _ in TIERS[tier]}
-    unknown = (skips | set(extra)) - members_of_tier
-    if unknown:
-        print(
-            f"error: unknown check(s) for tier {tier!r}: {', '.join(sorted(unknown))}",
-            file=sys.stderr,
-        )
-        print(
-            f"  valid: {', '.join(mod for mod, _ in TIERS[tier])}",
-            file=sys.stderr,
-        )
-        raise SystemExit(2)
+    refuse_outside(skips | set(extra), tier)
 
     # A check both skipped and configured is a contradiction: the flags would
     # silently do nothing, and the caller believes they configured the check.
@@ -615,15 +736,12 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(2)
 
     members = [(m, k) for m, k in TIERS[tier] if m not in skips]
-    flags = configured_flags(extra)
-    rc, unscanned, seconds = run_members(members, files, flags)
+    flags, gate = load_gate(extra, update)
+    rc, unscanned, seconds = run_members(members, files, flags, gate)
     report_seconds(seconds, f"tier {tier} member")
-    report_unscanned(
-        unscanned,
-        files,
-        f"tier {tier} checks",
-        f"python -m ci_truth_serum.run_tier {tier}",
-    )
+    rerun = f"python -m ci_truth_serum.run_tier {tier}"
+    report_unscanned(unscanned, files, f"tier {tier} checks", rerun)
+    rc = settle(gate, rc, rerun)
     if rc != 0:
         raise SystemExit(rc)
 

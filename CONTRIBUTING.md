@@ -62,7 +62,7 @@ Add all of these in one commit. Several tests read them as one source of truth, 
 - **Run both probes before you ship a shell check.** Feed the check its own banned idiom twice: once inside a message a command prints, and once inside a heredoc body. Neither is code a shell runs, so a finding on either is a false positive.
 - **Give every check an opt-out annotation, and demand a reason.** The one exception is a rule that is never correct to break. Say so in the docstring when you take that exception.
 - **Fail loudly.** A file the parser refuses must name the path and exit non-zero. A check that skips such a file silently reports a green it did not earn.
-- **This pack ships no baseline file.** Every escape hatch is a per-line annotation. A check that a repository cannot adopt clean on its first day therefore costs that repository one annotation per existing site, and each annotation carries a reason somebody wrote. That cost is deliberate. A baseline that nobody pays down is the same shape of dishonest green this pack exists to catch, so a proposal for one needs the pay-down plan first.
+- **Every escape hatch is a per-line annotation, or the shrink-only baseline.** A repository can record its existing findings in `.ci-truth-serum-baseline.json` (`_cts_baseline`). A baseline that nobody pays down is the same shape of dishonest green this pack exists to catch, so this one can only shrink: a run fails when the file holds a finding the tree no longer has. Do not add a second baseline, a per-check allowlist, or a way to grow the file without a reviewed commit.
 
 ## Reporting a check instead of writing one
 

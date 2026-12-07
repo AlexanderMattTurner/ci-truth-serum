@@ -487,8 +487,8 @@
   types_or: [shell, yaml]
 
 - id: check-echo-fallback
-  name: "opinionated: ban `|| echo` fallbacks that convert a failure into a parseable string"
-  description: '`$(cmd || echo "error")` hands the caller a benign-looking value where a failure happened.'
+  name: "opinionated: ban an `|| echo` fallback whose output a substitution captures as a value"
+  description: '`$(cmd || echo "error")` gives the caller a value that looks normal after a failure. A fallback whose output goes to a file or to stderr passes.'
   entry: python -m ci_truth_serum.check_echo_fallback
   language: python
   types: [shell]
@@ -614,6 +614,7 @@
   additional_dependencies:
     [
       PyYAML,
+      json5,
       tree-sitter,
       tree-sitter-bash,
       tree-sitter-javascript,
@@ -1024,11 +1025,11 @@
 
 - id: check-relative-imports
   name: "extra: a relative import specifier must resolve to a real file"
-  description: "Node's ESM resolver does no extension guessing and no directory-index fallback, so `./lib-hook-io` for `lib-hook-io.mjs` is ERR_MODULE_NOT_FOUND and a directory target is ERR_UNSUPPORTED_DIR_IMPORT."
+  description: "Node's ESM resolver adds no file extension and reads no directory index, so `./lib-hook-io` for `lib-hook-io.mjs` is ERR_MODULE_NOT_FOUND. The check applies this rule only to an ES module that Node resolves. A tsconfig.json with `bundler` or `node10` resolution turns the rule off for its files."
   entry: python -m ci_truth_serum.check_relative_imports
   language: python
   additional_dependencies:
-    [PyYAML, tree-sitter, tree-sitter-javascript, tree-sitter-typescript]
+    [PyYAML, json5, tree-sitter, tree-sitter-javascript, tree-sitter-typescript]
   types_or: [javascript, jsx, ts, tsx]
 
 - id: check-path-shadowed-interpreter
@@ -1095,6 +1096,7 @@
     [
       PyYAML,
       identify,
+      pathspec,
       tree-sitter,
       tree-sitter-bash,
       tree-sitter-javascript,
@@ -1111,6 +1113,9 @@
       PyYAML,
       dockerfile-parse,
       identify,
+      json5,
+      packaging,
+      pathspec,
       tree-sitter,
       tree-sitter-bash,
       tree-sitter-javascript,
@@ -1126,6 +1131,8 @@
     [
       PyYAML,
       identify,
+      json5,
+      pathspec,
       tree-sitter,
       tree-sitter-bash,
       tree-sitter-javascript,
@@ -1145,6 +1152,9 @@
     [
       PyYAML,
       identify,
+      json5,
+      packaging,
+      pathspec,
       tree-sitter,
       tree-sitter-bash,
       tree-sitter-javascript,

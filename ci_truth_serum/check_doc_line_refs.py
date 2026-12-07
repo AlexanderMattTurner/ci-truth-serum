@@ -1,38 +1,26 @@
 #!/usr/bin/env python3
 """Fail when documentation cites a repo source file by an exact line number.
 
-Line-number citations rot the instant code moves: `deploy.sh:121-146`, `(L139)`,
-`malformed-JSON tolerance (L98-110)`, `~L660` all point at whatever now happens
-to live on that line, silently misleading the reader. This check bans them so a
-durable pointer is used instead — a function/section/symbol name, a Markdown
-anchor, or just the file path with no line number.
+A citation such as `deploy.sh:121-146` or `(L139)` goes out of date when the
+code moves, and then it points at different code. Cite a function, section or
+symbol name, a Markdown anchor, or the bare file path instead. The check flags:
 
-Flagged forms:
-  - a source path + line: `<path>.<ext>:<N>` / `<path>.<ext>:<N>-<M>` for a real
-    source extension (.sh/.bash/.py/.mjs/.js/.ts/.json/.yaml/.yml), skipping any
-    match that sits inside an http(s) URL (so `host.com:8080` is never flagged);
-  - a prose line-cite: `(L<N>)` / `(L<N>-<M>)` (the leading number needs >= 2
-    digits, so a bare `(L4)`-style OSI-layer mention is not flagged), a range
-    `L<N>-<M>`, and the approximate forms `~L<N>` / `~:<N>`.
+  - `<path>.<ext>:<N>` and `<path>.<ext>:<N>-<M>` for a source extension (.sh,
+    .bash, .py, .mjs, .js, .ts, .json, .yaml, .yml), outside an http(s) URL.
+  - `(L<N>)` with 2 or more digits, `(L<N>-<M>)`, `L<N>-<M>`, `~L<N>`, `~:<N>`.
 
-Lines inside fenced code blocks (```) are skipped — a colon-number there is
-usually a shell/config example, not a citation.
+A path whose first directory is in neither the repo root nor the directory of
+the document is an example, such as `path/to/file.py:42`, and the check skips
+it. A bare file name, an absolute path and a `..` path are still findings.
 
-A file named CHANGELOG.md is always skipped: released changelog entries are an
-immutable audit record of what a past change touched, and rewording them to
-satisfy a lint would falsify that record.
-
-Escape hatch: a genuinely load-bearing reference is suppressed by an inline
-`<!-- allow-line-ref: <reason> -->` comment on the same line or the line directly
-above the offending line (the reason is required). Prefer rewording over
-escaping — a durable pointer never rots.
-
-Invoked by pre-commit with the staged Markdown files as arguments.
+The check skips fenced code blocks, and every CHANGELOG.md as a permanent
+record. To keep a necessary citation, put `<!-- allow-line-ref: <reason> -->`
+on its line or on the line above. pre-commit runs the check from the repo root.
 """
 
 import re
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_linecheck import run_file_cli  # noqa: E402,I001  # pylint: disable=wrong-import-position
@@ -41,7 +29,7 @@ from _cts_linecheck import run_file_cli  # noqa: E402,I001  # pylint: disable=wr
 # is what keeps ports (`localhost:8080`), timestamps (`10:00:00`) and IPs
 # (`172.30.0.2`) out — none carries a source extension before the colon.
 _FILE_LINE_RE = re.compile(
-    r"[\w./-]+\.(?:sh|bash|py|mjs|js|ts|json|ya?ml):\d+(?:-\d+)?"
+    r"(?P<path>[\w./-]+\.(?:sh|bash|py|mjs|js|ts|json|ya?ml)):\d+(?:-\d+)?"
 )
 # Prose line-cites. The parenthesized bare form requires >= 2 leading digits so an
 # OSI-style `(L4)` is not mistaken for a line reference; a range (`(L2-9)`, `L2-9`)
@@ -64,11 +52,15 @@ MESSAGE = (
 )
 
 
-def _first_offense(line: str) -> str | None:
+def _first_offense(line: str, dirs: frozenset[str] | None) -> str | None:
     """The first flagged reference in LINE, or None. File+line matches inside a
-    URL are ignored; the prose forms carry no URL-collision risk."""
+    URL, or under a first directory outside DIRS, are ignored; the prose forms
+    carry neither risk. DIRS None counts every path."""
     url_spans = [m.span() for m in _URL_RE.finditer(line)]
     for m in _FILE_LINE_RE.finditer(line):
+        parts = PurePosixPath(m.group("path")).parts
+        if dirs is not None and len(parts) > 1 and parts[0] not in {"/", "..", *dirs}:
+            continue
         if not any(s <= m.start() < e for s, e in url_spans):
             return m.group(0)
     for pattern in _PROSE_RES:
@@ -78,9 +70,10 @@ def _first_offense(line: str) -> str | None:
     return None
 
 
-def violations(text: str) -> list[tuple[int, str]]:
+def violations(text: str, dirs: frozenset[str] | None = None) -> list[tuple[int, str]]:
     """(1-based line, matched text) for every un-suppressed line-number citation
-    outside a fenced code block."""
+    outside a fenced code block. DIRS names the top-level directories a cited
+    path may start with."""
     lines = text.splitlines()
     hits: list[tuple[int, str]] = []
     in_fence = False
@@ -90,7 +83,7 @@ def violations(text: str) -> list[tuple[int, str]]:
             continue
         if in_fence:
             continue
-        match = _first_offense(line)
+        match = _first_offense(line, dirs)
         if match is None:
             continue
         # Suppressed by an allow-line-ref on this line or the one above it.
@@ -110,7 +103,10 @@ def main(argv: list[str]) -> int:
             text = Path(path).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        for lineno, match in violations(text):
+        # A name lookup, not a stat: a cited path can be longer than a file name may be.
+        bases = (Path.cwd(), Path(path).parent)
+        dirs = frozenset(d.name for b in bases for d in b.iterdir() if d.is_dir())
+        for lineno, match in violations(text, dirs):
             print(f"{path}:{lineno}: `{match}` — {MESSAGE}", file=sys.stderr)
             status = 1
     return status

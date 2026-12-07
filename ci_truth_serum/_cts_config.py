@@ -7,10 +7,12 @@ takes no ``--check-arg`` at all. This file is the one place for those flags:
 
     [checks.check-flag-arity]
     args = ["--wrapper=retry_cmd"]
+    exclude = ["vendor/", "*.generated.ts"]
 
 Each table under ``checks`` names one aggregated check, by its hook id or its module
 name. Its ``args`` are the tokens the check receives before its file arguments, one
-token per item, in the order written. ``--check-arg`` flags follow them.
+token per item, in the order written. ``--check-arg`` flags follow them. ``files``
+and ``exclude`` are gitignore-style patterns for the paths it may report a finding on.
 
 The file is read from the directory the hook runs in, which pre-commit sets to the
 repository root. A missing file means no flags. Anything else that does not match
@@ -18,9 +20,14 @@ this shape is an error: a misspelled check name or key would otherwise configure
 nothing, and the run would look configured.
 """
 
+import re
 import sys
 from collections.abc import Iterable
+from functools import lru_cache
 from pathlib import Path
+from typing import NamedTuple
+
+import pathspec
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -28,16 +35,36 @@ else:
     import tomli as tomllib
 
 CONFIG_FILE = ".ci-truth-serum.toml"
+_KEYS = ("args", "files", "exclude")
 
 
 class ConfigFileError(ValueError):
     """`.ci-truth-serum.toml` does not have the shape this module reads."""
 
 
-def check_args(
+class CheckConfig(NamedTuple):
+    """What `.ci-truth-serum.toml` says about one check."""
+
+    args: tuple[str, ...] = ()
+    files: tuple[str, ...] = ()
+    exclude: tuple[str, ...] = ()
+
+    def in_scope(self, path: str) -> bool:
+        """True when the check may report a finding at PATH (repo-relative)."""
+        if self.files and not _spec(self.files).match_file(path):
+            return False
+        return not (self.exclude and _spec(self.exclude).match_file(path))
+
+
+@lru_cache(maxsize=None)
+def _spec(patterns: tuple[str, ...]) -> pathspec.GitIgnoreSpec:
+    return pathspec.GitIgnoreSpec.from_lines(patterns)
+
+
+def check_configs(
     modules: Iterable[str], root: Path | None = None
-) -> dict[str, list[str]]:
-    """The flags `.ci-truth-serum.toml` under ROOT gives each check, keyed by module.
+) -> dict[str, CheckConfig]:
+    """What `.ci-truth-serum.toml` under ROOT says about each check, keyed by module.
 
     MODULES is every check the file may name. Raises ConfigFileError for a file that does
     not parse, a key this module does not read, or a check outside MODULES.
@@ -58,28 +85,40 @@ def check_args(
     if not isinstance(tables, dict):
         raise ConfigFileError(f"{path}: `checks` must be a table of check tables")
     known = set(modules)
-    flags: dict[str, list[str]] = {}
+    configs: dict[str, CheckConfig] = {}
     for name, table in tables.items():
         module = name.replace("-", "_")
         if module not in known:
             raise ConfigFileError(
                 f"{path}: [checks.{name}] names no check a tier aggregate runs; "
-                "a standalone hook takes its flags in its own `args:`"
+                "a standalone hook takes its settings in its own hook entry"
             )
-        if module in flags:
+        if module in configs:
             raise ConfigFileError(
                 f"{path}: [checks.{name}] configures {module} a second time"
             )
-        if not isinstance(table, dict) or set(table) != {"args"}:
-            raise ConfigFileError(f"{path}: [checks.{name}] takes one key, `args`")
-        args = table["args"]
-        if (
-            not isinstance(args, list)
-            or not args
-            or not all(isinstance(arg, str) for arg in args)
-        ):
+        if not isinstance(table, dict) or not table or set(table) - set(_KEYS):
             raise ConfigFileError(
-                f"{path}: [checks.{name}] `args` must be a non-empty list of strings"
+                f"{path}: [checks.{name}] takes one or more of these keys: "
+                f"{', '.join(f'`{key}`' for key in _KEYS)}"
             )
-        flags[module] = args
-    return flags
+        for key, value in table.items():
+            if (
+                not isinstance(value, list)
+                or not value
+                or not all(isinstance(item, str) for item in value)
+            ):
+                raise ConfigFileError(
+                    f"{path}: [checks.{name}] `{key}` must be a non-empty list of strings"
+                )
+            try:
+                if key != "args":
+                    _spec(tuple(value))
+            except (ValueError, re.error) as exc:
+                raise ConfigFileError(
+                    f"{path}: [checks.{name}] `{key}` holds a bad pattern: {exc}"
+                ) from None
+        configs[module] = CheckConfig(
+            **{key: tuple(value) for key, value in table.items()}
+        )
+    return configs

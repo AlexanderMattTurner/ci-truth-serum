@@ -38,15 +38,16 @@ from _cts_registry import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
     by_tag,
 )
 from run_tier import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    configured_flags,
+    load_gate,
     report_seconds,
     report_unscanned,
     run_members,
+    settle,
 )
 
 USAGE = (
     "usage: run_selection --select <selector> [--select <selector>]... "
-    "[--ignore <selector>]... [files...]\n"
+    "[--ignore <selector>]... [--update-baseline] [files...]\n"
     "  selector: all | tier:<1|2|extras> | tag:<name> | check:<module-or-hook-id>"
 )
 
@@ -97,25 +98,30 @@ def resolve_all(selects: list[str], ignores: list[str]) -> list[Check]:
 
 
 class ParsedArgs(NamedTuple):
-    """The selectors and file paths parsed from a hook's argv."""
+    """The selectors, file paths and baseline mode parsed from a hook's argv."""
 
     selects: list[str]
     ignores: list[str]
     files: list[str]
+    update: bool
 
 
 def parse_args(argv: list[str]) -> ParsedArgs:
-    """Split ARGV into (selects, ignores, files).
+    """Split ARGV into (selects, ignores, files, update).
 
     Raises SelectorError when a flag has no value after it.
     """
     selects: list[str] = []
     ignores: list[str] = []
     files: list[str] = []
+    update = False
     i = 0
     while i < len(argv):
         arg = argv[i]
-        if arg in ("--select", "--ignore"):
+        if arg == "--update-baseline":
+            update = True
+            i += 1
+        elif arg in ("--select", "--ignore"):
             if i + 1 >= len(argv):
                 raise SelectorError(f"{arg} requires an argument")
             (selects if arg == "--select" else ignores).append(argv[i + 1])
@@ -128,13 +134,13 @@ def parse_args(argv: list[str]) -> ParsedArgs:
         else:
             files.append(arg)
             i += 1
-    return ParsedArgs(selects, ignores, files)
+    return ParsedArgs(selects, ignores, files, update)
 
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     try:
-        selects, ignores, files = parse_args(argv)
+        selects, ignores, files, update = parse_args(argv)
         if not selects:
             print(USAGE, file=sys.stderr)
             return 2
@@ -161,20 +167,17 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
+    flags, gate = load_gate({}, update)
     rc, unscanned, seconds = run_members(
-        [(c.module, c.kind) for c in chosen], files, configured_flags({})
+        [(c.module, c.kind) for c in chosen], files, flags, gate
     )
     report_seconds(seconds, "selected member")
-    flags = " ".join(
+    selection = " ".join(
         [f"--select {s}" for s in selects] + [f"--ignore {s}" for s in ignores]
     )
-    report_unscanned(
-        unscanned,
-        files,
-        "selected checks",
-        f"python -m ci_truth_serum.run_selection {flags}",
-    )
-    return rc
+    rerun = f"python -m ci_truth_serum.run_selection {selection}"
+    report_unscanned(unscanned, files, "selected checks", rerun)
+    return settle(gate, rc, rerun)
 
 
 if __name__ == "__main__":

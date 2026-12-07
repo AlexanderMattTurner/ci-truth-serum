@@ -77,6 +77,8 @@ repos:
           [
             PyYAML,
             identify,
+            json5,
+            pathspec,
             tree-sitter,
             tree-sitter-bash,
             tree-sitter-javascript,
@@ -104,6 +106,9 @@ repos:
             PyYAML,
             dockerfile-parse,
             identify,
+            json5,
+            packaging,
+            pathspec,
             tree-sitter,
             tree-sitter-bash,
             tree-sitter-javascript,
@@ -155,6 +160,8 @@ repos:
           [
             PyYAML,
             identify,
+            json5,
+            pathspec,
             tree-sitter,
             tree-sitter-bash,
             tree-sitter-javascript,

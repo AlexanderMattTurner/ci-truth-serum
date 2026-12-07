@@ -298,17 +298,24 @@ def test_skip_removes_named_member(tmp_path, monkeypatch):
     monkeypatch.setattr(
         rt, "run_in_process", lambda module, argv: called.append(module) or 0
     )
-    rc = _run(["1", "--skip", "check_exit_suppression", str(shell_file)])
+    rc = _run(["1", "--skip", "check-exit-suppression", str(shell_file)])
     assert rc == 0
     assert "check_exit_suppression" not in called
     # check_stderr_suppression is a SHELL peer that was NOT skipped
     assert "check_stderr_suppression" in called
 
 
-def test_skip_unknown_name_exits_nonzero(capsys):
-    rc = _run(["1", "--skip", "check_does_not_exist"])
-    assert rc == 2
-    assert "unknown" in capsys.readouterr().err
+@pytest.mark.parametrize(
+    ("argv", "said"),
+    [
+        (["1", "--skip", "check_no_such"], "check_no_such names no check in this pack"),
+        (["2", "--skip", "check-cwd-scoped-git"], "pass it to `check-extras`"),
+        (["1", "--check-arg", "check-retry-loop=-x"], "pass it to `check-tier2`"),
+    ],
+)
+def test_a_check_outside_the_tier_is_named_with_its_hook(capsys, argv, said):
+    assert _run(argv) == 2
+    assert said in capsys.readouterr().err
 
 
 def test_a_misspelled_flag_is_not_a_filename(capsys):
@@ -431,12 +438,6 @@ def test_a_config_file_that_names_no_aggregated_check_exits_nonzero(
 
     assert _run(["2"]) == 2
     assert "[checks.check-retry-lop] names no check" in capsys.readouterr().err
-
-
-def test_check_arg_for_a_check_outside_the_tier_exits_nonzero(capsys):
-    rc = _run(["1", "--check-arg", "check_does_not_exist=--flag"])
-    assert rc == 2
-    assert "unknown" in capsys.readouterr().err
 
 
 def test_check_arg_without_an_equals_exits_nonzero(capsys):
@@ -642,9 +643,13 @@ def test_run_in_process_passes_the_argv_through(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("code", "status"), [(0, 0), (None, 0), (1, 1), (2, 1)], ids=str
+    ("code", "status", "err"),
+    [(0, 0, ""), (None, 0, ""), (1, 1, ""), (2, 2, ""), ("no file", 1, "no file\n")],
+    ids=str,
 )
-def test_run_in_process_maps_a_members_exit_code(monkeypatch, code, status):
+def test_run_in_process_maps_a_members_exit_code(
+    monkeypatch, capsys, code, status, err
+):
     """`run_file_cli` exits 2 for a usage error and 1 for findings, and a member
     that completes exits 0. Only 0 is a pass, so everything else is a failed
     run — reporting a usage error as a pass is the false green this pack
@@ -655,6 +660,7 @@ def test_run_in_process_maps_a_members_exit_code(monkeypatch, code, status):
 
     _stub_module(monkeypatch, _exit)
     assert rt.run_in_process("anything", ["a.py"]) == status
+    assert capsys.readouterr().err == err
 
 
 def test_a_raising_member_is_a_failure_and_still_prints_its_traceback(
@@ -816,22 +822,31 @@ def _parallel_tree(tmp_path: Path) -> list[str]:
 def test_the_parallel_pass_prints_what_the_serial_pass_prints(
     tmp_path, monkeypatch, capsys
 ):
+    """It holds findings to the same baseline too: the gate is pickled into each
+    worker, and the workers' tallies are merged back."""
     files = _parallel_tree(tmp_path)
     members = [("check_bare_mkdir", files), ("check_echo_fallback", files)]
+    held = package_rt.Gate()
+    package_rt._run_files(members[:1], files[:1], {}, {}, held)
+    capsys.readouterr()
 
     serial: dict[str, float] = {}
-    serial_rc = package_rt._run_files(members, files, {}, serial)
+    serial_gate = package_rt.Gate(baseline=held.observed)
+    serial_rc = package_rt._run_files(members, files, {}, serial, serial_gate)
     expected = capsys.readouterr()
 
     pools = _real_pool_spy(monkeypatch)
     parallel: dict[str, float] = {}
-    parallel_rc = package_rt.run_per_file(members, files, {}, parallel)
+    parallel_gate = package_rt.Gate(baseline=held.observed)
+    parallel_rc = package_rt.run_per_file(members, files, {}, parallel, parallel_gate)
     got = capsys.readouterr()
 
     assert pools == [2], "the pass fell back to the serial loop"
-    assert len(expected.err.splitlines()) == 28, "the fixture must produce findings"
+    assert len(expected.err.splitlines()) == 27, "the fixture must produce findings"
     assert (parallel_rc, got.out, got.err) == (serial_rc, expected.out, expected.err)
     assert set(parallel) == set(serial) == {"check_bare_mkdir", "check_echo_fallback"}
+    assert parallel_gate.observed == serial_gate.observed
+    assert parallel_gate.suppressed == serial_gate.suppressed == 1
 
 
 def test_a_worker_that_dies_ends_the_tier(tmp_path, monkeypatch):

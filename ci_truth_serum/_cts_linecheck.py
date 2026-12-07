@@ -246,15 +246,20 @@ class CommentMap(dict[int, str]):
     OPENS may be a function that computes the lines. It then runs once, on the
     first read. Most files have no finding and so no opt-out lookup, and for
     Python the computation is a second tokenize, parse and tree walk of the file.
+
+    ANCHORS maps each line inside a multi-line YAML value, which can hold no
+    comment, to the line of its key (``yaml_value_anchors``).
     """
 
     def __init__(
         self,
         items: Iterable[tuple[int, str]] = (),
         opens: "Iterable[int] | Callable[[], Iterable[int]]" = (),
+        anchors: "Mapping[int, int] | None" = None,
     ) -> None:
         super().__init__(items)
         self._opens = opens
+        self.anchors: Mapping[int, int] = anchors or {}
 
     @property
     def opens(self) -> frozenset[int]:
@@ -271,6 +276,7 @@ def annotation_window(
     start: int,
     end: int | None = None,
     opens: "frozenset[int] | set[int]" = frozenset(),
+    anchors: "Mapping[int, int] | None" = None,
 ) -> list[int]:
     """The 1-based lines that may carry the opt-out for a construct spanning
     START..END (1-based, inclusive; END defaults to START).
@@ -298,12 +304,29 @@ def annotation_window(
     ``CommentMap``). `if  # pin-exempt: …` opens the statement that holds the
     `curl` below it, so its reason covers that `curl`. `- macos-latest  # …`
     closes its entry, so its reason does not cover the sibling entry below.
+
+    For a START in ANCHORS (see ``CommentMap``), the window of its key counts too.
     """
     end = start if end is None else end
     span = range(start, min(end, len(lines)) + 1)
     direct = [start - 1] if start - 1 in opens else []
     candidates = {*comment_block_above(lines, start), *direct, *span}
+    key = (anchors or {}).get(start)
+    if key is not None:
+        candidates.update(annotation_window(lines, key, opens=opens))
     return sorted(n for n in candidates if 1 <= n <= len(lines))
+
+
+def marker_placement(comments: CommentMap, lineno: int) -> str:
+    """The sentence a finding at LINENO adds when a marker cannot go on that line,
+    because it is inside a multi-line YAML value; else ""."""
+    key = comments.anchors.get(lineno)
+    if key is None:
+        return ""
+    return (
+        f" Line {lineno} is inside a multi-line value, where a `#` is part of "
+        f"the value: write the marker on the line above the key on line {key}."
+    )
 
 
 class OptOutRead(NamedTuple):
@@ -387,7 +410,8 @@ def annotated_near(
     Under ``audit_opt_outs`` this also records each window line that held it.
     """
     opens = comments.opens if isinstance(comments, CommentMap) else frozenset()
-    window = annotation_window(lines, lineno, span_end, opens)
+    anchors = comments.anchors if isinstance(comments, CommentMap) else None
+    window = annotation_window(lines, lineno, span_end, opens, anchors)
     matcher = annotation_re(token, require_reason)
     audit = _AUDIT.get()
     if audit is None:
@@ -3055,7 +3079,37 @@ def yaml_marker_comments(
             if line.strip()
         ),
         workflow_opening_lines(text, scripts),
+        yaml_value_anchors(text, scripts),
     )
+
+
+def yaml_value_anchors(text: str, scripts: "list[RunScalar]") -> dict[int, int]:
+    """1-based line -> its key's line, for each line of TEXT inside a multi-line
+    scalar. In `if: >` a `#` is part of the value, so its marker goes above the
+    key or after the indicator. SCRIPTS are bash, where `#` is a comment, so
+    they keep their own lines. A text PyYAML cannot scan has no anchors."""
+    script_starts = {scalar.start for scalar in scripts}
+    anchors: dict[int, int] = {}
+    previous = None
+    try:
+        for token in scan(text):
+            owner, previous = previous, token
+            if (
+                not isinstance(token, yaml.tokens.ScalarToken)
+                or not isinstance(
+                    owner, (yaml.tokens.ValueToken, yaml.tokens.BlockEntryToken)
+                )
+                or token.start_mark.index in script_starts
+            ):
+                continue
+            key = owner.start_mark.line + 1
+            last = _last_content_line(text, token.end_mark.index)
+            for line in range(token.start_mark.line + 1, last + 1):
+                if line != key:
+                    anchors[line] = key
+    except yaml.YAMLError:
+        return {}
+    return anchors
 
 
 def workflow_opening_lines(text: str, scripts: "list[RunScalar]") -> frozenset[int]:

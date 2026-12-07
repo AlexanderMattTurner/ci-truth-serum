@@ -120,10 +120,12 @@ def test_the_result_keeps_registry_order():
 
 # ── parse_args ────────────────────────────────────────────────────────────
 def test_parse_args_splits_flags_from_files():
-    assert rs.parse_args(["--select", "tier:1", "--ignore", "tag:docs", "a.sh"]) == (
+    argv = ["--select", "tier:1", "--update-baseline", "--ignore", "tag:docs", "a.sh"]
+    assert rs.parse_args(argv) == (
         ["tier:1"],
         ["tag:docs"],
         ["a.sh"],
+        True,
     )
 
 
@@ -226,7 +228,7 @@ def test_a_selection_gives_each_member_its_configured_flags(tmp_path, monkeypatc
     monkeypatch.chdir(tmp_path)
     seen = {}
 
-    def _record(members, files, extra):
+    def _record(members, files, extra, gate):
         seen.update(extra)
         return 0, [], {}
 

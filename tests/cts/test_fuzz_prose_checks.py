@@ -142,6 +142,9 @@ def test_doc_line_refs_violations_no_crash_and_shape(text: str) -> None:
     for lineno, match in hits:
         assert 1 <= lineno <= n
         assert match in text.splitlines()[lineno - 1]
+    # A tree only ever excuses a path, so it can drop a line but never add one.
+    in_empty_tree = doc_line_refs.violations(text, frozenset())
+    assert {ln for ln, _ in in_empty_tree} <= {ln for ln, _ in hits}
 
 
 @given(_texts())

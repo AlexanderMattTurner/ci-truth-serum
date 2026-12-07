@@ -1832,3 +1832,67 @@ def test_mergify_check_names(tmp_path: Path, config: str | None, names: set[str]
 )
 def test_gating_jobs_mergify_names(jobs: dict, names: set[str], gating: list[str]):
     assert lc.gating_jobs({}, jobs, names) == gating
+
+
+# ── a line inside a multi-line value takes its marker above the key ─────────
+_VALUES = (
+    "on: push\njobs:\n  b:\n    if: >\n      a == b\n      && c\n"  # 1-6
+    "    runs-on: x\n    steps:\n      - run: |\n          echo a\n"  # 7-10
+    "      - with:\n          script: |\n            core.info(1)\n"  # 11-13
+    "        name: plain value that\n          wraps\n"  # 14-15
+    "      - >\n        folded entry\n"  # 16-17
+)
+
+
+def test_each_line_inside_a_non_script_value_maps_to_its_key() -> None:
+    """A `run:` body is bash, where `#` is a real comment, so it maps to no key."""
+    scripts = lc.yaml_run_scalars(_VALUES)
+    assert lc.yaml_value_anchors(_VALUES, scripts) == {
+        5: 4,
+        6: 4,
+        13: 12,
+        15: 14,
+        17: 16,
+    }
+
+
+def test_a_text_pyyaml_cannot_scan_has_no_anchors() -> None:
+    assert lc.yaml_value_anchors("a: >\n  x\n", []) == {2: 1}
+    assert lc.yaml_value_anchors('a: >\n  x\nb: "open\n', []) == {}
+
+
+def _covered(text: str, line: int) -> bool:
+    lines = lc.source_lines(text)
+    return lc.annotated_near(lines, line, "tok", comments=lc.yaml_marker_comments(text))
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "target", "covered"),
+    [
+        ("    if: >\n", "    # tok: why\n    if: >\n", "&& c", True),
+        ("    if: >\n", "    if: >  # tok: why\n", "&& c", True),
+        # The value ends at `&& c`, so the key's marker stops there.
+        ("    if: >\n", "    # tok: why\n    if: >\n", "runs-on", False),
+        # A `#` inside the value is text of the expression, never a marker.
+        ("      && c\n", "      && c # tok: why\n", "&& c", False),
+        # A script line keeps its own window: the step's key is not its owner.
+        ("      - run: |\n", "      # tok: why\n      - run: |\n", "echo a", False),
+    ],
+)
+def test_a_marker_above_the_key_covers_the_lines_of_its_value(
+    before: str, after: str, target: str, covered: bool
+) -> None:
+    text = _VALUES.replace(before, after, 1)
+    assert text != _VALUES
+    line = next(n for n, row in enumerate(text.split("\n"), 1) if target in row)
+    assert _covered(text, line) is covered
+
+
+def test_the_placement_hint_names_the_key_only_inside_a_value() -> None:
+    comments = lc.yaml_marker_comments(_VALUES)
+    assert lc.marker_placement(comments, 5) == (
+        " Line 5 is inside a multi-line value, where a `#` is part of the value: "
+        "write the marker on the line above the key on line 4."
+    )
+    assert lc.marker_placement(comments, 4) == ""
+    assert lc.marker_placement(comments, 10) == ""
