@@ -55,7 +55,7 @@ startup-failure-scan = "ci_truth_serum.startup_failure_scan:main"
 # make each $(shell …) fail to find checks that pass over nothing, and name the
 # check goals no CI step reaches. Not a pre-commit lint and not in any tier
 # aggregate.
-trace-ci = "ci_truth_serum.trace_ci:main"
+trace-ci = "ci_truth_serum.trace_ci.trace_cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=7", "pytest-xdist", "ruff", "hypothesis>=6", "pysbd==0.3.4"]
@@ -68,8 +68,9 @@ version = { attr = "ci_truth_serum._version.__version__" }
 
 [tool.setuptools]
 # The lints are importable/runnable as `ci_truth_serum.check_*`; pre-commit invokes them
-# as `python -m ci_truth_serum.check_foo` from the installed package.
-packages = ["ci_truth_serum"]
+# as `python -m ci_truth_serum.check_foo` from the installed package. The
+# trace-ci tool is the `trace_ci` subpackage, so it is listed too.
+packages = ["ci_truth_serum", "ci_truth_serum.trace_ci"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

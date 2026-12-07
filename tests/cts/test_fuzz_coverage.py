@@ -15,9 +15,12 @@ fuzzed), and (c) at least one real ``@given``-driven suite exists. A negative
 discovered" marker so it can never pass because discovery silently found nothing.
 """
 
+import importlib
+import importlib.util
 import re
 import subprocess
 from pathlib import Path
+from types import ModuleType
 
 REPO_ROOT = Path(
     subprocess.run(
@@ -29,6 +32,29 @@ REPO_ROOT = Path(
 )
 HOOKS_DIR = REPO_ROOT / "ci_truth_serum"
 FUZZ_DIR = REPO_ROOT / "tests" / "cts"
+# Every module of the package by stem, the `trace_ci/` subpackage included. Its
+# `__init__` and `__main__` hold an import and no code, so they are not hooks.
+_PATHS = [
+    p
+    for p in sorted(HOOKS_DIR.rglob("*.py"))
+    if p.parent == HOOKS_DIR or not p.stem.startswith("__")
+]
+HOOK_FILES = {p.stem: p for p in _PATHS}
+
+
+def _load(stem: str, name: str) -> ModuleType:
+    """The hook STEM, loaded by path. A subpackage module imports its siblings
+    relatively, so it loads through its package."""
+    path = HOOK_FILES[stem]
+    if path.parent != HOOKS_DIR:
+        dotted = path.relative_to(REPO_ROOT).with_suffix("").parts
+        return importlib.import_module(".".join(dotted))
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    return loaded
+
 
 # Every hook that ingests external/untrusted input (file text, parsed YAML, a CLI
 # command line) and so owes a property/fuzz target. Keyed by module stem; the
@@ -168,7 +194,12 @@ FUZZ_REQUIRED = {
     "check_moving_runner_alias": "violations",
     "check_artifact_pattern_overlap": "violations",
     "check_rename_onto_symlink": "violations",
-    "trace_ci": "shell_calls",
+    "trace_faults": "shell_calls",
+    "trace_make_args": "parse_make_args",
+    "trace_make": "recipe_lines",
+    "trace_make_calls": "make_calls",
+    "trace_readers": "discover",
+    "trace_shell": "dropped_statuses",
 }
 
 # Hooks that take only argv-of-paths / orchestrate and are deliberately not in the
@@ -181,7 +212,13 @@ FUZZ_REQUIRED = {
 # other hooks, so there is no attacker-shaped text for a property to fuzz.
 # ``_cts_registry`` is data, not a parser: it declares which checks ship, in which
 # tier, with which tags, and it reads no input at all.
+# The four trace-ci modules below parse nothing a stranger writes: the records,
+# the output of this pack's own lints, the findings and the command line.
 _NON_PARSER_HOOKS = {
+    "trace_model",
+    "trace_lints",
+    "trace_findings",
+    "trace_cli",
     "run_tier",
     "run_selection",
     "check_stale_opt_out",
@@ -232,11 +269,17 @@ def test_gate_is_not_vacuous() -> None:
     assert FUZZ_REQUIRED, "FUZZ_REQUIRED is empty -- nothing would be enforced"
 
 
+def test_each_hook_stem_names_one_file() -> None:
+    # The gate keys every hook by stem, so a stem that two files share would
+    # hide one of them from both halves of the gate.
+    assert len(HOOK_FILES) == len(_PATHS), sorted(p.stem for p in _PATHS)
+
+
 def test_required_set_exactly_covers_live_input_parsing_hooks() -> None:
     # SSOT contract: the enumerated required set must match the live hooks on disk
     # (minus the documented non-parser orchestrators). A new check_*.py that reads
     # input fails here until added to FUZZ_REQUIRED and given a fuzz suite.
-    live = {p.stem for p in HOOKS_DIR.glob("*.py") if p.stem not in _NON_PARSER_HOOKS}
+    live = {stem for stem in HOOK_FILES if stem not in _NON_PARSER_HOOKS}
     assert set(FUZZ_REQUIRED) == live, (
         "FUZZ_REQUIRED drifted from the live hooks: "
         f"missing={live - set(FUZZ_REQUIRED)}, "
@@ -247,15 +290,9 @@ def test_required_set_exactly_covers_live_input_parsing_hooks() -> None:
 def test_every_required_symbol_is_a_real_module_member() -> None:
     # A stale entry (module/symbol renamed away) must fail loudly rather than be
     # silently satisfied by a string-literal match in some unrelated test.
-    import importlib.util
-
     for stem, symbol in FUZZ_REQUIRED.items():
-        src = HOOKS_DIR / f"{stem}.py"
-        assert src.exists(), f"{stem}: no such hook"
-        spec = importlib.util.spec_from_file_location(f"gate_{stem}", src)
-        assert spec and spec.loader
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+        assert stem in HOOK_FILES, f"{stem}: no such hook"
+        mod = _load(stem, f"gate_{stem}")
         assert hasattr(mod, symbol), f"{stem}.{symbol} is not a real module member"
 
 
@@ -265,16 +302,10 @@ def test_non_parser_hooks_expose_no_fuzzable_parser_symbol() -> None:
     # lack a parser -- a real `violations()` mis-filed here would turn the gate
     # green with no fuzz suite ever written. Reuse FUZZ_REQUIRED's own symbol set
     # so the two halves cannot drift apart.
-    import importlib.util
-
     parser_symbols = set(FUZZ_REQUIRED.values())
     for stem in sorted(_NON_PARSER_HOOKS):
-        src = HOOKS_DIR / f"{stem}.py"
-        assert src.exists(), f"{stem}: no such hook"
-        spec = importlib.util.spec_from_file_location(f"gate_exempt_{stem}", src)
-        assert spec and spec.loader
-        loaded = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(loaded)
+        assert stem in HOOK_FILES, f"{stem}: no such hook"
+        loaded = _load(stem, f"gate_exempt_{stem}")
         # Only symbols DEFINED in this module count -- an imported helper (e.g.
         # sync_required_checks importing _cts_required_checks.required_check_contexts) keeps
         # its origin module's __module__ and is fuzzed under that module's own
