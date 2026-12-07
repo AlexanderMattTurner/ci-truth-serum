@@ -12,7 +12,6 @@ from typing import Protocol
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _cts_bash_ast import PathologicalInputError  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import LINE_KEY, annotated, yaml_comment_view  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 PR_TRIGGERS = ("pull_request", "pull_request_target")
@@ -117,20 +116,22 @@ def report_workflow_findings(
     *,
     summary: str = "violation(s) found",
     footer: str = "",
+    unparseable: tuple[type[Exception], ...] = (),
 ) -> int:
     """Print each finding as a GitHub `::error` annotation, and return the exit status.
 
     FINDINGS_OF gives the (line, message) findings of one file. Line 0 means the
-    finding is about the whole file. A file that is too deep to parse is a
-    finding too, so the run fails loudly on it. SUMMARY follows the count of
-    findings. FOOTER, when given, follows the total and says why the findings matter.
+    finding is about the whole file. An UNPARSEABLE error from one file is a
+    finding too, so the run fails loudly on it and goes on to the next file.
+    SUMMARY follows the count of findings. FOOTER, when given, follows the total
+    and says why the findings matter.
     """
     total = 0
     for path in files:
         rel = path.relative_to(repo_root) if path.is_relative_to(repo_root) else path
         try:
             findings = list(findings_of(path))
-        except PathologicalInputError as err:
+        except unparseable as err:
             print(f"::error file={rel}::{err}")
             total += 1
             continue

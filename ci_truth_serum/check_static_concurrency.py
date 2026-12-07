@@ -53,6 +53,7 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
 )
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_workflow import report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_bash_ast import PathologicalInputError  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "static-concurrency-ok"
 REPO_ROOT = Path.cwd()
@@ -114,6 +115,7 @@ def main() -> int:
         workflow_files(WORKFLOWS_DIR),
         REPO_ROOT,
         lambda path: filter(None, [check_file(path)]),
+        unparseable=(PathologicalInputError,),
     )
 
 

@@ -128,6 +128,7 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
 )
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_workflow import report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_bash_ast import PathologicalInputError  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "pending-cancel-ok"
 INERT_OPT_OUT = "inert-group-ok"
@@ -460,6 +461,7 @@ def main() -> int:
         workflow_files(WORKFLOWS_DIR, ACTIONS_DIR),
         REPO_ROOT,
         lambda path: check_file(path, mergify),
+        unparseable=(PathologicalInputError,),
     )
 
 

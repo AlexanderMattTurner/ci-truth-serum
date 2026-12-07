@@ -109,9 +109,13 @@ def test_node_value() -> None:
     assert wf.node_value(yaml.compose("- a\n"), "jobs") is None
 
 
+class DeepInputError(ValueError):
+    pass
+
+
 def _findings(path: Path):
     if path.name == "deep.yaml":
-        raise wf.PathologicalInputError("too deep")
+        raise DeepInputError("too deep")
     return [(3, "bad"), (0, "whole file")] if path.name == "bad.yaml" else []
 
 
@@ -134,7 +138,9 @@ def test_report_workflow_findings_prints_annotations_and_fails(
 def test_report_workflow_findings_reports_unparseable_input_loudly(
     tmp_path, capsys
 ) -> None:
-    status = wf.report_workflow_findings([tmp_path / "deep.yaml"], tmp_path, _findings)
+    status = wf.report_workflow_findings(
+        [tmp_path / "deep.yaml"], tmp_path, _findings, unparseable=(DeepInputError,)
+    )
     assert status == 1
     assert capsys.readouterr().out == (
         "::error file=deep.yaml::too deep\n\nERROR: 1 violation(s) found.\n"
@@ -144,3 +150,8 @@ def test_report_workflow_findings_reports_unparseable_input_loudly(
 def test_report_workflow_findings_passes_clean_files(tmp_path, capsys) -> None:
     assert wf.report_workflow_findings([tmp_path / "ok.yaml"], tmp_path, _findings) == 0
     assert capsys.readouterr().out == ""
+
+
+def test_report_workflow_findings_lets_an_unnamed_error_propagate(tmp_path) -> None:
+    with pytest.raises(DeepInputError):
+        wf.report_workflow_findings([tmp_path / "deep.yaml"], tmp_path, _findings)

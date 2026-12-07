@@ -57,6 +57,7 @@ from _cts_linecheck import annotation_re  # noqa: E402,I001  # pylint: disable=w
 from _cts_linecheck import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import yaml_script_view  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_workflow import report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_bash_ast import PathologicalInputError  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
@@ -324,6 +325,7 @@ def main() -> int:
         summary="frozen head-SHA usage(s) found",
         footer="The frozen event SHA mis-scopes diff ranges after a force-push; "
         "derive the head from the checkout (git rev-parse HEAD).",
+        unparseable=(PathologicalInputError,),
     )
 
 

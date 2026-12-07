@@ -49,6 +49,7 @@ from _cts_workflow import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
     report_workflow_findings,
     trigger_names,
 )
+from _cts_bash_ast import PathologicalInputError  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "not-required-check"
 REPO_ROOT = Path.cwd()
@@ -152,6 +153,7 @@ def main() -> int:
         footer="A gated workflow needs one of two shapes that fail closed when the "
         "gate itself fails: an always() reporter, or a fail-closed twin that "
         "names every gate and exits nonzero.",
+        unparseable=(PathologicalInputError,),
     )
 
 
