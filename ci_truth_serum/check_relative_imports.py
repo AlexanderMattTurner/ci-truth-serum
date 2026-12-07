@@ -1,61 +1,23 @@
 #!/usr/bin/env python3
 """Ban a relative import specifier that names no file, where Node's ESM rules apply.
 
-PROBLEM CLASS — Node's ESM resolver adds no file extension and reads no
-directory index. ``import "./lib-hook-io"`` for ``lib-hook-io.mjs`` fails with
-``ERR_MODULE_NOT_FOUND``, and ``import "./lib"`` for a directory fails with
-``ERR_UNSUPPORTED_DIR_IMPORT``. Neither is a syntax error, so a linter and a
-type checker accept both. The script fails only when a runner or a hook starts
-it. One worked case: a hook script moved one directory deeper and kept its old
-``import "../lib-io.mjs"``. No test ran the hook, so the suite stayed green, and
-the hook failed on the next real commit.
+Node's ESM resolver adds no file extension and reads no directory index, so
+``import "./lib-io"`` for ``lib-io.mjs`` fails with ``ERR_MODULE_NOT_FOUND``
+when the script starts. The check reads each static relative specifier from the
+JS/TS grammar (``_cts_js_ast``), and the specifier must name an existing FILE.
+The check applies this rule to a file only when both conditions are true:
 
-A bundler adds extensions, so an extensionless import is correct there. The
-check applies Node's rule to a file only when both conditions are true:
+  * No ``tsconfig.json`` governs the file, or the nearest one has
+    ``moduleResolution`` ``node16`` or ``nodenext`` after ``extends``. It governs
+    JavaScript only with ``allowJs``. Then ``./x.js`` also names ``x.ts``.
+  * The file is an ES module: ``.mjs``, ``.mts``, or ``"type": "module"`` in the
+    nearest ``package.json``. With no ``"type"`` and no governing tsconfig, Node 22
+    runs a ``.js`` or ``.ts`` file with a static ``import`` or ``export`` as ESM.
 
-  * Node's resolver governs the file. The nearest ``tsconfig.json`` decides:
-    its effective ``moduleResolution``, after ``extends``, must be ``node16``
-    or ``nodenext``. A file with no ``tsconfig.json`` above it gets Node's rule.
-  * The file is an ES module. ``.mjs`` and ``.mts`` always are, ``.cjs`` and
-    ``.cts`` never are, and any other file is one when its nearest
-    ``package.json`` has ``"type": "module"``.
-
-A ``tsconfig.json`` governs TypeScript files. It governs JavaScript files only
-when it sets ``allowJs``, because ``tsc`` reads no JavaScript file otherwise and
-Node runs that file directly. The check does not read ``include``, ``exclude``
-or ``files``: a reader for those globs would copy ``tsc``. Under a governing
-``tsconfig.json``, TypeScript's extension substitution applies, so ``./x.js``
-also names ``x.ts``. The search for both files stops at the current directory,
-which is the repository root under pre-commit. A config that the check cannot
-read, or an ``extends`` that it cannot find, stops the run with
-``ResolverConfigError``. A guess there can hide every finding in the tree.
-
-The rule. The check joins each STATIC relative specifier to the directory of
-the importing file, and the result must name an existing FILE. The specifier
-comes from the ECMAScript/TypeScript grammar (``_cts_js_ast``), so a path in a
-comment, a message or a template literal is not an import. Checked forms:
-``import … from "./x"``, ``import "./x"``, ``export … from "./x"``,
-``export * from "./x"``, and ``import("./x")`` with a plain string or a
-template that has no substitution. The check loads and runs nothing.
-
-Blind spots, each deliberate:
-
-  * A bare specifier (``node:fs``, a package name) needs package resolution.
-  * A ``#subpath`` specifier resolves through ``package.json`` imports.
-  * A dynamic ``import(name)`` with a computed argument has no static target.
-  * The check skips a specifier with a string escape (``"./x\\u002ey"``),
-    because a decoder here would copy the lexer.
-  * The check removes a query or fragment (``./x.mjs?v=2``) before the stat,
-    as Node does.
-  * The format of the FILE decides, not the form of the import. A dynamic
-    ``import()`` in a CommonJS file also uses the ESM resolver, and the check
-    does not examine it.
-  * The check does not read the ``exports`` map of an ``extends`` package. A
-    config that only that map names stops the run with ``ResolverConfigError``.
-
-Scope is the file list on argv. A specifier whose target a later build step
-writes opts out with a same-line or preceding-line
-``// allow-dangling-import: <reason>`` comment.
+Both searches stop at the current directory. A config that the check cannot
+read stops the run with ``ResolverConfigError``. The check skips a bare or ``#``
+specifier, a computed ``import()``, and a string escape. To keep a specifier,
+put ``// allow-dangling-import: <reason>`` on its line or above it.
 """
 
 import os
@@ -205,36 +167,24 @@ def relative_specifiers(source: str, path: str) -> list[tuple[int, str]]:
 
 
 class ResolverConfigError(ValueError):
-    """A ``tsconfig.json`` or ``package.json`` this check cannot read.
-
-    Without it the check cannot tell which resolver governs a file, and a
-    guess in either direction is wrong for a whole tree.
-    """
+    """A ``tsconfig.json`` or ``package.json`` that this check cannot read. A
+    guess about its resolver is wrong for a whole tree, so the run stops."""
 
 
-# The `moduleResolution` values TypeScript accepts (TSConfig reference,
-# https://www.typescriptlang.org/tsconfig/#moduleResolution). Only the first
-# set applies Node's ESM rule to a relative specifier.
+# The `moduleResolution` values TypeScript accepts, and the `module` values that
+# imply node16/nodenext when `moduleResolution` is unset (TSConfig reference,
+# https://www.typescriptlang.org/tsconfig/#moduleResolution).
 _NODE_ESM_RESOLUTIONS = frozenset({"node16", "nodenext"})
 _OTHER_RESOLUTIONS = frozenset({"bundler", "node", "node10", "classic"})
-
-# The `moduleResolution` an unset value takes from `module`, for each `module`
-# that implies a Node ESM resolver (same reference). For every other `module`,
-# and an unset one, the reference gives `node10`, `classic` or `bundler`. None
-# of those applies Node's ESM rule, so this check does not read `target`.
-_IMPLIED_RESOLUTION = {
-    "node16": "node16",
-    "node18": "node16",
-    "node20": "node16",
-    "nodenext": "nodenext",
-}
+_NODE_ESM_MODULES = frozenset({"node16", "node18", "node20", "nodenext"})
 
 _TS_SUFFIXES = frozenset({".ts", ".tsx", ".mts", ".cts"})
 _ESM_SUFFIXES = frozenset({".mjs", ".mts"})
 _CJS_SUFFIXES = frozenset({".cjs", ".cts"})
+# The suffixes whose format Node 22 detects from the syntax when "type" is unset.
+_DETECTED_SUFFIXES = frozenset({".js", ".ts"})
 
-# TypeScript's file extension substitution: the files `tsc` also tries for a
-# runtime file name (Modules reference, "File extension substitution",
+# TypeScript's file extension substitution (Modules reference,
 # https://www.typescriptlang.org/docs/handbook/modules/reference.html).
 _TS_SUBSTITUTES = {
     ".js": (".ts", ".tsx", ".d.ts", ".jsx"),
@@ -245,73 +195,49 @@ _TS_SUBSTITUTES = {
 
 @lru_cache(maxsize=None)
 def _document(path: str) -> dict[str, Any]:
-    """The JSON object in PATH. JSON5 is a superset of the JSONC that
-    ``tsconfig.json`` allows, so one parser reads both files."""
-    text = Path(path).read_text(encoding="utf-8-sig")
+    """The JSON object in PATH. JSON5 is a superset of the JSONC in a tsconfig."""
     try:
-        document = json5.loads(text)
+        document = json5.loads(Path(path).read_text(encoding="utf-8-sig"))
     except ValueError as err:
-        # The parser's message names no file, and the user must know which one.
         raise ResolverConfigError(f"{path}: not valid JSON/JSONC: {err}") from err
     if not isinstance(document, dict):
         raise ResolverConfigError(f"{path}: the top level is not a JSON object")
     return document
 
 
+def _ancestors(directory: str, boundary: str | None = None):
+    """DIRECTORY, then each parent up to BOUNDARY or the filesystem root."""
+    while True:
+        yield directory
+        parent = os.path.dirname(directory)
+        if directory == boundary or parent == directory:
+            return
+        directory = parent
+
+
 @lru_cache(maxsize=None)
 def _nearest(directory: str, name: str, boundary: str) -> str | None:
-    """The file NAME in DIRECTORY or in its nearest ancestor that has one.
-
-    The walk stops after BOUNDARY, or at the filesystem root for a directory
-    outside BOUNDARY. The cache key is one directory, so a run examines each
-    directory once, however many files it holds.
-    """
-    candidate = os.path.join(directory, name)
-    if os.path.isfile(candidate):
-        return candidate
-    parent = os.path.dirname(directory)
-    if directory == boundary or parent == directory:
-        return None
-    return _nearest(parent, name, boundary)
-
-
-def _package_config(package_dir: str) -> str:
-    """The config that an ``extends`` of a whole package names: the
-    ``tsconfig`` field of its ``package.json``, else its ``tsconfig.json``."""
-    manifest = os.path.join(package_dir, "package.json")
-    field = _document(manifest).get("tsconfig") if os.path.isfile(manifest) else None
-    return os.path.join(
-        package_dir, field if isinstance(field, str) else "tsconfig.json"
-    )
-
-
-def _ancestors(directory: str) -> list[str]:
-    """DIRECTORY, then each parent up to the filesystem root."""
-    found = [directory]
-    while os.path.dirname(found[-1]) != found[-1]:
-        found.append(os.path.dirname(found[-1]))
-    return found
+    """The file NAME in DIRECTORY or its nearest ancestor up to BOUNDARY."""
+    found = (os.path.join(d, name) for d in _ancestors(directory, boundary))
+    return next((f for f in found if os.path.isfile(f)), None)
 
 
 def _extends_target(specifier: str, config: str) -> str:
     """The file that ``extends: SPECIFIER`` in CONFIG names.
 
-    A relative or absolute path is joined to the directory of CONFIG. Any
-    other specifier is a package, searched in each ``node_modules`` from that
-    directory up. Each candidate gets ``.json`` added when it names no file,
-    and only a package can name a directory.
+    A path is relative to CONFIG. Any other specifier is a package in the
+    nearest ``node_modules`` that holds it. A package directory names the file
+    in the ``tsconfig`` field of its ``package.json``, else ``tsconfig.json``.
     """
     base = os.path.dirname(config)
     is_path = specifier.startswith(("./", "../")) or os.path.isabs(specifier)
-    if is_path:
-        roots = [os.path.join(base, specifier)]
-    else:
-        roots = [os.path.join(d, "node_modules", specifier) for d in _ancestors(base)]
-    for root in roots:
-        candidates = [root, f"{root}.json"]
-        if not is_path and os.path.isdir(root):
-            candidates.append(_package_config(root))
-        for candidate in candidates:
+    modules = [os.path.join(d, "node_modules") for d in _ancestors(base)]
+    for root in (os.path.join(d, specifier) for d in ([base] if is_path else modules)):
+        manifest = os.path.join(root, "package.json")
+        package = not is_path and os.path.isfile(manifest)
+        field = _document(manifest).get("tsconfig") if package else None
+        named = os.path.join(root, field if isinstance(field, str) else "tsconfig.json")
+        for candidate in (root, f"{root}.json") + (() if is_path else (named,)):
             if os.path.isfile(candidate):
                 return os.path.normpath(candidate)
     raise ResolverConfigError(
@@ -320,12 +246,9 @@ def _extends_target(specifier: str, config: str) -> str:
     )
 
 
-def _merged_options(config: str, chain: tuple[str, ...]) -> dict[str, Any]:
-    """The ``compilerOptions`` of CONFIG after its ``extends`` chain.
-
-    Each base loads first, in array order, and each later file overrides it.
-    CHAIN holds the files that extend CONFIG, so a cycle stops the run.
-    """
+def _merged_options(config: str, chain: tuple[str, ...] = ()) -> dict[str, Any]:
+    """The ``compilerOptions`` of CONFIG after its ``extends`` chain. A later
+    base overrides an earlier one, and CONFIG overrides them all."""
     if config in chain:
         cycle = " -> ".join((*chain, config))
         raise ResolverConfigError(f"{config}: `extends` makes a cycle: {cycle}")
@@ -334,21 +257,17 @@ def _merged_options(config: str, chain: tuple[str, ...]) -> dict[str, Any]:
     bases = [bases] if isinstance(bases, str) else bases
     own = document.get("compilerOptions", {})
     if not isinstance(bases, list) or not all(isinstance(b, str) for b in bases):
-        raise ResolverConfigError(
-            f"{config}: `extends` is not a string or a string list"
-        )
+        raise ResolverConfigError(f"{config}: `extends` is not a string list")
     if not isinstance(own, dict):
         raise ResolverConfigError(f"{config}: `compilerOptions` is not an object")
     options: dict[str, Any] = {}
     for base in bases:
         options.update(_merged_options(_extends_target(base, config), (*chain, config)))
-    options.update(own)
-    return options
+    return options | own
 
 
 def _lower_option(options: dict[str, Any], key: str, config: str) -> str:
-    """OPTIONS[KEY] in lower case, or "" when unset. TypeScript reads these
-    values in any case."""
+    """OPTIONS[KEY] in lower case, or "" when unset. TypeScript ignores case."""
     value = options.get(key, "")
     if not isinstance(value, str):
         raise ResolverConfigError(f"{config}: `{key}` is not a string: {value!r}")
@@ -358,46 +277,41 @@ def _lower_option(options: dict[str, Any], key: str, config: str) -> str:
 @lru_cache(maxsize=None)
 def _tsconfig_rule(config: str) -> tuple[bool, bool]:
     """(Node's ESM resolution applies, ``allowJs`` is set) for CONFIG."""
-    options = _merged_options(config, ())
+    options = _merged_options(config)
     explicit = _lower_option(options, "moduleResolution", config)
+    module = _lower_option(options, "module", config)
     if explicit and explicit not in _NODE_ESM_RESOLUTIONS | _OTHER_RESOLUTIONS:
         raise ResolverConfigError(f"{config}: unknown `moduleResolution`: {explicit!r}")
-    module = _lower_option(options, "module", config)
-    resolution = explicit or _IMPLIED_RESOLUTION.get(module, "")
-    return resolution in _NODE_ESM_RESOLUTIONS, options.get("allowJs") is True
+    node_esm = (
+        explicit in _NODE_ESM_RESOLUTIONS if explicit else module in _NODE_ESM_MODULES
+    )
+    return node_esm, options.get("allowJs") is True
 
 
-def _is_esm(path: str, directory: str, boundary: str) -> bool:
-    """True when Node and ``tsc`` read the file at PATH as an ES module."""
+def _node_esm_rule(text: str, path: str) -> tuple[bool, bool]:
+    """(Node's ESM rule applies to PATH, TypeScript's substitution applies)."""
+    directory, boundary = os.path.dirname(os.path.abspath(path)), os.getcwd()
     suffix = os.path.splitext(path)[1]
-    if suffix in _ESM_SUFFIXES | _CJS_SUFFIXES:
-        return suffix in _ESM_SUFFIXES
-    manifest = _nearest(directory, "package.json", boundary)
-    return manifest is not None and _document(manifest).get("type") == "module"
-
-
-def node_esm_rule(path: str) -> tuple[bool, bool]:
-    """(Node's ESM rule applies to PATH, TypeScript's substitution applies).
-
-    Exported so a test reads the decision directly. ``violations`` reads it
-    first, because a file that the rule does not reach has no findings.
-    """
-    directory = os.path.dirname(os.path.abspath(path))
-    boundary = os.getcwd()
     config = _nearest(directory, "tsconfig.json", boundary)
-    if config is not None:
-        node_esm, allow_js = _tsconfig_rule(config)
-        if allow_js or os.path.splitext(path)[1] in _TS_SUFFIXES:
-            return node_esm and _is_esm(path, directory, boundary), True
-    return _is_esm(path, directory, boundary), False
+    node_esm, allow_js = _tsconfig_rule(config) if config else (True, False)
+    governed = config is not None and (allow_js or suffix in _TS_SUFFIXES)
+    if governed and not node_esm:
+        return False, True
+    if suffix in _ESM_SUFFIXES | _CJS_SUFFIXES:
+        return suffix in _ESM_SUFFIXES, governed
+    manifest = _nearest(directory, "package.json", boundary)
+    kind = _document(manifest).get("type") if manifest else None
+    if kind is None and not governed and suffix in _DETECTED_SUFFIXES:
+        top = parse(text, path).children
+        return any(node.type in _FROM_STATEMENTS for node in top), False
+    return kind == "module", governed
 
 
 def _resolves(specifier: str, path: str, substitute: bool) -> bool:
     """True when SPECIFIER, read from the file at PATH, names an existing FILE.
 
     The query and fragment come off first: Node lets a file specifier carry a
-    cache-busting ``?v=2`` and resolves only the part before it, so a stat of
-    the raw specifier would report a working import as broken. SUBSTITUTE
+    cache-busting ``?v=2`` and resolves only the part before it. SUBSTITUTE
     adds the TypeScript files that ``tsc`` tries for a runtime file name.
     """
     bare = specifier.split("?", 1)[0].split("#", 1)[0]
@@ -412,12 +326,12 @@ def _resolves(specifier: str, path: str, substitute: bool) -> bool:
 def violations(text: str, path: str) -> list[int]:
     """1-based lines in TEXT whose relative specifier resolves to no file.
 
-    A path with no JavaScript/TypeScript grammar has no specifiers to read,
-    and a path outside Node's ESM rule (``node_esm_rule``) has no findings.
+    A path with no JavaScript/TypeScript grammar, or outside Node's ESM rule,
+    has no findings.
     """
     if not is_js_source(path):
         return []
-    applies, substitute = node_esm_rule(path)
+    applies, substitute = _node_esm_rule(text, path)
     if not applies:
         return []
     physical = source_lines(text, path)

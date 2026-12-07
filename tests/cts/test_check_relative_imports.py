@@ -8,10 +8,12 @@ resolution against the real filesystem, and ``main()`` for the argv/exit-code
 contract.
 """
 
+import json
 import re
 import runpy
 import subprocess
 import sys
+from unittest.mock import Mock
 
 import pytest
 
@@ -266,240 +268,130 @@ def test_the_script_entrypoint_exits_with_the_main_status(
 
 
 # ── which resolver governs a file: tsconfig.json, then package.json ─────────
-_MODULE_ESM = '{"type": "module"}\n'
+ESM = '{"type": "module"}'
+IMPORT = 'import { y } from "./inner";\n'
 
 
-def _tree(root, files: dict[str, str]) -> None:
-    for rel, contents in files.items():
-        _write(root, rel, contents)
+def _ts(**options: object) -> str:
+    # JSONC on purpose: a comment and a trailing comma, as real configs have.
+    return f'// project config\n{{"compilerOptions": {json.dumps(options)},}}\n'
 
 
-def _tsconfig(compiler_options: dict[str, str]) -> str:
-    # JSONC on purpose: a comment and trailing commas, as real configs have.
-    body = "".join(f'"{key}": "{value}",' for key, value in compiler_options.items())
-    return f'// project config\n{{"compilerOptions": {{{body}}},}}\n'
+def _extends(*bases: object) -> str:
+    return json.dumps({"extends": bases[0] if len(bases) == 1 else bases})
 
 
-def _extensionless_import_findings(root, entry: str = "src/entry.ts") -> list[int]:
-    """Findings for ENTRY, which imports `./inner` (an existing `inner.ts`)."""
-    _write(root, "src/inner.ts", "export const y = 1;\n")
-    path = _write(root, entry, 'import { y } from "./inner";\n')
+NODENEXT = _ts(module="nodenext")
+BUNDLER = _ts(moduleResolution="bundler")
+NM = "node_modules"
+
+
+def _findings(root, monkeypatch, files: dict[str, str | None], entry="src/entry.ts"):
+    """Findings for ENTRY in a repo at ROOT/repo that holds FILES. By default
+    ENTRY holds IMPORT, `src/inner.ts` exists and package.json is ESM. A `../`
+    key is outside the repo, None writes no file, and `{root}` is ROOT."""
+    repo = root / "repo"
+    default = {"src/inner.ts": "", entry: IMPORT, "package.json": ESM}
+    for rel, text in (default | files).items():
+        if text is not None:
+            _write(repo, rel, text.replace("{root}", str(root)))
+    monkeypatch.chdir(repo)
+    path = repo / entry
     return mod.violations(path.read_text(encoding="utf-8"), str(path))
 
 
-@pytest.mark.parametrize(
-    ("compiler_options", "expected"),
-    [
-        ({"moduleResolution": "bundler"}, []),
-        ({"moduleResolution": "node"}, []),
-        ({"moduleResolution": "node10"}, []),
-        ({"moduleResolution": "classic"}, []),
-        ({"moduleResolution": "node16"}, [1]),
-        ({"moduleResolution": "NodeNext"}, [1]),
-        # Unset moduleResolution: `module` implies it.
-        ({"module": "node16"}, [1]),
-        ({"module": "node18"}, [1]),
-        ({"module": "node20"}, [1]),
-        ({"module": "NodeNext"}, [1]),
-        ({"module": "ESNext"}, []),
-        ({"module": "commonjs"}, []),
-        ({"module": "preserve"}, []),
-        ({}, []),
-        # An explicit moduleResolution wins over the one `module` implies.
-        ({"module": "nodenext", "moduleResolution": "bundler"}, []),
-    ],
-)
-def test_the_tsconfig_resolution_mode_decides_whether_the_rule_applies(
-    tmp_path, monkeypatch, compiler_options, expected
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    _tree(
-        tmp_path,
-        {"tsconfig.json": _tsconfig(compiler_options), "package.json": _MODULE_ESM},
-    )
-    assert _extensionless_import_findings(tmp_path) == expected
+# Only node16/nodenext resolution, set or implied by `module`, applies the rule.
+ON = [{"moduleResolution": v} for v in ("node16", "NodeNext")]
+ON += [{"module": v} for v in ("node16", "node18", "node20", "NodeNext")]
+OFF = [{"moduleResolution": v} for v in ("bundler", "node", "node10", "classic")]
+OFF += [{"module": v} for v in ("ESNext", "commonjs", "preserve")] + [{}]
+OFF += [{"module": "nodenext", "moduleResolution": "bundler"}]
 
 
 @pytest.mark.parametrize(
-    ("entry", "package", "expected"),
-    [
-        ("src/entry.ts", _MODULE_ESM, [1]),
-        # A .ts file in a package with no "type" compiles to CommonJS, and
-        # `require` adds the extension.
-        ("src/entry.ts", "{}\n", []),
-        ("src/entry.mts", "{}\n", [1]),
-        ("src/entry.cts", _MODULE_ESM, []),
-    ],
+    ("options", "expected"), [(o, [1]) for o in ON] + [(o, []) for o in OFF]
 )
-def test_under_nodenext_only_an_es_module_is_checked(
-    tmp_path, monkeypatch, entry, package, expected
+def test_the_tsconfig_resolution_mode_decides(
+    tmp_path, monkeypatch, options, expected
 ) -> None:
-    monkeypatch.chdir(tmp_path)
-    _tree(
-        tmp_path,
-        {"tsconfig.json": _tsconfig({"module": "nodenext"}), "package.json": package},
-    )
-    assert _extensionless_import_findings(tmp_path, entry) == expected
+    files = {"tsconfig.json": _ts(**options)}
+    assert _findings(tmp_path, monkeypatch, files) == expected
 
 
 @pytest.mark.parametrize(
     ("configs", "expected"),
     [
-        # A relative chain; `.json` is optional on a relative path.
+        # A relative or absolute path, with `.json` optional.
         (
             {
-                "tsconfig.json": '{"extends": "./config/base"}',
-                "config/base.json": '{"extends": "./deeper.json"}',
-                "config/deeper.json": _tsconfig({"moduleResolution": "node16"}),
+                "tsconfig.json": _extends("./config/base"),
+                "config/base.json": _extends("{root}/deeper.json"),
+                "../deeper.json": NODENEXT,
             },
             [1],
         ),
-        # The file that extends overrides its base.
+        # The file that extends overrides its base; a later base, an earlier one.
         (
             {
-                "tsconfig.json": '{"extends": "./base.json",'
+                "tsconfig.json": '{"extends": "./b.json",'
                 ' "compilerOptions": {"moduleResolution": "bundler"}}',
-                "base.json": _tsconfig({"moduleResolution": "nodenext"}),
+                "b.json": NODENEXT,
             },
             [],
         ),
-        # In an array, a later base overrides an earlier one.
         (
             {
-                "tsconfig.json": '{"extends": ["./a.json", "./b.json"]}',
-                "a.json": _tsconfig({"moduleResolution": "bundler"}),
-                "b.json": _tsconfig({"moduleResolution": "node16"}),
+                "tsconfig.json": _extends("./a.json", "./b.json"),
+                "a.json": BUNDLER,
+                "b.json": _ts(moduleResolution="node16"),
             },
             [1],
         ),
-        # The Quartz layout: the root config only extends a nested bundler one.
+        # A package file, a package, and the `tsconfig` field of a package.
+        ({"tsconfig.json": _extends("n/x.json"), f"{NM}/n/x.json": NODENEXT}, [1]),
+        ({"tsconfig.json": _extends("n"), f"{NM}/n/tsconfig.json": NODENEXT}, [1]),
         (
             {
-                "tsconfig.json": '{"extends": "./config/typescript/tsconfig.json"}',
-                "config/typescript/tsconfig.json": _tsconfig(
-                    {"module": "ESNext", "moduleResolution": "bundler"}
-                ),
-            },
-            [],
-        ),
-        # A package file, a whole package, and a package's `tsconfig` field.
-        (
-            {
-                "tsconfig.json": '{"extends": "@tsconfig/node16/tsconfig.json"}',
-                "node_modules/@tsconfig/node16/tsconfig.json": _tsconfig(
-                    {"module": "node16"}
-                ),
+                "src/tsconfig.json": _extends("shared"),
+                f"{NM}/shared/package.json": '{"tsconfig": "cfg/ts.json"}',
+                f"{NM}/shared/cfg/ts.json": NODENEXT,
             },
             [1],
         ),
-        (
-            {
-                "tsconfig.json": '{"extends": "@tsconfig/node16"}',
-                "node_modules/@tsconfig/node16/package.json": "{}",
-                "node_modules/@tsconfig/node16/tsconfig.json": _tsconfig(
-                    {"module": "node16"}
-                ),
-            },
-            [1],
-        ),
-        (
-            {
-                "tsconfig.json": '{"extends": "shared"}',
-                "node_modules/shared/package.json": '{"tsconfig": "cfg/ts.json"}',
-                "node_modules/shared/cfg/ts.json": _tsconfig({"module": "nodenext"}),
-            },
-            [1],
-        ),
-        # A nested config finds a package in an ancestor's node_modules.
-        (
-            {
-                "src/tsconfig.json": '{"extends": "base-config"}',
-                "node_modules/base-config.json": _tsconfig({"module": "node16"}),
-            },
-            [1],
-        ),
+        # The nearest tsconfig wins; the search stops at the current directory.
+        ({"tsconfig.json": NODENEXT, "src/tsconfig.json": BUNDLER}, []),
+        ({"../tsconfig.json": BUNDLER}, [1]),
     ],
 )
-def test_the_extends_chain_is_followed(
-    tmp_path, monkeypatch, configs, expected
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    _tree(tmp_path, {**configs, "package.json": _MODULE_ESM})
-    assert _extensionless_import_findings(tmp_path) == expected
+def test_the_tsconfig_chain_decides(tmp_path, monkeypatch, configs, expected) -> None:
+    assert _findings(tmp_path, monkeypatch, configs) == expected
 
 
-def test_an_absolute_extends_path_is_followed(tmp_path, monkeypatch) -> None:
-    monkeypatch.chdir(tmp_path)
-    base = _write(tmp_path, "elsewhere/base.json", _tsconfig({"module": "node16"}))
-    _tree(
-        tmp_path,
-        {"tsconfig.json": f'{{"extends": "{base}"}}', "package.json": _MODULE_ESM},
-    )
-    assert _extensionless_import_findings(tmp_path) == [1]
-
-
-def test_the_nearest_tsconfig_wins(tmp_path, monkeypatch) -> None:
-    monkeypatch.chdir(tmp_path)
-    _tree(
-        tmp_path,
-        {
-            "tsconfig.json": _tsconfig({"module": "nodenext"}),
-            "src/tsconfig.json": _tsconfig({"moduleResolution": "bundler"}),
-            "package.json": _MODULE_ESM,
-        },
-    )
-    assert _extensionless_import_findings(tmp_path) == []
-
-
-def test_a_tsconfig_above_the_current_directory_is_not_read(
-    tmp_path, monkeypatch
-) -> None:
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    monkeypatch.chdir(repo)
-    _tree(
-        tmp_path,
-        {
-            "tsconfig.json": _tsconfig({"moduleResolution": "bundler"}),
-            "repo/package.json": _MODULE_ESM,
-        },
-    )
-    assert _extensionless_import_findings(repo) == [1]
+REQUIRE_ONLY = 'const a = require("./inner");\nimport("./inner");\n'
 
 
 @pytest.mark.parametrize(
     ("entry", "files", "expected"),
     [
-        # No tsconfig: Node runs the file, and package.json gives its format.
-        ("src/entry.js", {"package.json": _MODULE_ESM}, [1]),
-        ("src/entry.js", {"package.json": "{}"}, []),
-        ("src/entry.js", {}, []),
-        ("src/entry.mjs", {}, [1]),
-        ("src/entry.cjs", {"package.json": _MODULE_ESM}, []),
-        # A tsconfig with no allowJs does not govern JavaScript, so Node's rule
-        # applies to an .mjs script even under a bundler config...
-        (
-            "src/entry.mjs",
-            {"tsconfig.json": _tsconfig({"moduleResolution": "bundler"})},
-            [1],
-        ),
-        # ...and with allowJs the bundler config governs it.
-        (
-            "src/entry.mjs",
-            {
-                "tsconfig.json": '{"compilerOptions": {"allowJs": true,'
-                ' "moduleResolution": "bundler"}}'
-            },
-            [],
-        ),
+        # Under nodenext, only an ES module gets the rule.
+        ("src/entry.ts", {"tsconfig.json": NODENEXT, "package.json": "{}"}, []),
+        ("src/entry.mts", {"tsconfig.json": NODENEXT, "package.json": "{}"}, [1]),
+        ("src/entry.cts", {"tsconfig.json": NODENEXT}, []),
+        # With no governing tsconfig, Node decides. allowJs makes one govern.
+        ("src/entry.js", {}, [1]),
+        ("src/entry.cjs", {}, []),
+        ("src/entry.mjs", {"package.json": "{}", "tsconfig.json": BUNDLER}, [1]),
+        ("src/entry.mjs", {"tsconfig.json": _ts(allowJs=True, module="esnext")}, []),
+        # With no "type", Node 22 runs a .js or .ts file with ESM syntax as ESM.
+        ("src/entry.js", {"package.json": "{}", "tsconfig.json": BUNDLER}, [1]),
+        ("src/entry.ts", {"package.json": None}, [1]),
+        ("src/entry.js", {"package.json": "{}", "src/entry.js": REQUIRE_ONLY}, []),
+        ("src/entry.js", {"package.json": '{"type": "commonjs"}'}, []),
+        ("src/entry.jsx", {"package.json": "{}"}, []),
     ],
 )
-def test_without_a_governing_tsconfig_node_decides(
-    tmp_path, monkeypatch, entry, files, expected
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    _tree(tmp_path, files)
-    assert _extensionless_import_findings(tmp_path, entry) == expected
+def test_the_file_format_decides(tmp_path, monkeypatch, entry, files, expected) -> None:
+    assert _findings(tmp_path, monkeypatch, files, entry) == expected
 
 
 @pytest.mark.parametrize(
@@ -519,19 +411,10 @@ def test_without_a_governing_tsconfig_node_decides(
 def test_typescript_extension_substitution_applies_under_a_governing_tsconfig(
     tmp_path, monkeypatch, specifier, governed, expected
 ) -> None:
-    monkeypatch.chdir(tmp_path)
-    files = {
-        "package.json": _MODULE_ESM,
-        "src/b.ts": "",
-        "src/c.mts": "",
-        "src/d.d.ts": "",
-        "src/e.cts": "",
-    }
-    if governed:
-        files["tsconfig.json"] = _tsconfig({"module": "nodenext"})
-    _tree(tmp_path, files)
-    entry = _write(tmp_path, "src/a.ts", f'import x from "{specifier}";\n')
-    assert mod.violations(entry.read_text(encoding="utf-8"), str(entry)) == expected
+    files = {"src/entry.ts": f'import x from "{specifier}";\n'}
+    files |= {"tsconfig.json": NODENEXT if governed else None}
+    files |= dict.fromkeys(["src/b.ts", "src/c.mts", "src/d.d.ts", "src/e.cts"], "")
+    assert _findings(tmp_path, monkeypatch, files) == expected
 
 
 @pytest.mark.parametrize(
@@ -539,72 +422,42 @@ def test_typescript_extension_substitution_applies_under_a_governing_tsconfig(
     [
         ({"tsconfig.json": "{ not json"}, "not valid JSON/JSONC"),
         ({"tsconfig.json": "[]"}, "top level is not a JSON object"),
-        ({"tsconfig.json": '{"extends": 3}'}, "`extends` is not a string"),
-        (
-            {"tsconfig.json": '{"extends": ["./ok.json", 4]}', "ok.json": "{}"},
-            "`extends` is not a string",
-        ),
+        ({"tsconfig.json": _extends(3)}, "`extends` is not a string"),
+        ({"tsconfig.json": _extends("./ok.json", 4), "ok.json": "{}"}, "not a string"),
         ({"tsconfig.json": '{"compilerOptions": []}'}, "is not an object"),
-        ({"tsconfig.json": '{"compilerOptions": {"module": 5}}'}, "not a string: 5"),
-        (
-            {"tsconfig.json": _tsconfig({"moduleResolution": "node18"})},
-            "unknown `moduleResolution`: 'node18'",
-        ),
-        ({"tsconfig.json": '{"extends": "./missing.json"}'}, "cannot find the file"),
-        ({"tsconfig.json": '{"extends": "@nope/pkg"}'}, "cannot find the file"),
+        ({"tsconfig.json": _ts(module=5)}, "`module` is not a string: 5"),
+        ({"tsconfig.json": _ts(moduleResolution="x")}, "unknown `moduleResolution`"),
+        ({"tsconfig.json": _extends("./missing.json")}, "cannot find the file"),
+        ({"tsconfig.json": _extends("@nope/pkg")}, "cannot find the file"),
         # A relative path names a file; only a package can name a directory.
-        (
-            {"tsconfig.json": '{"extends": "./cfg"}', "cfg/tsconfig.json": "{}"},
-            "cannot find the file",
-        ),
+        ({"tsconfig.json": _extends("./c"), "c/tsconfig.json": "{}"}, "cannot find"),
         (
             {
-                "tsconfig.json": '{"extends": "./a.json"}',
-                "a.json": '{"extends": "./b.json"}',
-                "b.json": '{"extends": "./a.json"}',
+                "tsconfig.json": _extends("./a.json"),
+                "a.json": _extends("./b.json"),
+                "b.json": _extends("./a.json"),
             },
             "`extends` makes a cycle",
         ),
-        (
-            {"tsconfig.json": _tsconfig({"module": "nodenext"}), "package.json": "{,"},
-            "not valid JSON/JSONC",
-        ),
+        ({"tsconfig.json": NODENEXT, "package.json": "{,"}, "not valid JSON/JSONC"),
     ],
 )
 def test_a_config_that_cannot_be_read_fails_loudly(
     tmp_path, monkeypatch, files, message
 ) -> None:
-    monkeypatch.chdir(tmp_path)
-    _tree(tmp_path, files)
-    entry = _write(tmp_path, "src/entry.ts", 'import { y } from "./inner";\n')
     with pytest.raises(mod.ResolverConfigError, match=re.escape(message)) as raised:
-        mod.main([str(entry)])
+        _findings(tmp_path, monkeypatch, files)
     # The message names the config file, so the user knows which one to fix.
     assert str(raised.value).startswith(str(tmp_path))
 
 
 def test_each_config_is_parsed_once_per_run(tmp_path, monkeypatch) -> None:
-    monkeypatch.chdir(tmp_path)
-    _tree(
-        tmp_path,
-        {
-            "tsconfig.json": '{"extends": "./base.json"}',
-            "base.json": _tsconfig({"module": "nodenext"}),
-            "package.json": _MODULE_ESM,
-        },
-    )
-    entries = [
-        _write(tmp_path, rel, 'import { y } from "./gone";\n')
-        for rel in ("src/a.ts", "src/b.ts", "src/deep/c.ts", "d.ts")
-    ]
-    parsed: list[str] = []
-    real_loads = mod.json5.loads
-
-    def counting_loads(text: str):
-        parsed.append(text)
-        return real_loads(text)
-
-    monkeypatch.setattr(mod.json5, "loads", counting_loads)
-    assert mod.main([str(entry) for entry in entries]) == 1
+    others = ["src/b.ts", "src/deep/c.ts", "d.ts"]
+    files = {"tsconfig.json": _extends("./base.json"), "base.json": NODENEXT}
+    loads = Mock(wraps=mod.json5.loads)
+    monkeypatch.setattr(mod.json5, "loads", loads)
+    files |= dict.fromkeys(others, IMPORT)
+    assert _findings(tmp_path, monkeypatch, files) == [1]
+    assert mod.main([str(tmp_path / "repo" / rel) for rel in others]) == 1
     # tsconfig.json, base.json and package.json: one parse each, for 4 files.
-    assert len(parsed) == 3
+    assert loads.call_count == 3
