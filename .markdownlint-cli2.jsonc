@@ -32,14 +32,10 @@
   // `.claude/` is the inherited automation harness, synced from the template
   // repo — fixing it here only creates drift the next sync undoes. Same scope
   // carve-out ruff and the dogfood aggregates already make.
-  // `.stryker-tmp` / `mutants` are sandbox copies of the tree written by the
-  // mutation runs; linting them re-reports every file twice.
   "ignores": [
     "node_modules",
     ".venv",
     "**/node_modules/**",
     ".claude",
-    ".stryker-tmp",
-    "mutants",
   ],
 }

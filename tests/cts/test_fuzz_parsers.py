@@ -286,8 +286,8 @@ def test_py_ast_trees_stay_inside_the_source(text: str) -> None:
 
 @given(text=source_text())
 def test_line_detectors_are_deterministic(text: str) -> None:
-    # A pure text -> findings function must be stable across calls; the mutation
-    # and CI runs both rely on this, and a hidden global-state leak (e.g. a regex
+    # A pure text -> findings function must be stable across calls; CI relies
+    # on this, and a hidden global-state leak (e.g. a regex
     # accumulating state, a shared mutable default) would surface here.
     for detect in LINE_DETECTORS.values():
         assert detect(text) == detect(text)

@@ -1,8 +1,10 @@
-"""Example-based tests (mutation oracle) for ci_truth_serum/_cts_step_reach.py — the
-walk from a `run:` body to every repo script it sources or runs.
+"""Example-based tests for ci_truth_serum/_cts_step_reach.py.
 
-Pins the contracts `check_uncached_download` depends on: which spellings of a
-path resolve, which commands count as executed, and where the walk stops."""
+That module walks from a `run:` body to each repo script that the body sources or
+runs. The tests pin the contracts that `check_uncached_download` uses: which
+spellings of a path resolve, which commands count as executed, and where the walk
+stops.
+"""
 
 from pathlib import Path
 

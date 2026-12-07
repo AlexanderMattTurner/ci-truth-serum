@@ -44,7 +44,6 @@
     "check": "echo 'ERROR: Configure check script in package.json' && exit 1",
     "changelog:check": "node scripts/assemble-changelog.mjs --check",
     "changelog:draft": "node scripts/assemble-changelog.mjs --draft",
-    "mutation": "stryker run",
     "format": "prettier --write ."
   },
   "lint-staged": {
@@ -82,7 +81,6 @@
   "devDependencies": {
     "@commitlint/cli": "^21.0.1",
     "@commitlint/config-conventional": "^21.0.1",
-    "@stryker-mutator/core": "^8.0.0",
     "lint-staged": "^17.0.5",
     "markdownlint": "^0.41.1",
     "markdownlint-cli2": "^0.23.1",
