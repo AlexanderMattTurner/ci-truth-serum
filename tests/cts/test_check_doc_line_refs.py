@@ -86,119 +86,50 @@ def test_ref_after_a_closed_fence_still_fires() -> None:
     assert mod.violations(body) == [(4, "foo.sh:12")]
 
 
-# -- illustrative paths: a first directory the repo does not have ---------------
+# -- example paths: a first directory that the repo does not have ---------------
+
+TREE = ["quartz/index.ts", "scripts/deploy.sh", "docs/examples/x.py", "LICENSE"]
 
 
-def _tree(tmp_path: Path, monkeypatch, files: dict[str, str]) -> Path:
-    """A repo root at TMP_PATH holding FILES (repo-relative path → content).
-
-    REPO_ROOT is repointed through MONKEYPATCH so it is restored when the test
-    ends; a plain assignment would leak into the next test in the same worker."""
-    for rel, text in files.items():
-        dest = tmp_path / rel
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(text, encoding="utf-8")
-    monkeypatch.setattr(mod, "REPO_ROOT", tmp_path)
-    return tmp_path
-
-
-# Trimmed copies of the three placeholders that fired in a consumer repo whose
-# tree has no `src/` and no `path/`: two in a code-reviewer agent's examples
-# (a blockquote, the ref in backticks) and one in a planning skill's prose.
-ILLUSTRATIVE = {
-    "blockquote_single": (
-        ".claude/agents/code-reviewer.md",
-        "> **Blocker** — `src/auth/session.ts:42` — `expiresAt` compared with `<`\n",
-    ),
-    "blockquote_range": (
-        ".claude/agents/code-reviewer.md",
-        "> **Should-fix** — `src/api/users.ts:30-48`—this re-implements the email\n",
-    ),
-    "prose_placeholder": (
-        ".claude/skills/explore-plan/SKILL.md",
-        "Prefer **references over descriptions**: cite `path/to/file.py:42` and read\n",
-    ),
-}
-# The consumer's real top-level directories, so the skip is earned by the
-# missing `src/`/`path/` rather than by an empty tree.
-CONSUMER_TREE = {"quartz/index.ts": "", "scripts/deploy.sh": "", "README.md": ""}
-
-
-@pytest.mark.parametrize("rel, line", ILLUSTRATIVE.values(), ids=list(ILLUSTRATIVE))
-def test_illustrative_ref_outside_the_tree_is_skipped(
-    tmp_path: Path, monkeypatch, capsys, rel: str, line: str
+@pytest.mark.parametrize(
+    ("doc", "ref", "fires"),
+    [
+        # Placeholders from a consumer repo with no `src/` and no `path/`.
+        ("docs/guide.md", "src/auth/session.ts:42", False),
+        ("docs/guide.md", "src/api/users.ts:30-48", False),
+        ("docs/guide.md", "path/to/file.py:42", False),
+        ("notes.md", "examples/x.py:4", False),  # beside docs/guide.md only
+        ("notes.md", "LICENSE/x.py:4", False),  # a file, not a directory
+        ("notes.md", f"{'d' * 300}/x.py:4", False),  # too long for a file name
+        # Each can name a repo file, so a missing file is drift, not an example.
+        ("docs/guide.md", "scripts/deploy.sh:12", True),
+        ("docs/guide.md", "scripts/renamed.sh:12", True),
+        ("docs/guide.md", "quartz/gone/x.ts:3-9", True),
+        ("docs/guide.md", "./quartz/index.ts:7", True),
+        ("docs/guide.md", "worker.ts:88", True),
+        ("docs/guide.md", "../src/auth.ts:4", True),
+        ("docs/guide.md", "/src/auth.ts:4", True),
+        ("docs/guide.md", "examples/x.py:4", True),
+    ],
+)
+def test_a_ref_fires_only_when_it_can_name_a_repo_file(
+    tmp_path: Path, monkeypatch, capsys, doc: str, ref: str, fires: bool
 ) -> None:
-    repo = _tree(tmp_path, monkeypatch, {**CONSUMER_TREE, rel: line})
-    assert mod.main([str(repo / rel)]) == 0
-    assert capsys.readouterr().err == ""
-    # Non-vacuous: with no tree to consult, the same line is a finding.
-    assert len(mod.violations(line)) == 1
+    for rel in [*TREE, doc]:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(f"see `{ref}`\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert mod.main([doc]) == int(fires)
+    expected = f"{doc}:1: `{ref}` — {mod.MESSAGE}\n" if fires else ""
+    assert capsys.readouterr().err == expected
+    # Non-vacuous: with no tree to consult, every path is a finding.
+    assert mod.violations(f"see `{ref}`\n") == [(1, ref)]
 
 
-# Each fires although the cited file may be absent: the path names a directory
-# the repo has, so the ref can be a real citation that has drifted.
-DRIFTED = {
-    "backticked_existing_file": ("`scripts/deploy.sh:12`", "scripts/deploy.sh:12"),
-    "missing_file_real_dir": ("`scripts/renamed.sh:12`", "scripts/renamed.sh:12"),
-    "missing_subdir_real_dir": ("`quartz/gone/x.ts:3-9`", "quartz/gone/x.ts:3-9"),
-    "dot_slash_real_dir": ("`./quartz/index.ts:7`", "./quartz/index.ts:7"),
-    "bare_file_name": ("`worker.ts:88`", "worker.ts:88"),
-    "parent_relative": ("`../src/auth.ts:4`", "../src/auth.ts:4"),
-    "absolute": ("`/src/auth.ts:4`", "/src/auth.ts:4"),
-    "doc_dir_sibling": ("`examples/x.py:4`", "examples/x.py:4"),
-}
-
-
-@pytest.mark.parametrize("ref, match", DRIFTED.values(), ids=list(DRIFTED))
-def test_ref_that_can_name_a_repo_file_still_fires(
-    tmp_path: Path, monkeypatch, capsys, ref: str, match: str
-) -> None:
-    repo = _tree(
-        tmp_path,
-        monkeypatch,
-        {**CONSUMER_TREE, "docs/examples/x.py": "", "docs/guide.md": f"see {ref}\n"},
-    )
-    doc = repo / "docs" / "guide.md"
-    assert mod.main([str(doc)]) == 1
-    assert capsys.readouterr().err == f"{doc}:1: `{match}` — {mod.MESSAGE}\n"
-
-
-def test_doc_dir_listing_does_not_leak_to_another_doc(
-    tmp_path: Path, monkeypatch
-) -> None:
-    """`examples/` sits beside docs/guide.md only, so a root-level doc citing it
-    cites nothing; the sibling case above is the positive half."""
-    repo = _tree(
-        tmp_path,
-        monkeypatch,
-        {"docs/examples/x.py": "", "notes.md": "see `examples/x.py:4`\n"},
-    )
-    assert mod.main([str(repo / "notes.md")]) == 0
-
-
-def test_a_file_is_not_a_directory(tmp_path: Path, monkeypatch) -> None:
-    repo = _tree(tmp_path, monkeypatch, {"path": "", "a.md": "`path/x.py:4`\n"})
-    assert mod.top_dirs(repo) == frozenset()
-    assert mod.main([str(repo / "a.md")]) == 0
-
-
-def test_real_ref_after_an_illustrative_one_on_the_same_line_fires() -> None:
+def test_a_tree_excuses_only_the_example_path() -> None:
     line = "like `path/to/file.py:42`, see `scripts/deploy.sh:12`\n"
-    dirs = frozenset({"scripts"})
-    assert mod.violations(line, dirs) == [(1, "scripts/deploy.sh:12")]
-
-
-def test_prose_cite_fires_whatever_the_tree() -> None:
-    assert mod.violations("the merge (L102) holds\n", frozenset()) == [(1, "(L102)")]
-
-
-def test_overlong_path_component_is_a_name_not_a_stat(
-    tmp_path: Path, monkeypatch
-) -> None:
-    """A component past the OS file-name limit makes a stat raise; a name lookup
-    reads it as one more directory the repo does not have."""
-    repo = _tree(tmp_path, monkeypatch, {"a.md": f"`{'d' * 300}/x.py:4`\n"})
-    assert mod.main([str(repo / "a.md")]) == 0
+    assert mod.violations(line, frozenset({"scripts"})) == [(1, "scripts/deploy.sh:12")]
+    assert mod.violations("the merge (L102)\n", frozenset()) == [(1, "(L102)")]
 
 
 # -- escape hatch ---------------------------------------------------------------
