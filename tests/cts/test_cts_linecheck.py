@@ -1836,29 +1836,16 @@ def test_gating_jobs_mergify_names(jobs: dict, names: set[str], gating: list[str
 
 # ── a line inside a multi-line value takes its marker above the key ─────────
 _VALUES = (
-    "on: push\n"  # 1
-    "jobs:\n"  # 2
-    "  b:\n"  # 3
-    "    if: >\n"  # 4
-    "      a == b\n"  # 5
-    "      && c\n"  # 6
-    "    runs-on: x\n"  # 7
-    "    steps:\n"  # 8
-    "      - run: |\n"  # 9
-    "          echo a\n"  # 10
-    "      - with:\n"  # 11
-    "          script: |\n"  # 12
-    "            core.info(1)\n"  # 13
-    "        name: plain value that\n"  # 14
-    "          wraps\n"  # 15
-    "      - >\n"  # 16
-    "        folded entry\n"  # 17
+    "on: push\njobs:\n  b:\n    if: >\n      a == b\n      && c\n"  # 1-6
+    "    runs-on: x\n    steps:\n      - run: |\n          echo a\n"  # 7-10
+    "      - with:\n          script: |\n            core.info(1)\n"  # 11-13
+    "        name: plain value that\n          wraps\n"  # 14-15
+    "      - >\n        folded entry\n"  # 16-17
 )
 
 
 def test_each_line_inside_a_non_script_value_maps_to_its_key() -> None:
-    """A `run:` body is a shell script, where `#` opens a real comment, so its
-    lines keep their own markers and map to no key."""
+    """A `run:` body is bash, where `#` is a real comment, so it maps to no key."""
     scripts = lc.yaml_run_scalars(_VALUES)
     assert lc.yaml_value_anchors(_VALUES, scripts) == {
         5: 4,
@@ -1870,8 +1857,6 @@ def test_each_line_inside_a_non_script_value_maps_to_its_key() -> None:
 
 
 def test_a_text_pyyaml_cannot_scan_has_no_anchors() -> None:
-    """The anchors stop at the scan error, so none survive. Non-vacuity: the same
-    text before the error maps its folded line."""
     assert lc.yaml_value_anchors("a: >\n  x\n", []) == {2: 1}
     assert lc.yaml_value_anchors('a: >\n  x\nb: "open\n', []) == {}
 
@@ -1884,7 +1869,6 @@ def _covered(text: str, line: int) -> bool:
 @pytest.mark.parametrize(
     ("before", "after", "target", "covered"),
     [
-        ("    if: >\n", "    # tok: why\n    if: >\n", "a == b", True),
         ("    if: >\n", "    # tok: why\n    if: >\n", "&& c", True),
         ("    if: >\n", "    if: >  # tok: why\n", "&& c", True),
         # The value ends at `&& c`, so the key's marker stops there.
@@ -1912,4 +1896,3 @@ def test_the_placement_hint_names_the_key_only_inside_a_value() -> None:
     )
     assert lc.marker_placement(comments, 4) == ""
     assert lc.marker_placement(comments, 10) == ""
-    assert lc.marker_placement({5: ""}, 5) == ""

@@ -247,10 +247,8 @@ class CommentMap(dict[int, str]):
     first read. Most files have no finding and so no opt-out lookup, and for
     Python the computation is a second tokenize, parse and tree walk of the file.
 
-    ANCHORS maps each line that can hold no comment, because it is inside a
-    multi-line value, to the line of the key that owns the value. A YAML reader
-    fills it (``yaml_value_anchors``). A marker for such a line goes above the
-    key, so ``annotation_window`` reads there too.
+    ANCHORS maps each line inside a multi-line YAML value, which can hold no
+    comment, to the line of its key (``yaml_value_anchors``).
     """
 
     def __init__(
@@ -307,10 +305,7 @@ def annotation_window(
     `curl` below it, so its reason covers that `curl`. `- macos-latest  # …`
     closes its entry, so its reason does not cover the sibling entry below.
 
-    A START inside a multi-line YAML value can hold no comment: in `if: >` a
-    `#` is part of the expression. ANCHORS (see ``CommentMap``) names the key
-    that owns such a line, and the key's own window counts too. So the marker
-    goes on the line above the key, or after a block scalar's `>`.
+    For a START in ANCHORS (see ``CommentMap``), the window of its key counts too.
     """
     end = start if end is None else end
     span = range(start, min(end, len(lines)) + 1)
@@ -322,16 +317,10 @@ def annotation_window(
     return sorted(n for n in candidates if 1 <= n <= len(lines))
 
 
-def marker_placement(comments: "Mapping[int, str]", lineno: int) -> str:
-    """A sentence that tells the author where the marker for LINENO goes, when
-    LINENO is inside a multi-line YAML value; else "".
-
-    A finding's message says "annotate `# <token>: <reason>`". On a line inside
-    `if: >`, that marker becomes part of the expression and breaks the
-    workflow, so the message has to say where it goes instead.
-    """
-    anchors = comments.anchors if isinstance(comments, CommentMap) else {}
-    key = anchors.get(lineno)
+def marker_placement(comments: CommentMap, lineno: int) -> str:
+    """The sentence a finding at LINENO adds when a marker cannot go on that line,
+    because it is inside a multi-line YAML value; else ""."""
+    key = comments.anchors.get(lineno)
     if key is None:
         return ""
     return (
@@ -3095,30 +3084,23 @@ def yaml_marker_comments(
 
 
 def yaml_value_anchors(text: str, scripts: "list[RunScalar]") -> dict[int, int]:
-    """1-based line -> the line of its key, for each line of TEXT inside a
-    multi-line scalar value that can hold no comment.
-
-    In `if: >`, `with: script: |` or a plain value that wraps onto a second
-    line, a `#` is text of the value. A marker written there is not read, and in
-    an expression it breaks the workflow. The key line can hold one: a comment
-    above it, or after a block scalar's indicator. A value in SCRIPTS is a shell
-    script where `#` opens a real comment, so its lines keep their own markers.
-    The key line is where the `:` (or a sequence entry's `-`) sits. A text
-    PyYAML cannot scan has no anchors, so the window stays narrow.
-    """
+    """1-based line -> its key's line, for each line of TEXT inside a multi-line
+    scalar. In `if: >` a `#` is part of the value, so its marker goes above the
+    key or after the indicator. SCRIPTS are bash, where `#` is a comment, so
+    they keep their own lines. A text PyYAML cannot scan has no anchors."""
     script_starts = {scalar.start for scalar in scripts}
     anchors: dict[int, int] = {}
     previous = None
     try:
         for token in scan(text):
             owner, previous = previous, token
-            if not isinstance(token, yaml.tokens.ScalarToken):
-                continue
-            if not isinstance(
-                owner, (yaml.tokens.ValueToken, yaml.tokens.BlockEntryToken)
+            if (
+                not isinstance(token, yaml.tokens.ScalarToken)
+                or not isinstance(
+                    owner, (yaml.tokens.ValueToken, yaml.tokens.BlockEntryToken)
+                )
+                or token.start_mark.index in script_starts
             ):
-                continue
-            if token.start_mark.index in script_starts:
                 continue
             key = owner.start_mark.line + 1
             last = _last_content_line(text, token.end_mark.index)
