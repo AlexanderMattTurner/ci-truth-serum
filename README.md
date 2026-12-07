@@ -364,7 +364,7 @@ Each table names one aggregated check, by its hook id or its module name. It tak
 - `files`: the paths the check reports on. With no `files`, the check reports on every path.
 - `exclude`: the paths the check does not report on.
 
-`files` and `exclude` take gitignore-style patterns, relative to the repository root. They control which findings a check reports, not which files it reads. So a check that compares files still sees every file, and a workflow check is scoped the same way as a content check. **A table that names no aggregated check, an unknown key, an empty list, or a bad pattern is a hard error**, because it would otherwise configure nothing while the run looks configured. A standalone hook keeps its settings in its own hook entry.
+`files` and `exclude` take gitignore-style patterns, relative to the repository root. They control which findings a check reports, not which files it reads. **A table that names no aggregated check, an unknown key, an empty list, or a bad pattern is a hard error**, because it would otherwise configure nothing.
 
 `check-exit-suppression` also takes `--producer-only`, which restricts it to the captured-producer rule (a suppressed `$(gh api …)`/`$(jq …)` capture) and skips the uncaptured rule (a bare `cmd || true` with output kept). A consumer that wants the producer rule over a wider tree than it has ever enforced the uncaptured rule on adds a second `check-exit-suppression` entry with that flag and a broader `files:`, instead of widening the first entry's scope and inheriting uncaptured findings it never opted into.
 
@@ -380,11 +380,11 @@ git ls-files -z | xargs -0 python -m ci_truth_serum.run_tier extras --update-bas
 
 Each command writes the findings of its tier to `.ci-truth-serum-baseline.json`. Review the file and commit it. Every tier hook and `check-select` then read it:
 
-- A finding that the file holds does not fail the run. The key is the check, the path and the message, so an edit that moves a finding to a different line does not make it new.
-- A finding that the file does not hold fails the run, as before.
-- A finding that the file holds and the tree no longer has also fails the run, and the error names it. Run the same command again to remove it. So the file only shrinks, and it cannot hide a finding that comes back.
+- A finding that the file holds does not fail the run. The key is the check, the path and the message, with no line number.
+- A finding that the file does not hold fails the run.
+- A finding that the file holds and the tree no longer has also fails the run. Run the same command again to remove it, so the file only shrinks.
 
-A run judges only the entries for the files it read. Pre-commit passes only the changed files, so a commit that does not touch a file does not judge that file's entries. A workflow check reads the whole tree, so every run judges all of its entries. Each finding that the baseline clears is counted in a note at the end of the run.
+A run judges only the entries for the files it read, and a workflow check reads the whole tree.
 
 ### Skip a check in a tier
 
@@ -395,21 +395,17 @@ A run judges only the entries for the files it read. Pre-commit passes only the 
   args: [--skip, check_full_history_blobs]
 ```
 
-A new check added to the tier upstream still arrives automatically through the aggregate. You opt out only of the checks you skip on purpose. To keep a check and narrow it, use `files` or `exclude` in `.ci-truth-serum.toml` instead.
+A new check added to the tier upstream still arrives through the aggregate. To keep a check and narrow it, use `files` or `exclude` in `.ci-truth-serum.toml` instead.
 
 ### Opt out of one finding
 
-Most findings name their marker, for example `# allow-conclusion-subset: <reason>`. Write the marker in a comment on the line of the finding, or in the comment block directly above it. The reason is required.
-
-In a workflow, a line inside a multi-line value can hold no comment. In `if: >`, a `#` is part of the expression, so a marker there changes the condition or breaks the workflow. For such a line, write the marker on the line above the key, or after the `>` or `|` indicator. The finding message tells you when this applies and gives the line of the key:
+Most findings name their marker, for example `# allow-conclusion-subset: <reason>`. Write it in a comment on the finding's line or directly above it. In a workflow, a `#` inside a multi-line value such as `if: >` is part of the value, so write the marker above the key or after the `>` or `|`. The finding message says when this applies:
 
 ```yaml
 # allow-conclusion-subset: only a failure pages the on-call
 if: >
   github.event.workflow_run.conclusion == 'failure'
 ```
-
-A `run:` script is different. It is bash, where a `#` opens a real comment, so a marker inside the script covers its own line.
 
 ### Autofix (opt-in): digest-pin base images
 
