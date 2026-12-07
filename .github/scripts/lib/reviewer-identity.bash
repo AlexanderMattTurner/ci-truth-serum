@@ -4,10 +4,8 @@
 # WHO the automated reviewer is, and how to recognize its work — in ONE place.
 #
 # PROBLEM CLASS — is this review, thread or comment the automated reviewer's,
-# when REST and GraphQL spell a bot's login two ways. The template-owned
-# lib/reviewer-login.bash answers the same question for review-gate.sh, which
-# template-sync delivers; this file is the sibling every script local to this
-# repo reads, because it must source nothing (below).
+# when REST and GraphQL spell a bot's login two ways. Every script local to this
+# repo reads this file, and it must source nothing (below).
 # Every gate, sweep and resolver that reads a PR's reviews or review threads
 # answers the same two questions: is this node authored by the reviewer, and is
 # it a REAL review rather than one GitHub synthesized. A second spelling of
