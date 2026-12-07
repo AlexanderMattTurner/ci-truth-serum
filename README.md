@@ -418,20 +418,12 @@ if: >
 
 ### Autofix (opt-in): SHA pins of GitHub Actions
 
-`check-pin-comment-truth` and `check-divergent-action-pins` also take `--fix`. Each one runs `git ls-remote --tags` on the repository of each action, so the flag needs the network. The tags tell the fix which release a SHA is. The fix never reads the release from the version comment, because a comment can be false.
+`check-pin-comment-truth` and `check-divergent-action-pins` take `--fix`. For each flagged pin, the fix runs `git ls-remote --tags` on the action's repository, so it needs the network. It reads the release from the tags, never from the comment.
 
-- `check-pin-comment-truth --fix` writes the most specific release tag at the SHA into the version comment, so `# v6` on the commit of `v7.0.1` becomes `# v7.0.1`. It fixes a comment that is missing, in conflict, or false. It keeps the text after the version, such as `# zizmor: ignore[...]`.
-- `check-divergent-action-pins --fix` moves every pin of one action to the newest SHA that the repo already pins. It writes the SHA and its version comment together.
+- `check-pin-comment-truth --fix` writes the most specific release tag at the SHA into a missing, conflicting or false comment, so `# v6` on the commit of `v7.0.1` becomes `# v7.0.1`.
+- `check-divergent-action-pins --fix` moves every pin of one action to the newest SHA that the repo already pins.
 
-The fix changes only the SHA and the version comment, and it keeps every other byte of the file. When a SHA has no release tag, or two SHAs have the same version, the fix keeps the line and reports it. The run fails when it changes a file, so pre-commit stops the commit until you stage the change. A tier hook takes the flag from `.ci-truth-serum.toml`:
-
-```toml
-[checks.check-pin-comment-truth]
-args = ["--fix"]
-
-[checks.check-divergent-action-pins]
-args = ["--fix"]
-```
+The fix changes only the SHA and the version comment. When a SHA has no release tag, the fix keeps the line and reports it. The run fails when it changes a file, so you stage the change and commit again. A tier hook takes the flag from `.ci-truth-serum.toml`, for example `args = ["--fix"]` under `[checks.check-pin-comment-truth]`.
 
 ### Apply: mirror branch protection from the annotations
 
