@@ -48,7 +48,6 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _cts_bash_ast import PathologicalInputError  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_bash_ast import command_name  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_bash_ast import command_words  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_bash_ast import iter_nodes  # noqa: E402,I001  # pylint: disable=wrong-import-position
@@ -57,6 +56,7 @@ from _cts_linecheck import LineLoader as _LineLoader, is_checkout_step  # noqa: 
 from _cts_linecheck import annotation_re  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import yaml_script_view  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
@@ -317,30 +317,14 @@ def workflow_files() -> list[Path]:
 
 
 def main() -> int:
-    total = 0
-    for path in workflow_files():
-        rel = path.relative_to(REPO_ROOT)
-        try:
-            findings = check_file(path)
-        except PathologicalInputError as err:
-            # Loud, never a silent pass: a `run:` the grammar refuses is a file
-            # this lint did not read, and reporting it clean would be the false
-            # green the pack exists to catch.
-            print(f"::error file={rel}::{err}")
-            total += 1
-            continue
-        for line, message in findings:
-            loc = f"file={rel},line={line}" if line else f"file={rel}"
-            print(f"::error {loc}::{message}")
-            total += 1
-    if total:
-        print(f"\nERROR: {total} frozen head-SHA usage(s) found.")
-        print(
-            "The frozen event SHA mis-scopes diff ranges after a force-push; "
-            "derive the head from the checkout (git rev-parse HEAD)."
-        )
-        return 1
-    return 0
+    return report_workflow_findings(
+        workflow_files(),
+        REPO_ROOT,
+        check_file,
+        summary="frozen head-SHA usage(s) found",
+        footer="The frozen event SHA mis-scopes diff ranges after a force-push; "
+        "derive the head from the checkout (git rev-parse HEAD).",
+    )
 
 
 if __name__ == "__main__":

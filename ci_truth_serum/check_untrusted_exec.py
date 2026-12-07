@@ -61,7 +61,6 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_trusted_base as _trusted_base  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    PathologicalInputError,
     iter_nodes,
     parse as _parse_bash,
     unquote,
@@ -77,6 +76,7 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     yaml_script_view,
     is_checkout_uses,
 )
+from _cts_workflow import report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
@@ -677,24 +677,11 @@ def workflow_files() -> list[Path]:
 
 
 def main() -> int:
-    total = 0
-    for path in workflow_files():
-        rel = path.relative_to(REPO_ROOT)
-        try:
-            findings = check_file(path)
-        except PathologicalInputError as err:
-            print(f"::error file={rel}::{err}")
-            total += 1
-            continue
-        for line, message in findings:
-            loc = f"file={rel},line={line}" if line else f"file={rel}"
-            print(f"::error {loc}::{message}")
-            total += 1
-
-    if total:
-        print(f"\nERROR: {total} violation(s) found.")
-        return 1
-    return 0
+    return report_workflow_findings(
+        workflow_files(),
+        REPO_ROOT,
+        check_file,
+    )
 
 
 if __name__ == "__main__":

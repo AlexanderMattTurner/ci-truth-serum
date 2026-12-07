@@ -60,11 +60,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # `iter_nodes` walks any tree-sitter tree, whichever grammar built it — the same
 # reason `check_replacement_expansion` reaches into `_cts_bash_ast` for it.
 from _cts_bash_ast import iter_nodes  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_js_ast import is_js_source, parse  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import annotated_near, is_python_source, source_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_js_ast import parse  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import run_file_cli, run_source_checks  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_py_ast import name_of, trees, walk  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_comments import marker_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_comments import unannotated_source_hits  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_bash_ast import iter_all_nodes  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "allow-unpaged-all"
 
@@ -288,16 +288,6 @@ def _text(node) -> str:
     return node.text.decode("utf-8", "replace")
 
 
-def _walk(node):
-    """Every descendant of NODE (inclusive). `iter_nodes` filters by type, and
-    these two walks want every node."""
-    stack = [node]
-    while stack:
-        current = stack.pop()
-        yield current
-        stack.extend(reversed(current.children))
-
-
 def _js_method(node) -> str | None:
     """The method name a call invokes, or None when it calls something else."""
     if node.type != "call_expression":
@@ -342,7 +332,7 @@ def _js_constants(root) -> frozenset[str]:
     }
     mentions = Counter(
         _text(node)
-        for node in _walk(root)
+        for node in iter_all_nodes(root)
         if node.type in _JS_NAMES and node.id not in walked
     )
     found = set()
@@ -385,7 +375,7 @@ def _js_words(root) -> tuple[set[str], bool]:
     `while` loop."""
     words: set[str] = set()
     has_loop = False
-    for node in _walk(root):
+    for node in iter_all_nodes(root):
         if node.type in _JS_LOOPS:
             has_loop = True
         elif node.type in _JS_WORDS:
@@ -396,7 +386,7 @@ def _js_words(root) -> tuple[set[str], bool]:
 def _js_violations(source: str, path: str) -> list[int]:
     """1-based lines in SOURCE that reduce an unpaged listing."""
     root = parse(source, path)
-    if not any(_js_reads_envelope(node) for node in _walk(root)):
+    if not any(_js_reads_envelope(node) for node in iter_all_nodes(root)):
         return []
     words, has_loop = _js_words(root)
     if not _mentions(words, API_EVIDENCE) or _pages(words, has_loop):
@@ -410,24 +400,8 @@ def _js_violations(source: str, path: str) -> list[int]:
 
 
 def violations(text: str, path: str) -> list[int]:
-    """1-based lines in TEXT that reduce an unpaged GitHub listing, without an
-    opt-out. PATH picks the grammar, and each grammar brings its own line
-    enumeration: ``trees`` normalizes CR and CRLF, and tree-sitter breaks on
-    ``\\n`` alone."""
-    if is_js_source(path):
-        hits = _js_violations(text, path)
-    elif is_python_source(path):
-        hits = _py_violations(text)
-    else:
-        return []
-    physical = source_lines(text, path)
-    said = marker_comments(text, path)
-    return sorted(
-        lineno
-        for lineno in set(hits)
-        if lineno <= len(physical)
-        and not annotated_near(physical, lineno, OPT_OUT, comments=said)
-    )
+    """1-based lines in TEXT that reduce an unpaged GitHub listing, without an opt-out."""
+    return unannotated_source_hits(text, path, _js_violations, _py_violations, OPT_OUT)
 
 
 def main(argv: list[str]) -> int:

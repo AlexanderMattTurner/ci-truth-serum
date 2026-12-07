@@ -93,6 +93,7 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     workflow_triggers,
     yaml_comment_view,
 )
+from _cts_workflow import drop_line_key, step_mappings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 # The workflow lints anchor discovery at the repo being scanned. pre-commit runs
 # the hook from the consumer repo root, so cwd is that root; tests override these.
@@ -110,8 +111,6 @@ OPT_OUT = "unreferenced-ok"
 # anchors on must be a real YAML comment.
 _OPT_OUT = re.compile(rf"#(?:[^\r\n]*[^\w\r\n-])?{OPT_OUT}\s*:\s*(?P<reason>[^\r\n]*)$")
 
-# The YAML key LineLoader adds to every mapping. Never a job id or a trigger name.
-LINE_KEY = "__line__"
 # The trigger that makes a workflow callable, and nothing else.
 CALL_TRIGGER = "workflow_call"
 
@@ -120,21 +119,6 @@ REUSABLE = "reusable workflow"
 
 # The two basenames GitHub accepts for a composite action.
 ACTION_FILES = frozenset({"action.yaml", "action.yml"})
-
-
-def _drop_line_key(mapping: object) -> dict:
-    """MAPPING without the line tag LineLoader adds, or {} when it is not one."""
-    if not isinstance(mapping, dict):
-        return {}
-    return {k: v for k, v in mapping.items() if k != LINE_KEY}
-
-
-def _steps(container: object) -> list[dict]:
-    """The step mappings of a job or of an action's `runs:` block."""
-    steps = container.get("steps") if isinstance(container, dict) else None
-    if not isinstance(steps, list):
-        return []
-    return [step for step in steps if isinstance(step, dict)]
 
 
 def uses_values(doc: object) -> list[str]:
@@ -147,12 +131,12 @@ def uses_values(doc: object) -> list[str]:
     if not isinstance(doc, dict):
         return []
     values: list[object] = []
-    for job in _drop_line_key(doc.get("jobs")).values():
+    for job in drop_line_key(doc.get("jobs")).values():
         if not isinstance(job, dict):
             continue
         values.append(job.get("uses"))
-        values += [step.get("uses") for step in _steps(job)]
-    values += [step.get("uses") for step in _steps(doc.get("runs"))]
+        values += [step.get("uses") for step in step_mappings(job)]
+    values += [step.get("uses") for step in step_mappings(doc.get("runs"))]
     return [value for value in values if isinstance(value, str)]
 
 
@@ -191,7 +175,7 @@ def calls_only(doc: object) -> bool:
     if isinstance(triggers, list):
         return [str(item) for item in triggers] == [CALL_TRIGGER]
     if isinstance(triggers, dict):
-        return set(_drop_line_key(triggers)) == {CALL_TRIGGER}
+        return set(drop_line_key(triggers)) == {CALL_TRIGGER}
     return False
 
 

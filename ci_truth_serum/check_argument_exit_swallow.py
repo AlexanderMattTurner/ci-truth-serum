@@ -94,6 +94,9 @@ from _cts_bash_ast import (  # pylint: disable=wrong-import-position
 from _cts_comments import (
     shell_comments,  # noqa: E402,I001  # pylint: disable=wrong-import-position
 )
+from _cts_files import (
+    read_text_or_none,  # noqa: E402,I001  # pylint: disable=wrong-import-position
+)
 from _cts_linecheck import (  # pylint: disable=wrong-import-position
     annotated_near,
     run_file_cli,
@@ -223,15 +226,6 @@ def resolve_source(target: str, origin: str, tracked: list[str]) -> str | None:
     return matches[0] if len(matches) == 1 else None
 
 
-def _read(path: str) -> str | None:
-    """PATH's text, or None when it cannot be read — a path the index still lists
-    after a rename, or a binary file with a shell-ish name."""
-    try:
-        return Path(path).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
-
-
 def _parse_sourced(text: str, resolved: str) -> Node:
     """TEXT parsed as bash, with a refusal re-raised under the SOURCED file's own
     name, so the report sends a reader to the file that has to change.
@@ -256,7 +250,7 @@ class _Library(NamedTuple):
 
 def _library(resolved: str, tracked: list[str]) -> _Library | None:
     """RESOLVED's contribution, or None when it cannot be read."""
-    text = _read(resolved)
+    text = read_text_or_none(resolved)
     if text is None:
         return None
     root = _parse_sourced(text, resolved)
@@ -403,7 +397,7 @@ def main(argv: list[str]) -> int:
     libraries: dict[str, _Library | None] = {}
     status = 0
     for path in argv:
-        text = _read(path)
+        text = read_text_or_none(path)
         if text is None:
             continue
         try:

@@ -46,6 +46,7 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     workflow_files as _workflow_files,
     yaml_marker_comments,
 )
+from _cts_workflow import node_value  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
@@ -60,16 +61,6 @@ MESSAGE = (
     "commit), or that another repository fetches from, needs every file: annotate "
     f"that job `# {ALLOW}: <reason>`."
 )
-
-
-def _value(node: object, key: str) -> yaml.Node | None:
-    """The value node under KEY when NODE is a mapping, else None."""
-    if not isinstance(node, yaml.MappingNode):
-        return None
-    for key_node, value in node.value:
-        if isinstance(key_node, yaml.ScalarNode) and key_node.value == key:
-            return value
-    return None
 
 
 def _scalar(node: yaml.Node | None) -> str | None:
@@ -92,18 +83,18 @@ def _filter_text(node: yaml.Node | None) -> str | None:
 def _unfiltered_full_checkouts(job: yaml.Node, required: str | None) -> list[int]:
     """The 1-based `fetch-depth:` lines of JOB's full-history checkouts whose
     filter is absent, or differs from REQUIRED when REQUIRED is set."""
-    steps = _value(job, "steps")
+    steps = node_value(job, "steps")
     if not isinstance(steps, yaml.SequenceNode):
         return []
     lines: list[int] = []
     for step in steps.value:
-        if not is_checkout_uses(_scalar(_value(step, "uses"))):
+        if not is_checkout_uses(_scalar(node_value(step, "uses"))):
             continue
-        inputs = _value(step, "with")
-        depth = _value(inputs, "fetch-depth")
+        inputs = node_value(step, "with")
+        depth = node_value(inputs, "fetch-depth")
         if not isinstance(depth, yaml.ScalarNode) or depth.value != "0":
             continue
-        filt = _filter_text(_value(inputs, "filter"))
+        filt = _filter_text(node_value(inputs, "filter"))
         if not filt or (required is not None and filt != required):
             lines.append(depth.start_mark.line + 1)
     return lines
@@ -120,7 +111,7 @@ def violations(text: str, required: str | None = None) -> list[tuple[int, str]]:
     except yaml.YAMLError as err:
         first = str(err).partition("\n")[0]
         return [(1, f"could not parse as YAML ({first}); cannot check checkouts.")]
-    jobs = _value(root, "jobs")
+    jobs = node_value(root, "jobs")
     if not isinstance(jobs, yaml.MappingNode):
         return []
     lines = source_lines(text)

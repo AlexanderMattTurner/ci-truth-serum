@@ -26,12 +26,12 @@ def _write(dirpath: Path, name: str, body: str) -> Path:
 # ── locate_trigger ───────────────────────────────────────────────────────
 def test_locate_trigger_reports_line_and_no_opt_out():
     text = "name: x\non:\n  pull_request:\n    paths: [a]\n"
-    assert cpp.locate_trigger(text, "pull_request") == (3, False)
+    assert cpp.locate_trigger(text, "pull_request", cpp.OPT_OUT) == (3, False)
 
 
 def test_locate_trigger_detects_opt_out_comment():
     text = f"on:\n  pull_request:  # {cpp.OPT_OUT}\n    paths: [a]\n"
-    assert cpp.locate_trigger(text, "pull_request") == (2, True)
+    assert cpp.locate_trigger(text, "pull_request", cpp.OPT_OUT) == (2, True)
 
 
 def test_locate_trigger_ignores_a_hash_inside_a_quoted_value():
@@ -39,11 +39,14 @@ def test_locate_trigger_ignores_a_hash_inside_a_quoted_value():
     own author writes its `branches:` list, so honouring one would let that
     author take the workflow out of required-check classification."""
     text = f'on:\n  pull_request:\n    branches: ["# {cpp.OPT_OUT}"]\n'
-    assert cpp.locate_trigger(text, "pull_request") == (2, False)
+    assert cpp.locate_trigger(text, "pull_request", cpp.OPT_OUT) == (2, False)
 
 
 def test_locate_trigger_missing_trigger_defaults_to_line_one():
-    assert cpp.locate_trigger("on:\n  push:\n", "pull_request") == (1, False)
+    assert cpp.locate_trigger("on:\n  push:\n", "pull_request", cpp.OPT_OUT) == (
+        1,
+        False,
+    )
 
 
 # ── remediation ──────────────────────────────────────────────────────────

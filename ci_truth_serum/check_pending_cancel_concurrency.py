@@ -126,10 +126,8 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     yaml_marker_comments,
     source_lines,
 )
-from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    PathologicalInputError,
-)
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "pending-cancel-ok"
 INERT_OPT_OUT = "inert-group-ok"
@@ -457,25 +455,12 @@ def check_file(
 
 
 def main() -> int:
-    total = 0
     mergify = mergify_check_names(REPO_ROOT)
-    for path in workflow_files(WORKFLOWS_DIR, ACTIONS_DIR):
-        rel = path.relative_to(REPO_ROOT)
-        try:
-            findings = check_file(path, mergify)
-        except PathologicalInputError as err:
-            print(f"::error file={rel}::{err}")
-            total += 1
-            continue
-        for line, message in findings:
-            loc = f"file={rel},line={line}" if line else f"file={rel}"
-            print(f"::error {loc}::{message}")
-            total += 1
-
-    if total:
-        print(f"\nERROR: {total} violation(s) found.")
-        return 1
-    return 0
+    return report_workflow_findings(
+        workflow_files(WORKFLOWS_DIR, ACTIONS_DIR),
+        REPO_ROOT,
+        lambda path: check_file(path, mergify),
+    )
 
 
 if __name__ == "__main__":

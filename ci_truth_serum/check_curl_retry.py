@@ -67,7 +67,6 @@ from tree_sitter import Node
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    ARGUMENT_TYPES,
     is_lookup,
     iter_nodes,
     node_text,
@@ -81,6 +80,7 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     source_lines,
 )
 from _cts_comments import shell_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_bash_ast import word_nodes  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "curl-retry-ok"
 
@@ -296,16 +296,6 @@ def _standalone_expansion_name(node: Node) -> str | None:
     return names[0] if len(names) == 1 else None
 
 
-def _word_nodes(command: Node) -> list[Node]:
-    """COMMAND's name node followed by its argument nodes, in source order —
-    the nodes whose texts `command_words` returns."""
-    return [
-        child
-        for child in command.children
-        if child.type == "command_name" or child.type in ARGUMENT_TYPES
-    ]
-
-
 def _operations(nodes: list[Node]) -> list[list[Node]]:
     """NODES split at each `--next` (short spelling `-:`).
 
@@ -373,7 +363,7 @@ def _download_arm(command: Node, carriers: list[Carrier]) -> str | None:
     whole word list, not just the command word, because a wrapper can stand in
     front of curl: `timeout 30 curl -o f url` is still the download this check
     judges. The first offending operation names the arm."""
-    nodes = _word_nodes(command)
+    nodes = word_nodes(command)
     words = [node_text(node) for node in nodes]
     if not words:
         return None
