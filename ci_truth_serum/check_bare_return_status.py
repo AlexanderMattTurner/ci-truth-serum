@@ -63,6 +63,7 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     source_lines,
 )
 from _cts_comments import shell_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_bash_ast import is_arithmetic_command  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "allow-bare-return"
 
@@ -87,21 +88,6 @@ MESSAGE = (
 )
 
 
-def _is_arithmetic_command(node) -> bool:
-    """True for an arithmetic `(( … ))` command.
-
-    The grammar gives `(( … ))` and a brace group `{ …; }` the SAME node type, and
-    the two fail differently: an arithmetic command fails with a constant 1, while
-    a brace group fails with the status of the last command in it. The opening
-    token is what separates them.
-    """
-    return (
-        node.type == "compound_statement"
-        and bool(node.children)
-        and node.children[0].type == "(("
-    )
-
-
 def _fails_with_constant_status(node) -> bool:
     """True when NODE can only fail with status 1.
 
@@ -111,7 +97,7 @@ def _fails_with_constant_status(node) -> bool:
     """
     if node.type in _CONSTANT_FAILURE_TYPES:
         return True
-    if _is_arithmetic_command(node):
+    if is_arithmetic_command(node):
         return True
     return node.type == "command" and command_name(node) in _TEST_BUILTINS
 

@@ -74,11 +74,11 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     is_checkout_step,
 )
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import is_pr_triggered, report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
-PR_TRIGGERS = ("pull_request", "pull_request_target")
 
 # A `ref:` value that resolves to the untrusted PR head, not the base merge ref.
 _HEAD_REF = re.compile(
@@ -119,18 +119,6 @@ def _opted_out(text: str) -> bool:
     `name: "# trusted-base-ok: x"` would let that author switch the check off.
     """
     return any(_ALLOW_RE.search(line) for line in yaml_script_view(text))
-
-
-def _is_pr_triggered(triggers: object) -> bool:
-    """True if a workflow's parsed `on:` declares a pull_request(_target) trigger,
-    in any of `on:`'s spellings (scalar, list, mapping)."""
-    if isinstance(triggers, str):
-        return triggers in PR_TRIGGERS
-    if isinstance(triggers, list):
-        return any(t in PR_TRIGGERS for t in triggers)
-    if isinstance(triggers, dict):
-        return any(t in triggers for t in PR_TRIGGERS)
-    return False
 
 
 def _grants_write(permissions: object) -> bool:
@@ -210,7 +198,7 @@ def reported_jobs(doc: object, text: str) -> list[tuple[str, str]]:
     if not isinstance(doc, dict):
         return []
     # PyYAML parses the bareword key `on:` as the boolean True (YAML 1.1).
-    if not _is_pr_triggered(doc.get("on", doc.get(True))):
+    if not is_pr_triggered(doc.get("on", doc.get(True))):
         return []
     if _opted_out(text):
         return []
@@ -311,18 +299,11 @@ def workflow_files() -> list[Path]:
 
 
 def main() -> int:
-    total = 0
-    for path in workflow_files():
-        rel = path.relative_to(REPO_ROOT)
-        for line, message in check_file(path):
-            loc = f"file={rel},line={line}" if line else f"file={rel}"
-            print(f"::error {loc}::{message}")
-            total += 1
-
-    if total:
-        print(f"\nERROR: {total} violation(s) found.")
-        return 1
-    return 0
+    return report_workflow_findings(
+        workflow_files(),
+        REPO_ROOT,
+        check_file,
+    )
 
 
 if __name__ == "__main__":

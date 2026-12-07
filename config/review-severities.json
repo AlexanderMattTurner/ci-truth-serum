@@ -1,5 +1,6 @@
 {
-  "comment": "SSOT for the review-finding severity model this repository gates on. `gating` lists the severities whose unresolved review threads red the `Review findings resolved` merge gate; `icons` maps every severity to the emoji its posted finding leads with (the gate's fallback signal for threads posted before the hidden marker existed). Consumers: review-findings-gate.sh (builds its thread predicate from this file at runtime), .github/prompts/claude-pr-review.md (tells the reviewer which severities hold the merge). The reviewer itself renders findings from agent-review's own copy of this file; this one decides only what gates here.",
+  "comment": "SSOT for the review-finding severity model this repository gates on. AlexanderMattTurner/agent-review's review-findings-gate.sh reads it from this repository's default branch. `gating` lists the severities whose unresolved review threads hold the merge. `icons` maps every severity to the emoji its posted finding leads with, which the gate reads for a thread posted before the hidden marker existed. `gate_context` is the commit-status context the gate posts its verdict under. It must equal the `name:` of the merge-queue job in review-findings-merge-gate.yaml, which is the required check the ruleset registers. The reviewer renders findings from agent-review's own copy of this file; this one decides only what gates here.",
+  "gate_context": "Review findings resolved",
   "gating": ["blocking", "warning"],
   "icons": {
     "blocking": "🔴",

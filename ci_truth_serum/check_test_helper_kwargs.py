@@ -27,7 +27,6 @@ it spans, or the line above. Exit 1 on any hit, 2 on an empty argv
 import argparse
 import ast
 import gc
-import subprocess
 import sys
 from pathlib import Path
 from typing import NamedTuple
@@ -39,6 +38,7 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     run_file_cli,
 )
 from _cts_comments import py_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_files import git_toplevel  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 ALLOW = "allow-helper-kwargs"
 DEFAULT_HELPER_PACKAGES = ("tests",)
@@ -226,18 +226,6 @@ def _read_source(path: Path) -> tuple[str, ast.Module] | None:
         return None
 
 
-def _default_repo_root() -> Path:
-    """`git rev-parse --show-toplevel` — the tree `--helper-package` and argv
-    paths resolve against by default."""
-    out = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-    return Path(out)
-
-
 def build_helper_defs(
     repo_root: Path, packages: tuple[str, ...]
 ) -> dict[str, dict[str, Sig]]:
@@ -373,9 +361,7 @@ def main(argv: list[str]) -> int:
         )
         return 2
 
-    repo_root = (
-        Path(args.repo_root).resolve() if args.repo_root else _default_repo_root()
-    )
+    repo_root = Path(args.repo_root).resolve() if args.repo_root else git_toplevel()
     packages = tuple(args.helper_packages or DEFAULT_HELPER_PACKAGES)
     # THIS REFUSAL IS WHAT KEEPS A MISCONFIGURED PACKAGE FROM READING AS A
     # CLEAN TREE: a missing root walks zero files, so every call would go

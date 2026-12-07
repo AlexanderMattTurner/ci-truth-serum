@@ -104,19 +104,25 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .github/scripts
+          # resolver-dir.sh reads the resolver pin from the caller's `uses:`.
+          sparse-checkout: |
+            .github/scripts
+            .github/workflows/auto-resolve-conflicts.yaml
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       # The labeler ships WITH the resolver it triggers, so no repository keeps a
-      # copy of it to drift from the label the resolver reads.
+      # copy of it to drift from the label the resolver reads. The clone is
+      # pinned to the commit auto-resolve-conflicts.yaml calls, never a moving
+      # branch whose owner could change what runs beside this write token.
       - name: Check out the resolver that provides the labeler
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: AlexanderMattTurner/agent-resolve-merge-conflicts
-          ref: main
-          path: resolver
-          persist-credentials: false
+        id: resolver
+        env:
+          RESOLVER_REPOSITORY: AlexanderMattTurner/agent-resolve-merge-conflicts
+          RESOLVER_PATHS: label-merge-conflicts.sh
+        run: bash .github/scripts/resolver-dir.sh
       - name: Sync merge-conflict labels
         env:
+          RESOLVER_DIR: ${{ steps.resolver.outputs.dir }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           # Present only on a PR event → the script syncs that one PR; empty on
@@ -129,4 +135,4 @@ jobs:
             ${{ github.event_name == 'pull_request_target' && '6'
              || github.event_name == 'push' && '4'
              || '2' }}
-        run: bash resolver/.github/resolver/label-merge-conflicts.sh
+        run: bash "${RESOLVER_DIR}/label-merge-conflicts.sh"

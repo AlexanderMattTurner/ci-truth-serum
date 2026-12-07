@@ -85,6 +85,7 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     yaml_marker_comments,
     source_lines,
 )
+from _cts_workflow import step_mappings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
@@ -136,14 +137,6 @@ def runner_vars(script: str) -> list[str]:
         if name not in seen:
             seen.append(name)
     return seen
-
-
-def _steps(container: object) -> list[dict]:
-    """The mapping steps of a job or a composite action's `runs:` block."""
-    steps = container.get("steps") if isinstance(container, dict) else None
-    if not isinstance(steps, list):
-        return []
-    return [step for step in steps if isinstance(step, dict)]
 
 
 class Container(NamedTuple):
@@ -202,7 +195,7 @@ def analyze(doc: object, text: str) -> list[tuple[int, str]]:
 
     found: list[tuple[int, str]] = []
     for name, label, container in _containers(doc):
-        steps = _steps(container)
+        steps = step_mappings(container)
         if not steps:
             continue
         # Bound each step's opt-out window by its OWN job's block. A window that

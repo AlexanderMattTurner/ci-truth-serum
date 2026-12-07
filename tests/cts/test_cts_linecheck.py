@@ -1211,8 +1211,8 @@ def test_required_check_contexts_falls_back_to_job_key_when_name_absent() -> Non
 # ── opted_out / concurrency_line / job_concurrency_line ──────────────────
 # Shared by the concurrency lints (check_concurrency, check_static_concurrency,
 # check_requires_concurrency, check_pending_cancel_concurrency), which each pass
-# their own opt-out token. Direct tests live here because this module is the
-# helpers' mutation oracle.
+# their own opt-out token. Direct tests live here because this file is the
+# helpers' own suite.
 
 
 @pytest.mark.parametrize(

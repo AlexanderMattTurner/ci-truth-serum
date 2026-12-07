@@ -88,7 +88,7 @@ if [[ -n "${BASE_REF:-}" && -n "${GH_TOKEN:-}" ]]; then
   # Scope the header to github.com, never bare `http.extraheader`: an unscoped
   # header rides along to EVERY host this git process contacts, so a redirect or
   # a submodule URL pointing elsewhere receives the token. The scoped key is the
-  # repo's one auth idiom (auto-resolve/lib.sh, prepare-merge-delta-input.sh).
+  # repo's one auth idiom.
   auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
   if timeout --kill-after=10 60 git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
     fetch --no-tags --quiet origin "$BASE_REF" 2>/dev/null; then

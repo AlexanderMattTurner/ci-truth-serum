@@ -1,11 +1,9 @@
 """Every reader of shared-names.json must find each name that it asks for.
 
-A template sync replaced `shared-names.json` and `shared-names.bash` with the
-template's copies, and those copies had no `commit_status_marks` key. This
-repository still runs its own `auto-resolve/discover.py`, which reads that key
-when it loads. So the discover job stopped with a KeyError on every pull
-request. The node suites that run discover.py are not in this repository's
-`pnpm test`, so the sync pull request merged with every check green.
+A template sync replaces `shared-names.json` and `shared-names.bash` with the
+template's copies. When a copy drops a key that a reader in this repository
+still asks for, that reader stops with an error on every run, and the sync pull
+request can merge with every check green.
 
 These tests run each reader, so a sync that drops a name that a reader still
 asks for fails on the sync pull request:
@@ -102,10 +100,11 @@ def _bash_readers() -> dict[str, list[str]]:
 
 
 def test_the_readers_are_found() -> None:
-    # Non-vacuity: the tests below pass over an empty set.
-    assert _python_readers() == [".github/scripts/auto-resolve/discover.py"]
+    # Non-vacuity: the tests below pass over an empty set. No Python file reads
+    # the names today, so a new one must come with an update to this line.
+    assert _python_readers() == []
     readers = _bash_readers()
-    assert ".github/scripts/lib/commit-status-mark.bash" in readers
+    assert ".github/scripts/lib/merge-conflict.bash" in readers
     assert all(readers.values()), readers
 
 

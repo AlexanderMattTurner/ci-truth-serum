@@ -1,11 +1,10 @@
-"""Every check must be distinguishable from one that scanned nothing.
+"""Each check must show a result that differs from a check that scanned nothing.
 
-A check that scanned no file returns 0, which is the exit code of a real pass.
-These two tests drive every member of the tier registry to prove no check can
-report that silently. Both are cross-module contracts, not unit tests of one
-function, so they live here rather than in ``test_cts_linecheck.py`` — that file is
-``_cts_linecheck.py``'s mutation oracle and is re-run once per mutant, where 50
-subprocess spawns per run would exhaust the shard.
+A check that scanned no file returns 0, and 0 is also the exit code of a real
+pass. These two tests run each member of the tier registry. They prove that no
+check can return that 0 silently. Both tests are contracts across modules, not
+unit tests of one function. Thus they are in this file and not in
+``test_cts_linecheck.py``, which holds the unit tests of ``_cts_linecheck.py``.
 """
 
 import os

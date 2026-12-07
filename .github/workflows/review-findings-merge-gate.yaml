@@ -1,24 +1,24 @@
 name: Review-findings merge gate
 
-# The merge queue's leg of the review-findings gate. The queue evaluates the
-# required-check set on its own ephemeral sha, so the same predicate
-# (review-findings-gate.sh — see review-findings-gate.yaml for the full model)
-# must report there too; this job's own result is that report.
+# The merge queue's leg of the review-findings gate. The queue runs the required
+# checks on its own temporary sha, so the same predicate must report there too,
+# and this job's own result is that report. review-findings-gate.yaml describes
+# the predicate.
 #
-# This is a separate file from review-findings-gate.yaml ON PURPOSE, and it must
-# NEVER gain a PR-event trigger: the required check's job sitting in a workflow
-# that also fires on PR events would be reported `skipped` on every PR-event run,
-# and GitHub counts a `skipped` check run as satisfying a required check — so a
-# stray PR event (any label, any review comment) would overwrite a red gate on
-# the head with a passing skipped instance. merge_group-only triggers are what
-# make that impossible.
+# This file must NEVER gain a pull-request trigger. A required check's job in a
+# workflow that also fires on pull-request events reports `skipped` on those
+# runs, and GitHub counts `skipped` as a pass. A stray label or review comment
+# would then replace a red gate with a green one.
 #
-# This job is also where the required-check CONTEXT NAME lives: sync-required-checks
-# reads the `# required-check: true` marker below and registers this job's `name:`
-# in the ruleset, and review-findings-gate.sh posts its PR-head commit statuses
-# under that same context. This repository has no merge queue enabled, so the job
-# itself does not fire today and the PR-head post is the only reporting surface;
-# the leg is correct the moment a queue is turned on.
+# This job also carries the required-check CONTEXT NAME. sync-required-checks
+# reads the `# required-check: true` marker below and registers the job's
+# `name:` in the ruleset. The pull-request leg posts its commit status under the
+# same name. This repository has no merge queue, so the job does not run today,
+# and the status on the pull-request head is the only report.
+#
+# The gate script and its batch loop come from AlexanderMattTurner/agent-review,
+# cloned at the commit claude-review.yaml pins, so a queued pull request cannot
+# rewrite the code that judges it.
 
 on:
   merge_group:
@@ -27,47 +27,45 @@ permissions: {}
 
 jobs:
   merge_gate:
+    # BYTE-IDENTICAL to `gate_context` in config/review-severities.json and to
+    # `status-context` in review-findings-gate.yaml.
     name: Review findings resolved # required-check: true
-    # The job name is the required-check context sync-required-checks registers,
-    # and review-findings-gate.sh posts its PR-head statuses under the SAME
-    # name — one context, two reporting surfaces (queue sha here, PR head sha
-    # from review-findings-gate.yaml's evaluate job and the resolver step).
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: read # sparse-checkout the trusted gate script
-      pull-requests: read # read the PR's reviews and threads
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      GH_REPO: ${{ github.repository }}
+      contents: read # check out the default branch
+      pull-requests: read # read each pull request's reviews and threads
     steps:
-      - name: Checkout the trusted gate script (default branch)
+      - name: Check out the default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The DEFAULT BRANCH, never the queued commit: the batch carries
+          # pull-request code, and the gate that judges it must not come from it.
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-          # review-findings-gate.sh sources the shared reviewer-identity, review
-          # and thread libraries under .github/scripts/lib, and reads the
-          # severity SSOT. Omit one and the script dies at its `source` line, or
-          # at the `jq` that reads the severities, under `set -e`.
+          # agent-review-dir.sh reads the pin from claude-review.yaml, and
+          # review-gate-env.sh reads the skip set and the severity config.
           sparse-checkout: |
+            .github/workflows/claude-review.yaml
             .github/scripts
             config/review-severities.json
           sparse-checkout-cone-mode: false
-      - name: Evaluate the gate for every PR in the queued batch
+
+      - name: Check out agent-review at the pinned commit
+        id: reviewer
+        run: bash .github/scripts/agent-review-dir.sh
+
+      - name: Evaluate the gate for every pull request in the batch
         env:
-          # The ref names only the LAST PR of a batch, so merge-group-prs.sh
-          # derives the rest from the batch's own commits. Evaluating only the
-          # named one lets every other PR in a multi-entry batch reach the
-          # default branch with no verdict.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          REVIEWER_ROOT: ${{ steps.reviewer.outputs.dir }}
+          # Through the environment, never spliced into the script body: a
+          # `${{ }}` expansion inside `run:` is textual substitution.
           MG_REF: ${{ github.event.merge_group.head_ref }}
-          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
-        run: |
-          prs="$(bash .github/scripts/merge-group-prs.sh)"
-          [[ -n "$prs" ]] || { echo "no PR in the queued batch" >&2; exit 1; }
-          while IFS= read -r pr; do
-            # `</dev/null` keeps gh off the loop's stdin, the PR list it would
-            # otherwise consume.
-            PR="$pr" bash .github/scripts/review-findings-gate.sh </dev/null
-          done <<<"$prs"
+          # The BASE BRANCH, never merge_group.base_sha: in a batch that field is
+          # the previous queue entry, so a range from it covers only the last
+          # pull request.
+          MG_BASE_REF: ${{ github.event.merge_group.base_ref }}
+        run: bash .github/scripts/review-gate-env.sh bash "${REVIEWER_ROOT}/.github/reviewer/merge-group-gate.sh"
