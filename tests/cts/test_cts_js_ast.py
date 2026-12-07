@@ -1,9 +1,11 @@
-"""Example-based tests (mutation oracle) for ci_truth_serum/_cts_js_ast.py — the shared
-tree-sitter wrapper the JS/TS-reading lints parse through.
+"""Example-based tests for ci_truth_serum/_cts_js_ast.py.
 
-Pins the exact contract of ``is_js_source`` and ``parse``: which suffixes have a
-grammar, which grammar each gets, and that a malformed file still yields a tree.
-The property/fuzz invariants live in ``test_fuzz_comments.py``.
+That module wraps tree-sitter, and the lints that read JS and TS parse through it.
+
+The tests pin the exact contract of ``is_js_source`` and ``parse``. They check
+which suffixes have a grammar and which grammar each suffix gets. They also check
+that a malformed file still gives a tree. ``test_fuzz_comments.py`` holds the
+property and fuzz invariants.
 """
 
 import pytest

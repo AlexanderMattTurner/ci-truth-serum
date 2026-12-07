@@ -42,7 +42,6 @@ on: # zizmor: ignore[dangerous-triggers]
       - Validate config
       - zizmor
       - CI
-      - Mutation testing
       - Release readiness check
       - Startup failure scan
       - Tag release (post-merge)
