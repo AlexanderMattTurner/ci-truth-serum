@@ -103,7 +103,7 @@ class ParsedArgs(NamedTuple):
     selects: list[str]
     ignores: list[str]
     files: list[str]
-    update: bool = False
+    update: bool
 
 
 def parse_args(argv: list[str]) -> ParsedArgs:
@@ -168,14 +168,16 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     flags, gate = load_gate({}, update)
-    run = run_members([(c.module, c.kind) for c in chosen], files, flags, gate)
-    report_seconds(run.seconds, "selected member")
+    rc, unscanned, seconds = run_members(
+        [(c.module, c.kind) for c in chosen], files, flags, gate
+    )
+    report_seconds(seconds, "selected member")
     selection = " ".join(
         [f"--select {s}" for s in selects] + [f"--ignore {s}" for s in ignores]
     )
     rerun = f"python -m ci_truth_serum.run_selection {selection}"
-    report_unscanned(run.unscanned, files, "selected checks", rerun)
-    return settle(gate, run, rerun)
+    report_unscanned(unscanned, files, "selected checks", rerun)
+    return settle(gate, rc, rerun)
 
 
 if __name__ == "__main__":

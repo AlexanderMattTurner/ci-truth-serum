@@ -1,32 +1,21 @@
-"""The per-check settings a consumer writes once, in `.ci-truth-serum.toml`.
+"""The per-check flags a consumer writes once, in `.ci-truth-serum.toml`.
 
-A tier aggregate runs many checks under one hook id, so the hook's own `args:`,
-`files:` and `exclude:` cannot say which check they belong to. This file is the one
-place for per-check settings, and every aggregate reads it, whichever one runs the
-check:
+A tier aggregate runs many checks under one hook id, so the hook's own `args:` cannot
+say which flag belongs to which check. ``--check-arg <check>=<flag>`` can, but a long
+list of them in `.pre-commit-config.yaml` is hard to read, and ``run_selection``
+takes no ``--check-arg`` at all. This file is the one place for those flags:
 
     [checks.check-flag-arity]
     args = ["--wrapper=retry_cmd"]
-
-    [checks.check-relative-imports]
     exclude = ["vendor/", "*.generated.ts"]
 
 Each table under ``checks`` names one aggregated check, by its hook id or its module
-name. It takes one or more of these keys:
-
-  * ``args`` — the tokens the check receives before its file arguments, one token
-    per item, in the order written. ``--check-arg`` flags follow them.
-  * ``files`` — the paths the check reports on. With no ``files``, it reports on
-    every path.
-  * ``exclude`` — the paths the check does not report on.
-
-``files`` and ``exclude`` take gitignore-style patterns, relative to the repository
-root. They decide which FINDINGS a check may report, not which files it reads, so a
-check that compares files still sees all of them. A workflow check finds its own
-input, and its findings are scoped the same way.
+name. Its ``args`` are the tokens the check receives before its file arguments, one
+token per item, in the order written. ``--check-arg`` flags follow them. ``files``
+and ``exclude`` are gitignore-style patterns for the paths it may report a finding on.
 
 The file is read from the directory the hook runs in, which pre-commit sets to the
-repository root. A missing file means no settings. Anything else that does not match
+repository root. A missing file means no flags. Anything else that does not match
 this shape is an error: a misspelled check name or key would otherwise configure
 nothing, and the run would look configured.
 """
@@ -72,33 +61,13 @@ def _spec(patterns: tuple[str, ...]) -> pathspec.GitIgnoreSpec:
     return pathspec.GitIgnoreSpec.from_lines(patterns)
 
 
-def _values(path: Path, name: str, key: str, value: object) -> tuple[str, ...]:
-    """VALUE as a non-empty tuple of strings, or a ConfigFileError naming KEY."""
-    if (
-        not isinstance(value, list)
-        or not value
-        or not all(isinstance(item, str) for item in value)
-    ):
-        raise ConfigFileError(
-            f"{path}: [checks.{name}] `{key}` must be a non-empty list of strings"
-        )
-    if key != "args":
-        try:
-            _spec(tuple(value))
-        except (ValueError, re.error) as exc:
-            raise ConfigFileError(
-                f"{path}: [checks.{name}] `{key}` holds a bad pattern: {exc}"
-            ) from None
-    return tuple(value)
-
-
 def check_configs(
     modules: Iterable[str], root: Path | None = None
 ) -> dict[str, CheckConfig]:
     """What `.ci-truth-serum.toml` under ROOT says about each check, keyed by module.
 
-    MODULES is every check the file may name. Raises ConfigFileError for a file that
-    does not parse, a key this module does not read, or a check outside MODULES.
+    MODULES is every check the file may name. Raises ConfigFileError for a file that does
+    not parse, a key this module does not read, or a check outside MODULES.
     """
     path = (Path.cwd() if root is None else root) / CONFIG_FILE
     if not path.is_file():
@@ -133,7 +102,23 @@ def check_configs(
                 f"{path}: [checks.{name}] takes one or more of these keys: "
                 f"{', '.join(f'`{key}`' for key in _KEYS)}"
             )
+        for key, value in table.items():
+            if (
+                not isinstance(value, list)
+                or not value
+                or not all(isinstance(item, str) for item in value)
+            ):
+                raise ConfigFileError(
+                    f"{path}: [checks.{name}] `{key}` must be a non-empty list of strings"
+                )
+            try:
+                if key != "args":
+                    _spec(tuple(value))
+            except (ValueError, re.error) as exc:
+                raise ConfigFileError(
+                    f"{path}: [checks.{name}] `{key}` holds a bad pattern: {exc}"
+                ) from None
         configs[module] = CheckConfig(
-            **{key: _values(path, name, key, value) for key, value in table.items()}
+            **{key: tuple(value) for key, value in table.items()}
         )
     return configs

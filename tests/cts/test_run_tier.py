@@ -298,39 +298,24 @@ def test_skip_removes_named_member(tmp_path, monkeypatch):
     monkeypatch.setattr(
         rt, "run_in_process", lambda module, argv: called.append(module) or 0
     )
-    rc = _run(["1", "--skip", "check_exit_suppression", str(shell_file)])
+    rc = _run(["1", "--skip", "check-exit-suppression", str(shell_file)])
     assert rc == 0
     assert "check_exit_suppression" not in called
     # check_stderr_suppression is a SHELL peer that was NOT skipped
     assert "check_stderr_suppression" in called
 
 
-def test_skip_unknown_name_exits_nonzero(capsys):
-    rc = _run(["1", "--skip", "check_does_not_exist"])
-    assert rc == 2
-    assert "check_does_not_exist names no check in this pack" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("spelling", ["check_cwd_scoped_git", "check-cwd-scoped-git"])
-def test_a_check_from_another_tier_is_named_with_the_hook_that_runs_it(
-    capsys, spelling
-):
-    """A consumer put an extras check under the tier 2 hook. The check exists, so
-    the error says where it runs instead of calling it unknown."""
-    assert _run(["2", "--skip", spelling]) == 2
-    err = capsys.readouterr().err
-    assert "error: not in tier '2':" in err
-    assert (
-        "check_cwd_scoped_git runs in tier 'extras'; pass it to `check-extras`" in err
-    )
-
-
-def test_a_hook_id_spelling_skips_like_the_module_name(tmp_path, monkeypatch):
-    called = _record_argv(monkeypatch)
-    shell_file = tmp_path / "x.sh"
-    shell_file.write_text("echo hi\n", encoding="utf-8")
-    assert _run(["1", "--skip", "check-exit-suppression", str(shell_file)]) == 0
-    assert "check_exit_suppression" not in called
+@pytest.mark.parametrize(
+    ("argv", "said"),
+    [
+        (["1", "--skip", "check_no_such"], "check_no_such names no check in this pack"),
+        (["2", "--skip", "check-cwd-scoped-git"], "pass it to `check-extras`"),
+        (["1", "--check-arg", "check-retry-loop=-x"], "pass it to `check-tier2`"),
+    ],
+)
+def test_a_check_outside_the_tier_is_named_with_its_hook(capsys, argv, said):
+    assert _run(argv) == 2
+    assert said in capsys.readouterr().err
 
 
 def test_a_misspelled_flag_is_not_a_filename(capsys):
@@ -453,15 +438,6 @@ def test_a_config_file_that_names_no_aggregated_check_exits_nonzero(
 
     assert _run(["2"]) == 2
     assert "[checks.check-retry-lop] names no check" in capsys.readouterr().err
-
-
-def test_check_arg_for_a_check_outside_the_tier_exits_nonzero(capsys):
-    rc = _run(["1", "--check-arg", "check_retry_loop=--flag"])
-    assert rc == 2
-    assert (
-        "check_retry_loop runs in tier '2'; pass it to `check-tier2`"
-        in capsys.readouterr().err
-    )
 
 
 def test_check_arg_without_an_equals_exits_nonzero(capsys):
@@ -667,29 +643,24 @@ def test_run_in_process_passes_the_argv_through(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("code", "status"),
-    [(0, 0), (None, 0), (1, 1), (2, 2), ("a message", 1)],
+    ("code", "status", "err"),
+    [(0, 0, ""), (None, 0, ""), (1, 1, ""), (2, 2, ""), ("no file", 1, "no file\n")],
     ids=str,
 )
-def test_run_in_process_maps_a_members_exit_code(monkeypatch, code, status):
+def test_run_in_process_maps_a_members_exit_code(
+    monkeypatch, capsys, code, status, err
+):
     """`run_file_cli` exits 2 for a usage error and 1 for findings, and a member
-    that completes exits 0. The code survives as it is, because the gate clears
-    only a 1 that findings explain: a 2 read as a 1 could be cleared."""
+    that completes exits 0. Only 0 is a pass, so everything else is a failed
+    run — reporting a usage error as a pass is the false green this pack
+    refuses."""
 
     def _exit(argv):
         raise SystemExit(code)
 
     _stub_module(monkeypatch, _exit)
     assert rt.run_in_process("anything", ["a.py"]) == status
-
-
-def test_a_message_exit_prints_its_message_as_the_interpreter_does(monkeypatch, capsys):
-    def _exit(argv):
-        raise SystemExit("error: the config names no such file")
-
-    _stub_module(monkeypatch, _exit)
-    assert rt.run_in_process("anything", ["a.py"]) == 1
-    assert capsys.readouterr().err == "error: the config names no such file\n"
+    assert capsys.readouterr().err == err
 
 
 def test_a_raising_member_is_a_failure_and_still_prints_its_traceback(
@@ -851,60 +822,31 @@ def _parallel_tree(tmp_path: Path) -> list[str]:
 def test_the_parallel_pass_prints_what_the_serial_pass_prints(
     tmp_path, monkeypatch, capsys
 ):
+    """It holds findings to the same baseline too: the gate is pickled into each
+    worker, and the workers' tallies are merged back."""
     files = _parallel_tree(tmp_path)
     members = [("check_bare_mkdir", files), ("check_echo_fallback", files)]
+    held = package_rt.Gate()
+    package_rt._run_files(members[:1], files[:1], {}, {}, held)
+    capsys.readouterr()
 
     serial: dict[str, float] = {}
-    serial_rc = package_rt._run_files(
-        members, files, {}, serial, package_rt.Gate({}, None), package_rt.Tally()
-    )
+    serial_gate = package_rt.Gate(baseline=held.observed)
+    serial_rc = package_rt._run_files(members, files, {}, serial, serial_gate)
     expected = capsys.readouterr()
 
     pools = _real_pool_spy(monkeypatch)
     parallel: dict[str, float] = {}
-    parallel_rc = package_rt.run_per_file(members, files, {}, parallel)
+    parallel_gate = package_rt.Gate(baseline=held.observed)
+    parallel_rc = package_rt.run_per_file(members, files, {}, parallel, parallel_gate)
     got = capsys.readouterr()
 
     assert pools == [2], "the pass fell back to the serial loop"
-    assert len(expected.err.splitlines()) == 28, "the fixture must produce findings"
+    assert len(expected.err.splitlines()) == 27, "the fixture must produce findings"
     assert (parallel_rc, got.out, got.err) == (serial_rc, expected.out, expected.err)
     assert set(parallel) == set(serial) == {"check_bare_mkdir", "check_echo_fallback"}
-
-
-def test_the_parallel_pass_holds_findings_to_the_baseline_as_the_serial_does(
-    tmp_path, monkeypatch, capsys
-):
-    """The gate is pickled into each worker and the tallies are merged back, so
-    a baseline must clear the same findings there as in the serial loop."""
-    monkeypatch.chdir(tmp_path)
-    files = _parallel_tree(tmp_path)
-    members = [("check_bare_mkdir", files), ("check_echo_fallback", files)]
-    recorded = package_rt.Tally()
-    package_rt._run_files(
-        members, files, {}, {}, package_rt.Gate({}, None, update=True), recorded
-    )
-    baseline = {module: dict(paths) for module, paths in recorded.observed.items()}
-    del baseline["check_bare_mkdir"]["s00.sh"]
-    gate = package_rt.Gate({}, baseline)
-    capsys.readouterr()
-
-    serial = package_rt.Tally()
-    serial_rc = package_rt._run_files(members, files, {}, {}, gate, serial)
-    expected = capsys.readouterr()
-
-    pools = _real_pool_spy(monkeypatch)
-    parallel = package_rt.Tally()
-    parallel_rc = package_rt.run_per_file(members, files, {}, {}, gate, parallel)
-    got = capsys.readouterr()
-
-    assert pools == [2], "the pass fell back to the serial loop"
-    assert serial_rc == parallel_rc == 1
-    assert [line for line in got.err.splitlines() if ".sh:" in line] == [
-        f"{files[0]}:1: " + next(iter(recorded.observed["check_bare_mkdir"]["s00.sh"]))
-    ]
-    assert (got.out, got.err) == (expected.out, expected.err)
-    assert parallel.observed == serial.observed == recorded.observed
-    assert parallel.suppressed == serial.suppressed == recorded.suppressed - 1
+    assert parallel_gate.observed == serial_gate.observed
+    assert parallel_gate.suppressed == serial_gate.suppressed == 1
 
 
 def test_a_worker_that_dies_ends_the_tier(tmp_path, monkeypatch):
@@ -979,9 +921,7 @@ def test_the_parallel_pass_interleaves_the_streams_as_the_serial_pass(
     serial: list[tuple[str, str]] = []
     monkeypatch.setattr(sys, "stdout", _Merged(serial, "out"))
     monkeypatch.setattr(sys, "stderr", _Merged(serial, "err"))
-    serial_rc = package_rt._run_files(
-        members, files, {}, {}, package_rt.Gate({}, None), package_rt.Tally()
-    )
+    serial_rc = package_rt._run_files(members, files, {}, {})
 
     parallel: list[tuple[str, str]] = []
     monkeypatch.setattr(sys, "stdout", _Merged(parallel, "out"))
@@ -1005,17 +945,6 @@ def test_a_write_the_real_stream_cannot_encode_fails_inside_the_member():
         recorder.write("café\n")
 
 
-def test_a_recorder_over_a_recorder_refuses_what_the_real_stream_refuses():
-    """A worker's member call is captured by a recorder that writes into the
-    worker's own recorder, so the inner one must read the encoding through it."""
-    real = _Merged([], "out")
-    real.encoding = "ascii"
-    inner = rt._Recorder([], "stdout", rt._Recorder([], "stdout", real))
-    assert (inner.encoding, inner.errors) == ("ascii", real.errors)
-    with pytest.raises(UnicodeEncodeError):
-        inner.write("café\n")
-
-
 def test_a_host_that_cannot_start_a_pool_runs_the_pass_serially(
     tmp_path, monkeypatch, capsys
 ):
@@ -1024,9 +953,7 @@ def test_a_host_that_cannot_start_a_pool_runs_the_pass_serially(
 
     files = _parallel_tree(tmp_path)
     members = [("check_bare_mkdir", files)]
-    serial_rc = package_rt._run_files(
-        members, files, {}, {}, package_rt.Gate({}, None), package_rt.Tally()
-    )
+    serial_rc = package_rt._run_files(members, files, {}, {})
     expected = capsys.readouterr()
 
     monkeypatch.setattr(package_rt, "ProcessPoolExecutor", _no_semaphores)

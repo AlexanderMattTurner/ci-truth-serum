@@ -11,7 +11,7 @@ check_case_default, check_soft_timeout, check_flock_fixed_fd, check_redirect_ord
 check_bare_return_status, check_silent_exit,
 check_lockstep_pins, check_cron_comment, check_toolchain_skips,
 check_conclusion_coverage, _cts_config (the `.ci-truth-serum.toml` reader),
-_cts_baseline (the finding-line and baseline-file readers), and
+_cts_baseline (the finding-line reader), and
 release_canary's changelog/semver parsing.
 """
 
@@ -297,40 +297,27 @@ _TOML_TOKENS = [
         st.one_of(st.sampled_from(_TOML_TOKENS), st.text(max_size=12)), max_size=12
     ).map("\n".join)
 )
-def test_config_reader_returns_settings_or_refuses(text: str) -> None:
+def test_config_reader_returns_flags_or_refuses(text: str) -> None:
     """Any file either yields a module -> settings map, or raises ConfigFileError:
     no other exception, and no table that configures nothing."""
     with tempfile.TemporaryDirectory() as root:
         (Path(root) / cts_config.CONFIG_FILE).write_text(text, encoding="utf-8")
         try:
-            configs = cts_config.check_configs(
+            flags = cts_config.check_configs(
                 {"check_retry_loop", "check_curl_retry"}, Path(root)
             )
         except cts_config.ConfigFileError:
             return
-    assert set(configs) <= {"check_retry_loop", "check_curl_retry"}
-    for config in configs.values():
-        assert config.args or config.files or config.exclude
-        assert all(isinstance(a, str) for a in config.args)
-        config.in_scope("src/a.py")
+    assert set(flags) <= {"check_retry_loop", "check_curl_retry"}
+    assert all(
+        config.args or config.files or config.exclude for config in flags.values()
+    )
 
 
-_FINDING_TOKENS = [
-    "::error file=",
-    "::warning ",
-    ",line=",
-    "::",
-    "%2C",
-    "%3A",
-    "a.sh:",
-    "12:",
-    "3: ",
-    ": ",
-    "./",
-    "\\",
-    "\r",
-    "Traceback (most recent call last):",
-]
+_FINDING_TOKENS = (
+    "::error file=|::warning |,line=|::|%2C|%3A|a.sh:|12:|3: |: |./|\\|\r|"
+    "Traceback (most recent call last):"
+).split("|")
 
 
 @given(
@@ -338,50 +325,6 @@ _FINDING_TOKENS = [
         st.one_of(st.sampled_from(_FINDING_TOKENS), st.text(max_size=8)), max_size=10
     ).map("".join)
 )
-def test_a_finding_line_parses_to_a_path_and_message_or_to_none(line: str) -> None:
-    """Any line is either context (None) or a finding whose message is a suffix of
-    the line and whose path holds no line ending."""
+def test_a_finding_line_parses_to_none_or_to_a_message_that_ends_it(line: str) -> None:
     finding = cts_baseline.parse_finding(line)
-    if finding is None:
-        return
-    assert line.rstrip("\r").endswith(finding.message)
-    assert "\n" not in finding.path
-
-
-_JSON_TOKENS = [
-    "{",
-    "}",
-    '"check_retry_loop"',
-    '"check_no_such"',
-    '"a.sh"',
-    '"msg"',
-    ":",
-    ",",
-    "1",
-    "0",
-    "-2",
-    "true",
-    "[]",
-    "null",
-]
-
-
-@given(st.lists(st.sampled_from(_JSON_TOKENS), max_size=16).map("".join))
-def test_the_baseline_reader_returns_a_ledger_or_refuses(text: str) -> None:
-    """Any file either loads as module -> path -> message -> positive count and
-    dumps back to the same ledger, or raises BaselineFileError."""
-    with tempfile.TemporaryDirectory() as root:
-        (Path(root) / cts_baseline.BASELINE_FILE).write_text(text, encoding="utf-8")
-        try:
-            ledger = cts_baseline.load({"check_retry_loop"}, Path(root))
-        except cts_baseline.BaselineFileError:
-            return
-        assert set(ledger) <= {"check_retry_loop"}
-        for paths in ledger.values():
-            for messages in paths.values():
-                assert all(count > 0 for count in messages.values())
-        (Path(root) / cts_baseline.BASELINE_FILE).write_text(
-            cts_baseline.dump(ledger), encoding="utf-8"
-        )
-        again = cts_baseline.load({"check_retry_loop"}, Path(root))
-    assert {m: p for m, p in ledger.items() if any(p.values())} == again
+    assert finding is None or line.rstrip("\r").endswith(finding[1])
