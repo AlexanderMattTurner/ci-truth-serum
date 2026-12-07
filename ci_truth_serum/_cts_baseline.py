@@ -18,6 +18,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_config import CheckConfig  # noqa: E402,I001  # pylint: disable=wrong-import-position
@@ -34,8 +35,25 @@ _TRACEBACK = "Traceback (most recent call last):"
 # GitHub's workflow-command escapes for a property value.
 _ESCAPES = {"%25": "%", "%0D": "\r", "%0A": "\n", "%3A": ":", "%2C": ","}
 
-# (module, path, message) -> count
-Ledger = Counter[tuple[str, str, str]]
+
+class Entry(NamedTuple):
+    """One baseline key: a check, a path and a message."""
+
+    module: str
+    path: str
+    message: str
+
+
+class Stale(NamedTuple):
+    """A baseline entry that the run owns and did not reproduce COUNT times."""
+
+    module: str
+    path: str
+    message: str
+    count: int
+
+
+Ledger = Counter[Entry]
 
 
 class BaselineFileError(ValueError):
@@ -100,7 +118,7 @@ def load(modules: Iterable[str], root: Path | None = None) -> Ledger:
         )
     ledger = Counter(
         {
-            (module, where, message): count
+            Entry(module, where, message): count
             for module, paths in data.items()
             for where, messages in paths.items()
             for message, count in messages.items()
@@ -157,7 +175,7 @@ class Gate:
                 continue
             if finding[0] and not self.in_scope(module, finding[0]):
                 continue
-            key = (module, *finding)
+            key = Entry(module, *finding)
             self.observed[key] += 1
             if self.update or self.baseline[key] > used[key]:
                 used[key] += 1
@@ -183,11 +201,10 @@ class Gate:
         gone = bool(where) and not os.path.exists(where)
         return reads is None or where in reads or gone
 
-    def stale(self) -> list[tuple[str, str, str, int]]:
-        """The (module, path, message, count) entries this run owns and did not
-        reproduce, sorted."""
+    def stale(self) -> list[Stale]:
+        """The entries this run owns and did not reproduce, sorted."""
         return sorted(
-            (*key, count - self.observed[key])
+            Stale(*key, count - self.observed[key])
             for key, count in self.baseline.items()
             if count > self.observed[key] and self.owns(*key[:2])
         )
