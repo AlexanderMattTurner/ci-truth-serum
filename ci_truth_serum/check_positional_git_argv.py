@@ -1,53 +1,25 @@
 #!/usr/bin/env python3
 """Ban a test that models git's argv POSITIONALLY.
 
-A wrapper that inserts a VARIABLE number of global options between ``git`` and
-its subcommand (``--no-pager``, a config override per key) shifts the
-subcommand off any fixed argv index. A test that asserts on ``argv[0]`` — or a
-shell git stub keyed on ``"$1"`` — breaks the moment that prefix grows: an
-anchored assertion goes red (visible), but a ``"$1"``-keyed stub goes SILENT —
-it stops intercepting, and the test that depends on it passes while asserting
-nothing.
+A wrapper can insert a VARIABLE number of global options between ``git`` and
+its subcommand. A test that asserts on ``argv[0]`` then goes red. A shell git
+stub keyed on ``"$1"`` goes SILENT: it stops intercepting, and its test passes
+while it asserts nothing. The check flags two shapes in a Python test file:
 
-Two shapes are flagged in a Python test file:
+- a comparison or ``startswith`` that anchors a recorded command line at
+  ``git <subcommand>`` (``ln.startswith("git fetch")``);
+- a shell fragment in a string literal that tests a positional parameter
+  against a git-only subcommand (``[ "$1" = ls-remote ]``, ``case "$1" in``).
 
-* a Python comparison or ``str.startswith`` call anchoring a recorded command
-  line at ``git <subcommand>`` (``line == "git rev-parse HEAD"``,
-  ``ln.startswith("git fetch")``);
-* a shell fragment — built as a Python string literal — that tests a
-  positional parameter against a git-only subcommand name (``[ "$1" =
-  ls-remote ]``, a ``case "$1" in rev-parse) …`` arm).
+Search the argv for the subcommand token instead. A fixture builds its stub one
+string literal at a time, so no complete script exists for a bash grammar to
+parse. The check scans each DECODED literal by line instead.
 
-Locate the subcommand instead of indexing to it. Fix by searching the
-recorded argv for the subcommand token rather than a fixed index, or by
-keying a stub on the subcommand it reads out of its own argv, not on ``$1``.
-
-Comments are read through ``_cts_comments`` (Python's own tokenizer under it), so
-a mention of the banned form in a docstring or a ``#`` note is prose, never an
-instance of it. Locating where a flagged shell fragment's text starts on its
-line uses Python's tokenizer too (the STRING token's own start column),
-replacing a whole-line quote-guessing regex with the boundary the grammar
-already knows. The fragments this check reads are Python string literals
-representing shell text, not a complete script — there is nothing here for a
-bash grammar to parse (a fixture builds a stub one line, one string literal,
-at a time), so this stays a line-oriented scan of the DECODED literal, never a
-tree.
-
-Only files a test path names are scanned (``tests/``, ``test_*.py``,
-``*_test.py`` — see ``_cts_linecheck.is_test_path``): the defect is a test
-modelling host git's argv, and production code never indexes its own argv
-this way.
-
-Known gaps: the shell-fragment half only flags subcommand names unique to
-git (``rev-parse``, ``ls-remote``, …), so a stub keyed on a name other CLIs
-share (``fetch``, ``clone``, ``log``) passes; and an f-string's interpolated
-``{…}`` segment is not inspected, since its value is unknown at lint time.
-
-Opt a call site out with ``# allow-positional-git-argv: <reason>`` on its own
-line or the line above. ``--subcommand NAME`` (repeatable) extends the
-git-only subcommand set this check recognizes.
-
-Invoked by pre-commit with the staged Python test files as arguments.
+The check reads only test paths (``_cts_linecheck.is_test_path``). A stub keyed
+on a name that other CLIs share (``fetch``, ``log``) passes, and so does an
+f-string's ``{…}`` part. Opt out with ``# allow-positional-git-argv: <reason>``
+on the line or the line above. ``--subcommand NAME`` (repeatable) extends the
+git-only set.
 """
 
 import argparse
@@ -126,25 +98,17 @@ def _case_arm_re(subcommands: frozenset[str]) -> "re.Pattern[str]":
 
 # A `case "$1" in` whose arms sit on later lines, closed by `esac`.
 _CASE_ON_POSITIONAL = re.compile(r"""case\s+"\$[1-9]"\s+in""")
-# The WORD `esac`, so a longer identifier that merely contains it does not
-# close the window early and hide the arms below.
+# The WORD `esac`, so a longer identifier does not close the window early.
 _CASE_END = re.compile(r"\besac\b")
 
-# The prefix + opening quote(s) of a Python string literal, once the
-# tokenizer has already said exactly where the token starts on its line — so
-# this only has to name how many characters the literal's own decoration
-# takes, never guess whether a quote earlier on the line belongs to it.
+# The prefix and opening quote(s) of a string literal, at the tokenizer's start column.
 _QUOTE_OPENER = re.compile(r"^[a-zA-Z]{0,2}(?:'''|\"\"\"|'|\")")
 
 
 def _string_starts(text: str) -> dict[int, int]:
-    """1-based physical line -> the column where a STRING token BEGINS on
-    that line, from Python's own tokenizer — one entry per token's first
-    line, so a line that opens no string literal of its own has no entry.
-
-    Empty on source the tokenizer cannot read: the caller then treats every
-    line as plain text, which is the same fallback the shared comment reader
-    takes for the same reason.
+    """1-based physical line -> the column where a STRING token BEGINS on that
+    line. Empty when the tokenizer cannot read the source, so every line is
+    then plain text.
     """
     starts: dict[int, int] = {}
     try:
@@ -157,9 +121,8 @@ def _string_starts(text: str) -> dict[int, int]:
 
 
 def _shell_text(line: str, start_col: int | None) -> str:
-    """The shell-fragment content of LINE, with its Python string literal's
-    own prefix and opening quote stripped — or LINE itself, stripped of
-    leading whitespace, when no string token starts on it."""
+    """LINE without its string literal's prefix and opening quote, or LINE
+    stripped when no string token starts on it."""
     if start_col is None:
         return line.strip()
     opener = _QUOTE_OPENER.match(line[start_col:])
@@ -168,10 +131,7 @@ def _shell_text(line: str, start_col: int | None) -> str:
 
 
 def _code_view(physical: list[str], comments: dict[int, str]) -> list[str]:
-    """PHYSICAL with each line's trailing comment blanked, so a line that
-    carries CODE and a trailing comment is still scanned for a violation in
-    its code — a python comment always runs to end of line, so the comment
-    text is exactly that line's own tail."""
+    """PHYSICAL with each line's trailing comment cut off."""
     return [
         line[: len(line) - len(comments[i])] if i in comments else line
         for i, line in enumerate(physical, 1)

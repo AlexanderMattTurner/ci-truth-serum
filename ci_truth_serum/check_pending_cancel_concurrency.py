@@ -1,95 +1,27 @@
 #!/usr/bin/env python3
-"""
-Forbid a concurrency group whose eviction kills a CURRENT sibling's work rather
-than a superseded run's. Two shapes do that, and the lint reports both.
+"""Forbid a concurrency group whose eviction kills a CURRENT sibling's work rather
+than a superseded run's. The check reports two shapes.
 
-SHAPE 1 — a job that SKIPS still claims the slot.
+SHAPE 1: a job that SKIPS still claims the slot. GitHub claims a job's slot when
+it CREATES the job, BEFORE it reads the job's `if:`. So a run that skips the job
+evicts the member queued there, with any `cancel-in-progress`. The victim
+reports `cancelled` with every step a success. The check reports three arms:
 
-GitHub claims a job's concurrency slot when it CREATES the job, BEFORE it reads
-the job's `if:`. A run that skips the job therefore still takes the slot, and
-GitHub evicts whatever member was already queued there. When the group holds one
-value across a trigger the job serves AND a trigger it skips, the evicted member
-is a live run's real work on a commit nobody superseded.
+- the group holds one value on a trigger the job serves and one it skips;
+- a FIXED group sits behind an `if:` that reads the delivery (a label, the ref,
+  an input), so two runs of one trigger can split;
+- a run-id escape picks the run id on EVERY trigger the job serves, so the job
+  is never serialized. A workflow-level group gets the same reading.
 
-`cancel-in-progress` is irrelevant, which is what makes this invisible: the
-victim's jobs report `cancelled` with every step `completed` and `success`, so
-no log names a failure. One measured run finished all eleven steps and was then
-cancelled by a `labeled` run whose jobs all skipped.
+Fix: end the group `-shared` where the job serves and
+`-inert-${{ github.run_id }}` where it skips. `cond && '' || …` is always inert,
+because GitHub reads '' as false. Opt out with `# inert-group-ok: <reason>` per job.
 
-Neither of shape 2's conditions is needed here. The workflow need not declare a
-pull_request activity type outside the defaults, because the two triggers can be
-two of the defaults; and it need not back a required check, because the cost is
-the thrown-away work rather than a reddened gate. Fix it by varying the group by
-the same condition the `if:` reads — end the group `-shared` on the triggers the
-job serves and `-inert-${{ github.run_id }}` on the triggers it skips. Write the
-truthy half as a non-empty string: `cond && '' || …` is always inert, because
-GitHub reads the empty string as false. Opt out per job with
-"# inert-group-ok: <reason>".
-
-Two more arms of shape 1 read inside one trigger, and both use the same opt-out:
-
-- A FIXED group behind an `if:` that reads the delivery. On a `labeled` run,
-  `if: github.event.label.name == 'go'` can hold or fail. A push can read
-  `github.ref`, and a `workflow_dispatch` run can read `inputs.deploy`. So two
-  runs of one trigger can split into one that serves and one that skips, and
-  they share the one slot.
-- A run-id escape that picks the run id on EVERY trigger the job serves. The
-  condition is inverted, or the shared operand is `''`. The group then never
-  holds two runs, so the job is never serialized. A workflow-level group gets
-  the same reading over every trigger the workflow declares. Its opt-out sits
-  in the top-level `concurrency:` block.
-
-The sibling `check_collapsing_job_group` owns the neighbouring question: a group
-whose per-ref key is EMPTY on some event, so every run of that event shares one
-slot. There the runs sharing the slot are all runs of one event, so the job's
-`if:` decides whether any work is lost.
-
-SHAPE 2 — a ref-keyed group on a required-check workflow that can fire more than
-one run per commit.
-
-`check_static_concurrency` treats `github.ref` / `github.head_ref` keys as safe
-on the assumption that a ref-keyed run is only ever superseded by a *newer run
-of the same ref*, whose own reporter re-posts the check. That assumption breaks
-when `on.pull_request.types` includes an activity type outside the default
-{opened, synchronize, reopened}: types like `labeled` or `closed` fire a new
-run WITHOUT a new head SHA, so several runs queue on ONE commit (a Dependabot
-PR is born with labels — `opened` + one `labeled` per label land near-
-simultaneously). GitHub keeps at most one running + one pending run per group;
-the third same-SHA run cancels a sibling that is *current*, not superseded. Its
-`always()` reporter resolves `cancelled` → the required check goes RED on the
-live head with no real failure.
-
-`cancel-in-progress` cannot save a ref-keyed group here: `true` cancels the
-in-progress run (current SHA → red), `false` cancels the pending one (also
-current SHA → red). The safe fixes are to drop the group or key it on
-`github.run_id` (a group of one cannot cancel a sibling).
-
-A workflow "backs a required check" by EITHER of two routes. The heuristic
-route is a decide gate plus one of the shapes that fail closed on a broken gate:
-an `always()` reporter, or a fail-closed twin (`if: always() &&
-needs.<gate>.result != 'success'`). A workflow can also declare a required check
-with nothing but a `# required-check: true` marker on one job — the mandatory
-SSOT marker check_required_reporter enforces and sync_required_checks reads —
-or by a `.mergify.yml` queue rule that names a job's check in
-`check-success=<name>`, and that shape has no decide gate to find.
-
-Which jobs each route judges follows from what reads their results. An always()
-reporter is a funnel every job feeds, so that route judges every job. A twin
-reads only its gates' results, so that route judges the gates, the twins and the
-MARKED jobs; an unrelated job's cancellation reddens no check the twin posts.
-The marker route judges the workflow-level block plus the marked jobs alone.
-
-This lint is deliberately scoped to per-ref/per-PR groups (the key polarity
-check_static_concurrency calls safe). A STATIC group shares the failure mode but
-stays check_static_concurrency's territory at the workflow level, and a STATIC
-job-level group is left unflagged ON PURPOSE: moving a static workflow-level
-group down onto the expensive job is the remedy check_static_concurrency and
-check_cancellable_required_check both prescribe, so a lint that flagged it would
-fire on every application of the blessed fix.
-
-Opt out with "# pending-cancel-ok" for a deliberately-serialized workflow that
-is genuinely never a required check. That token is file-wide and answers shape 2
-only; shape 1 takes the per-job "# inert-group-ok: <reason>" instead.
+SHAPE 2: a per-ref group on a required-check workflow whose `pull_request.types`
+go past opened/synchronize/reopened. Those types queue several runs on ONE
+commit, and GitHub keeps one running and one pending run per group. So a third
+run cancels a current sibling, and its `always()` reporter goes red. Drop the
+group or key it on `github.run_id`. Opt out with the file-wide `# pending-cancel-ok`.
 """
 
 import sys
@@ -137,17 +69,11 @@ REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
 
-# The pull_request activity types that only fire alongside a new head SHA. Any
-# type OUTSIDE this set (labeled, closed, ready_for_review, …) fires a fresh run
-# on the SAME commit — the storm that makes a ref-keyed group cancel a current-
-# SHA sibling.
+# The pull_request activity types that only fire alongside a new head SHA.
 DEFAULT_PR_TYPES = frozenset({"opened", "synchronize", "reopened"})
 
-# Group-expression substrings that key a group per-ref / per-PR — one shared slot
-# for every run of the PR, including the same-SHA siblings a type storm queues.
-# `github.ref` also covers `github.ref_name`; `pull_request.number` covers
-# `github.event.pull_request.number`. Best-effort substring match of the group
-# expression, not a full ${{ }} parse — same policy as check_static_concurrency.
+# Substrings that key a group per-ref or per-PR. `github.ref` also covers
+# `github.ref_name`, and `pull_request.number` covers the event's long form.
 PER_REF_KEYS = (
     "github.ref",
     "github.head_ref",
@@ -155,16 +81,14 @@ PER_REF_KEYS = (
     "github.event.number",
 )
 
-# A group also keyed per-run is a group of one: it can never hold two runs, so
-# it can never pending-cancel a sibling. (Not run_attempt — concurrent runs
-# share attempt 1.)
+# A group keyed per-run is a group of one. `run_attempt` is not one, because
+# concurrent runs share attempt 1.
 PER_RUN_KEYS = ("github.run_id", "github.run_number")
 
 
 def _storm_types(doc: dict) -> set[str]:
     """The declared pull_request(_target) activity types that fire a run WITHOUT
-    a new head SHA — empty when the workflow sticks to the default types (or the
-    `pull_request:` / `pull_request: ~` shorthand, which means the defaults)."""
+    a new head SHA. The shorthand `pull_request:` means the default types."""
     # PyYAML parses the bareword key `on:` as the boolean True (YAML 1.1).
     triggers = doc.get("on", doc.get(True))
     if not isinstance(triggers, dict):
@@ -184,8 +108,7 @@ def _storm_types(doc: dict) -> set[str]:
 
 
 def _ref_keyed(group: object) -> bool:
-    """True when a concurrency group expression is keyed per-ref/per-PR and NOT
-    also per-run (github.run_id / run_number make it a group of one — safe)."""
+    """True when a concurrency group is keyed per-ref or per-PR and NOT per-run."""
     if group is None:
         return False
     text = str(group)
@@ -254,10 +177,8 @@ _MISFIRE_MESSAGE = (
 def _shape_one_message(name: str, group: str, if_value: object, triggers) -> str | None:
     """The shape-1 finding for one job, or None.
 
-    Three arms, in order. A trigger the job skips shares a group value with a
-    trigger it serves. A fixed group sits behind an `if:` that the payload
-    decides. A run-id escape picks the run id on every trigger the job serves.
-    Each arm answers only from definite readings, so it under-reports.
+    The arms run in the order of the module docstring. Each one answers only
+    from definite readings, so it under-reports.
     """
     skipped = job_skipped_triggers(if_value, triggers)
     served = [trigger for trigger in triggers if trigger not in skipped]
@@ -326,8 +247,8 @@ def _workflow_misfire_violations(text: str, doc: dict) -> list[tuple[int | None,
     """The finding for a workflow-level group whose run-id escape picks the run
     id on every trigger the workflow declares, or an empty list.
 
-    The group claims its slot for every run, so no job `if:` narrows the
-    triggers it serves. A declared opt-out in the `concurrency:` block clears it.
+    No job `if:` narrows the triggers it serves. An opt-out in the
+    `concurrency:` block clears it.
     """
     group = group_of(doc.get("concurrency"))
     if not isinstance(group, str) or not group_has_run_id_escape(group):
@@ -372,8 +293,7 @@ def _trigger_name(trigger) -> str:
 
 def _block_opted_out(comment_lines: list[str], block: tuple[int, str]) -> bool:
     """True if a reason-bearing `# inert-group-ok:` sits in a real YAML comment
-    inside the job's source block. COMMENT_LINES is the file with every
-    non-comment character blanked, so a quoted scalar cannot silence the lint."""
+    inside the job's block. COMMENT_LINES is the file's comment view."""
     start = block[0] - 1
     window = comment_lines[start : start + len(block[1].splitlines())]
     return any(annotated(line, INERT_OPT_OUT) for line in window)
@@ -382,14 +302,10 @@ def _block_opted_out(comment_lines: list[str], block: tuple[int, str]) -> bool:
 def check_file(
     path: Path, mergify: frozenset[str] = frozenset()
 ) -> list[tuple[int | None, str]]:
-    """Return (line, message) for every ref-keyed concurrency group — workflow-
-    level OR job-level — on a required-check workflow whose pull_request types
-    can queue multiple runs on one head SHA. MERGIFY holds the check names a
-    Mergify config gates on.
+    """Return (line, message) for every violation of either shape in PATH.
 
-    A file that cannot be parsed as YAML is itself reported as a violation
-    (line ``None``) rather than silently passed as clean — matching the sibling
-    workflow lints (check_workflow_pipefail &c.)."""
+    MERGIFY holds the check names a Mergify config gates on. A file that PyYAML
+    cannot parse is a finding at line ``None``."""
     text = path.read_text(encoding="utf-8")
     try:
         doc = safe_load(text)
@@ -433,11 +349,8 @@ def check_file(
             (concurrency_line(text), f"workflow-level {_message(storm, basis)}")
         )
 
-    # An always() reporter is a funnel every job feeds: it reads each job's
-    # result, so any job's cancellation can strand the required check. A TWIN
-    # reads only its gates' results, so an unrelated job's cancel reddens nothing
-    # it reports — under that shape the judged set is the gates, the twins, and
-    # whatever carries the marker. A marker-only workflow has no funnel at all.
+    # An always() reporter reads every job's result, so it judges every job. A
+    # twin reads only its gates, so it judges the gates, the twins and the marked jobs.
     if heuristic == ALWAYS_REPORTER_SHAPE:
         judged = jobs
     else:

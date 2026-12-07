@@ -1,20 +1,14 @@
 #!/usr/bin/env python3
 """Ban a shell ``git push`` whose destination is a protected branch.
 
-A repository that lands work through pull requests or a merge queue assumes every
-commit on the default branch passed review and the required checks. A script that
-pushes there directly skips both. With a merge queue it also invalidates every
-queued group, so the checks in flight start again.
-
-The check reads the refspec DESTINATION: ``main``, ``+HEAD:main`` and
-``HEAD:refs/heads/main`` land on ``main``, and ``main:topic`` does not. The bash
-grammar supplies the words, so a push in a comment, a message or a heredoc body
-is text. A destination that holds an expansion is unknown and is not reported.
+A direct push skips review and the required checks, and it restarts every
+merge-queue group. The check reads the refspec DESTINATION: ``main`` and
+``+HEAD:refs/heads/main`` land on ``main``, and ``main:topic`` does not. A
+destination that holds an expansion is unknown and is not reported.
 
 ``--branch NAME`` names a protected branch (repeatable; default ``main`` and
 ``master``). ``--git-command NAME`` names a function that takes git's own
-arguments (repeatable). A shell file is read whole; a workflow or action file has
-each ``run:`` value read. A push that must stay opts out with
+arguments (repeatable). A push that must stay opts out with
 ``# main-push-ok: <reason>`` on the command or in the comment block above it.
 """
 
@@ -51,8 +45,7 @@ DEFAULT_BRANCHES = ("main", "master")
 _GIT_VALUE_OPTIONS = frozenset(
     {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}
 )
-# `git push` options that take their value as the next word. Every other push
-# option is a bare flag or takes its value after `=`.
+# `git push` options that take their value as the next word.
 _PUSH_VALUE_OPTIONS = frozenset(
     {
         "-o",
@@ -205,8 +198,8 @@ def _unexcused(
 ) -> list[int]:
     """The start lines in SPANS that no reason-bearing opt-out covers.
 
-    COMMENTS is what each line says as a real comment (1-based line to text), so
-    a marker quoted inside a string or a heredoc excuses nothing.
+    COMMENTS maps a 1-based line to its real comment text. A marker inside a
+    string or a heredoc excuses nothing.
     """
     return sorted(
         start
@@ -237,9 +230,7 @@ def workflow_violations(
     opt-out is read from a real YAML comment or a real script comment.
     """
     spans: dict[int, int] = {}
-    # Every `run:` value, whatever its shell: a push from a `pwsh` step lands on
-    # main too. The markers come from the SAME scripts, so each step this can
-    # flag is a step that can carry its opt-out.
+    # Every `run:` value, whatever its shell: a push from a `pwsh` step lands on main too.
     scalars = yaml_run_scalars(text)
     for scalar in scalars:
         script = "\n" * text.count("\n", 0, scalar.start) + yaml_run_script(

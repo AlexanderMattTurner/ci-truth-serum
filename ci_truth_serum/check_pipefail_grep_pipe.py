@@ -1,79 +1,18 @@
 #!/usr/bin/env python3
 """Ban a TESTED pipeline that ends in a reader which answers before its input ends.
 
-A pipe holds about 64 KiB. The writer blocks when it has more to send and nobody
-takes it. Some readers answer without reading everything: ``grep -q`` stops at the
-first matching line, ``head -5`` stops after five lines, ``sed 1q`` stops after
-one. The reader exits, the writer's next write finds nobody at the other end, and
-the kernel kills the writer with ``SIGPIPE``. ``set -o pipefail`` then makes the
-pipeline's status 141, so every ``if``, ``&&`` and ``!`` around it reads 141 as
-"the reader said no". A real MATCH becomes a NO-MATCH.
+``grep -q``, ``head -5`` and ``sed 1q`` exit early. A writer with more than the
+64 KiB pipe buffer then dies of ``SIGPIPE``, and ``pipefail`` turns a real MATCH
+into exit 141. The check flags a pipeline when all of these hold:
 
-Nothing in the source text says how large the payload will be. The bug therefore
-passes every small-input test and fires in production. It is silent and dangerous:
-a teardown check that verifies a secret was removed
-(``secret_store ls | grep -q "$name"``) reports a still-present credential as gone
-the moment the listing outgrows the buffer.
+* pipefail is in effect there;
+* an ``if``, ``&&``, ``||`` or ``!`` reads its status, with no ``|| true``;
+* the LAST stage is a reader in ``_EARLY_EXIT_READERS``;
+* the stage before it is not ``echo``/``printf``/``:`` with literal arguments.
 
-WHAT IS FLAGGED — a pipeline where all of these hold:
-
-* pipefail is in effect where the pipeline runs (see ``_pipefail_start``);
-* the pipeline's exit status is READ (``_status_read``): the condition of an
-  ``if``/``while``/``until``/``elif``, an operand of ``&&``/``||``, or under
-  ``!``. A ``{ …; }`` or ``( … )`` that ends with the pipeline has the same status,
-  so a test of that group reads it too. A trailing ``|| true`` / ``|| :`` discards
-  the status, so it is not read;
-* the LAST stage is one of the readers in ``_EARLY_EXIT_READERS``;
-* the stage feeding that reader is not a bounded builtin (see below).
-
-THE FIX, in order of preference:
-
-* feed the reader without a writer process — ``reader <<<"$payload"`` instead of
-  ``printf '%s' "$payload" | reader``. There is then no process to signal, so the
-  status is the reader's own;
-* read the reader's own status: ``status=${PIPESTATUS[1]}``;
-* annotate ``# pipefail-grep-ok: <reason>`` when the payload has a structural size
-  bound well below the pipe buffer.
-
-BOUNDED PRODUCERS. ``echo``/``printf``/``:`` with only LITERAL arguments write once
-and cannot outrun the buffer, so they are exempt. An argument that expands
-(``printf '%s' "$input"``) is not bounded: it writes as many bytes as the variable
-holds. That distinction is the whole bug — a sandbox hook wrote an entire agent
-tool result through ``printf '%s' "$input" | grep -qiE …`` and read the SIGPIPE as
-"no network-failure signature".
-
-HEREDOC SCRIPTS. A ``|`` inside a heredoc body is data to the enclosing shell, but
-a body whose first line is a shell shebang is a SCRIPT the enclosing file writes
-out, and that script later runs. Each such body is parsed as shell and scanned;
-hits are reported at the enclosing file's line numbers, which is where a reader
-goes to fix them. The descent is one level: a generator that writes a generator is
-not a shape this pack has met.
-
-The script is parsed with tree-sitter-bash (the shared ``_cts_bash_ast`` grammar), so
-what the lint sees is what bash would run: a pipeline wrapped across physical lines
-is ONE pipeline node, and a reader name inside a string or a comment is text.
-Pipefail must be IN EFFECT where the pipeline runs: the first ``set`` command that
-turns it on must precede the pipeline in source order, and that command is read off
-the grammar (``_enables_pipefail``), so a printed string cannot arm the check. A
-pipeline inside a function body is gated on pipefail being set anywhere in the file,
-since the body runs at call time. A sourced bash library (no shebang, declaring
-``# shellcheck shell=bash``) inherits its strict-mode callers' pipefail, so it is
-treated as pipefail-scoped from its first byte.
-
-ONE REGEX ANSWERS A GRAMMAR QUESTION, and it is a deliberate exception. A ``sed``
-script is a language of its own, not shell, so the bash grammar cannot say where its
-commands begin. No ``tree-sitter-sed`` package exists to ask instead, so ``_SED_QUIT``
-matches the quit command by position in the script text. The script itself still
-arrives as a word from the AST, so only its INSIDE is scanned by text.
-
-LIMITATION: the reader set is the external programs this lint can name. A stage
-that is a shell function, or an interpreter running a script that returns early
-(``node dispatch.mjs``), reads as an ordinary command and is not flagged — whether
-an arbitrary program drains its standard input is not a question the bash grammar
-can answer. A command word that is an expansion (``"$GREP" -q``) is not matched
-either: the alternative is to guess what a variable holds.
-
-Invoked by pre-commit with the staged shell files as arguments.
+Fix it with ``reader <<<"$payload"``, or read ``${PIPESTATUS[1]}``. Opt out with
+``# pipefail-grep-ok: <reason>`` when the payload is well below the buffer. A
+heredoc body that starts with a shell shebang is scanned as a script.
 """
 
 import re
@@ -101,25 +40,16 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
 )
 from _cts_comments import shell_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
-# A sourced bash library carries no shebang and declares `# shellcheck shell=bash`. By
-# convention such a lib is sourced into strict-mode callers and must NOT re-set shell
-# options — so pipefail is active at RUNTIME even though no `set -o pipefail` appears in
-# the file. Treating it as pipefail-scoped is what catches the SIGPIPE trap in a sourced
-# lib's teardown credential check, which the in-file-only heuristic would miss.
+# A sourced bash library with no shebang inherits pipefail from its strict-mode callers.
 _SHELLCHECK_BASH = re.compile(r"#\s*shellcheck\s+shell=bash\b")
 
-# A heredoc body is a shell script when its FIRST line is a shell shebang. The body's
-# own content decides, not the delimiter word or the path it is written to: those are
-# naming conventions a generator may not follow, while the shebang is what decides how
-# the written file gets run.
+# A heredoc body is a shell script when its FIRST line is a shell shebang.
 _SHELL_SHEBANG = re.compile(r"^#!.*\b(?:ba)?sh\b")
 
-# Builtins that write once. Exempt only when every argument is a literal — see
-# `_producer_is_bounded`.
+# Builtins that write once, when every argument is a literal.
 _BOUNDED_PRODUCERS = frozenset({"echo", "printf", ":"})
 
-# Node types whose value the shell computes at run time. An argument containing one
-# has no size the source text can bound.
+# Node types whose value the shell computes at run time.
 _EXPANDING_TYPES = (
     "simple_expansion",
     "expansion",
@@ -130,37 +60,26 @@ _EXPANDING_TYPES = (
 
 _ALLOW = "pipefail-grep-ok"
 
-# The tokens separating pipeline stages in the grammar.
 _PIPE_TOKENS = frozenset({"|", "|&"})
 
-# The `||` right-hand sides that DISCARD the left side's status. Both always succeed
-# and do nothing, so `cmd || true` runs the same thing next whatever `cmd` returned.
+# The `||` right-hand sides that DISCARD the left side's status.
 _STATUS_DISCARD_WORDS = frozenset({"true", ":"})
 
-# The grep spellings this pack recognizes, and the options that make grep answer before
-# end of input: `-q`/`--quiet`/`--silent` (answer at the first matching line), `-m N`/
-# `--max-count` (answer at the Nth), `-l`/`--files-with-matches` (answer at the first).
-# `-L` and `-c` must read everything to answer, so the short letters are matched
-# case-sensitively on purpose.
+# The grep options that answer early. `-L` and `-c` read everything, so case matters.
 _GREP_COMMANDS = frozenset({"grep", "egrep", "fgrep", "ggrep", "rg"})
 _GREP_EARLY_LETTERS = frozenset("qlm")
 _GREP_EARLY_LONG = frozenset(
     {"--quiet", "--silent", "--max-count", "--files-with-matches"}
 )
 
-# `head`'s count options. A NEGATIVE count (`head -n -5`) means "all but the last five",
-# which head can only know at end of input, so it drains and is safe.
+# `head`'s count options. A NEGATIVE count (`head -n -5`) reads to end of input.
 _HEAD_COUNT_OPTS = frozenset({"-n", "-c", "--lines", "--bytes"})
 
-# One sed address: a line number, `$`, or a `/…/` regex whose delimiter a backslash can
-# escape.
+# One sed address: a line number, `$`, or a `/…/` regex.
 _SED_ADDRESS = r"(?:[0-9$]+|/(?:\\.|[^/])*/)"
 
-# A `q`/`Q` sitting where a sed COMMAND goes: at the start of the script or after a
-# `;`/`}`/newline, optionally behind an address, an address range or a negated address
-# (`1q`, `$q`, `/marker/q`, `2,3q`, `$!q`) and optionally carrying an exit code (`q5`).
-# Anchoring on the command position is what keeps `sed 's/query/x/'` — whose `q` is
-# inside a regex — unflagged.
+# A `q`/`Q` where a sed COMMAND goes, behind an optional address (`1q`, `$!q`).
+# sed is not shell, and no tree-sitter-sed exists, so a regex reads the script.
 _SED_QUIT = re.compile(
     rf"""(?:^|[;{{}}\n])\s*                            # script start, or after a separator
         (?:{_SED_ADDRESS}(?:,{_SED_ADDRESS})?!?\s*)?  # optional address, range or negation
@@ -173,16 +92,7 @@ _SED_QUIT = re.compile(
 def _enables_pipefail(node) -> bool:
     """True when NODE is a `set` command that turns pipefail ON.
 
-    Read off the grammar, not the command's text. bash gives `-o` its option name in
-    the NEXT word, so this asks for a short-flag cluster ending in `o` (`-o`, `-euo`,
-    `-Eeuo`) followed by the word `pipefail`. `set +o pipefail` DISABLES it and starts
-    with `+`, so it never matches.
-
-    The text scan this replaces read a `command` node's whole source, which meant an
-    ARGUMENT could arm the check: `echo "set -euo pipefail"` prints a string and
-    changes no shell option, and every pipeline after it was judged as though pipefail
-    were on. Whether a token is a command word or a string a command prints is a
-    structural question, and only the grammar answers it."""
+    It needs a short-flag cluster that ends in `o` (`-euo`), then `pipefail`."""
     if _command_name(node) != "set":
         return False
     words = [unquote(w) for w in command_words(node)[1:]]
@@ -196,12 +106,8 @@ def _enables_pipefail(node) -> bool:
 
 
 def _command_name(node) -> str | None:
-    """The basename of NODE's command word (`/bin/grep` -> `grep`), or None when NODE
-    is not a simple command or its name is computed.
-
-    A `! cmd` pipeline stage parses as a `negated_command` wrapping the command — unwrap
-    it so the negation cannot hide the command's identity. A name carrying a `$` is an
-    expansion: what it runs is a run-time fact, so it names no program here."""
+    """The basename of NODE's command word, or None when NODE is not a simple
+    command or its name holds a `$`."""
     while node.type == "negated_command" and node.children:
         node = node.children[-1]
     if node.type != "command":
@@ -214,10 +120,7 @@ def _command_name(node) -> str | None:
 
 
 def _argument_words(node) -> list[str]:
-    """NODE's argument text, one entry per argument, after quote removal.
-
-    Only the `command`'s argument children are read, so a redirect (`2>/dev/null`) and
-    an environment prefix (`LC_ALL=C`) never reach a caller looking for an option."""
+    """NODE's argument text, one entry per argument, after quote removal."""
     while node.type == "negated_command" and node.children:
         node = node.children[-1]
     return [
@@ -228,9 +131,7 @@ def _argument_words(node) -> list[str]:
 
 
 def _short_cluster_letters(word: str) -> str:
-    """The option letters of a short flag cluster (`-qiF` -> `qiF`), or `""` when WORD
-    is not one. A long option, a bare `-`, and grep's `-5` context count all return
-    `""`, so a caller testing for a letter never matches them."""
+    """The option letters of a short flag cluster (`-qiF` -> `qiF`), or `""`."""
     if not word.startswith("-") or word.startswith("--") or len(word) < 2:
         return ""
     return "" if word[1].isdigit() else word[1:]
@@ -240,7 +141,7 @@ def _grep_exits_early(words: list[str]) -> bool:
     """True when this grep invocation answers before end of input."""
     for word in words:
         if word == "--":
-            return False  # everything after is a pattern or a path, never an option
+            return False
         if word.split("=", 1)[0] in _GREP_EARLY_LONG:
             return True
         if _GREP_EARLY_LETTERS & set(_short_cluster_letters(word)):
@@ -249,8 +150,7 @@ def _grep_exits_early(words: list[str]) -> bool:
 
 
 def _head_exits_early(words: list[str]) -> bool:
-    """True unless this head invocation carries a NEGATIVE count, which makes it read
-    to end of input before it can print anything."""
+    """True unless this head invocation carries a NEGATIVE count."""
     for index, word in enumerate(words):
         if word in _HEAD_COUNT_OPTS:
             value = words[index + 1] if index + 1 < len(words) else ""
@@ -287,11 +187,7 @@ def _is_literal(node) -> bool:
 
 
 def _producer_is_bounded(node) -> bool:
-    """True when the stage feeding the reader writes a single bounded chunk.
-
-    `echo hello` and `printf '%s\\n' done` qualify. `printf '%s' "$input"` does not: it
-    writes as many bytes as `$input` holds, which is unbounded and is exactly how the
-    real defect reached production."""
+    """True when the stage feeding the reader writes a single bounded chunk."""
     while node.type == "negated_command" and node.children:
         node = node.children[-1]
     if _command_name(node) not in _BOUNDED_PRODUCERS:
@@ -302,8 +198,7 @@ def _producer_is_bounded(node) -> bool:
 
 
 def _status_discarded(node) -> bool:
-    """True when NODE is the left operand of a `|| true` / `|| :` — the shell's way of
-    saying the status does not matter, so nothing can misread it."""
+    """True when NODE is the left operand of a `|| true` / `|| :`."""
     parent = node.parent
     if parent is None or parent.type != "list":
         return False
@@ -317,10 +212,8 @@ def _status_discarded(node) -> bool:
 def _status_read(pipeline, negated: bool) -> bool:
     """True when PIPELINE's exit status changes what runs next.
 
-    A status that only reaches `set -e` is not counted: whether `-e` is in force there
-    is a run-time fact (an `if` around a caller, a `set +e`, a sourcing script), so the
-    text cannot say. That gate is the precision lever for the wider reader set — it cut
-    a naive trigger from 43 hits to 14 over the consumer tree, losing no true positive.
+    A status that only reaches `set -e` does not count, because whether `-e` is in
+    force there is a run-time fact.
     """
     carrier = status_carrier(pipeline)
     if _status_discarded(carrier):
@@ -336,9 +229,7 @@ def _status_read(pipeline, negated: bool) -> bool:
 def _pipefail_start(text: str, root) -> int | None:
     """The byte offset from which pipefail is in effect, or None when it never is.
 
-    A sourced bash library (no shebang + `# shellcheck shell=bash`) inherits strict
-    mode from its callers, so it is scoped from byte 0. Otherwise the first `set`
-    command that enables pipefail marks the start."""
+    A sourced bash library starts at byte 0."""
     physical = source_lines(text)
     no_shebang = not (physical and physical[0].startswith("#!"))
     if no_shebang and any(_SHELLCHECK_BASH.search(raw) for raw in physical[:5]):
@@ -352,8 +243,7 @@ def _pipefail_start(text: str, root) -> int | None:
 
 
 def _in_function(node) -> bool:
-    """True when NODE sits inside a function body — executed at call time, not at
-    its source position."""
+    """True when NODE sits inside a function body."""
     current = node.parent
     while current is not None:
         if current.type == "function_definition":
@@ -363,10 +253,7 @@ def _in_function(node) -> bool:
 
 
 def _scan(text: str, root) -> list[int]:
-    """1-based violating lines in ONE shell source, ignoring any heredoc scripts.
-
-    ROOT is TEXT's already-parsed tree — the caller holds it because it also walks it
-    for heredoc bodies, and one parse per source is the cost this pack budgets."""
+    """1-based violating lines in ONE shell source, ignoring any heredoc scripts."""
     start = _pipefail_start(text, root)
     if start is None:
         return []
@@ -374,9 +261,7 @@ def _scan(text: str, root) -> list[int]:
     said = shell_comments(text)
     hits: set[int] = set()
     for pipeline in iter_nodes(root, "pipeline"):
-        # A pipeline that runs before pipefail is enabled returns the reader's own
-        # status — no SIGPIPE false-negative is possible there. A function body is the
-        # exception: it executes at call time, after a later `set -o pipefail`.
+        # A function body runs at call time, after a later `set -o pipefail`.
         if pipeline.start_byte < start and not _in_function(pipeline):
             continue
         stages = [c for c in pipeline.children if c.type not in _PIPE_TOKENS]
@@ -385,8 +270,7 @@ def _scan(text: str, root) -> list[int]:
         negated = stages[0].type == "negated_command"
         if not _status_read(pipeline, negated):
             continue
-        # Only the LAST stage decides the pipeline's answer, so only its early exit can
-        # be misread as that answer.
+        # Only the LAST stage decides the pipeline's answer.
         reader = stages[-1]
         if not _exits_before_draining(reader) or _producer_is_bounded(stages[-2]):
             continue
@@ -404,11 +288,7 @@ def _scan(text: str, root) -> list[int]:
 
 def heredoc_scripts(root) -> list[tuple[int, str]]:
     """Every heredoc body under ROOT that is itself a shell script, as
-    `(1-based line of the body's first line, body source)`.
-
-    The enclosing shell treats such a body as inert text, and correctly so. The file it
-    writes is not inert: it is a hook that later runs. Four SIGPIPE-misreading hooks
-    reached a sandbox image that way, invisible to every shell lint."""
+    `(1-based line of the body's first line, body source)`."""
     found = []
     for body in iter_nodes(root, "heredoc_body"):
         source = node_text(body)
@@ -422,9 +302,8 @@ def violations(text: str) -> list[int]:
     """1-based line numbers of TEXT's tested pipelines that end in an early-exit reader
     under pipefail, without a ``# pipefail-grep-ok:`` annotation.
 
-    Heredoc bodies that hold a shell script are scanned too, and their hits are shifted
-    to the enclosing file's line numbers. Each such body is its own file for the purpose
-    of the pipefail gate and the annotation, because it becomes its own file."""
+    A heredoc script is scanned as its own file, and its hits use the enclosing
+    file's line numbers."""
     root = parse(text)
     hits = _scan(text, root)
     for body_line, source in heredoc_scripts(root):

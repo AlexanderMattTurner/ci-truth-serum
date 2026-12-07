@@ -1,27 +1,18 @@
 #!/usr/bin/env python3
-"""
-Enforce no path/branch filter under pull_request(_target): triggers in workflows.
+"""Enforce no path/branch filter under pull_request(_target): triggers in workflows.
 
-A workflow-level filter on a pull_request trigger means the workflow never fires
-when a PR doesn't match it — GitHub shows a required check as
-"Expected — Waiting" forever and the PR can't be merged. Two filter families do
+When a PR does not match a workflow-level filter, the workflow never fires. A
+required check then shows "Expected — Waiting" forever. Two filter families do
 this:
 
-  * paths / paths-ignore — a PR that doesn't touch (or touches only ignored)
-    paths skips the workflow. The fix is to move path filtering into a job (a
-    "decide" job that gates the expensive jobs on a diff), so the workflow
-    always fires and always reports while the work skips when nothing relevant
-    changed.
-  * branches / branches-ignore — a PR whose base branch isn't listed skips the
-    workflow. The trap is a STACKED PR based on another feature branch: a
-    `branches: [main]` filter skips it, and GitHub does NOT re-fire the workflow
-    when it retargets the child's base to main on the parent's merge, so the
-    required checks hang permanently. The fix is to drop the filter — a required
-    check must fire for every PR regardless of base branch.
+  - paths / paths-ignore. Move the path filter into a "decide" job that gates
+    the expensive jobs, so the workflow always reports.
+  - branches / branches-ignore. A STACKED PR on a feature branch skips the
+    workflow. GitHub does NOT fire it again when the base retargets to main, so
+    the required checks hang. Drop the filter.
 
-Opt out with a "# not-required-check" comment on the pull_request(_target):
-trigger line when the workflow is deliberately advisory and never a required
-status check.
+Opt out with "# not-required-check" on the pull_request(_target): trigger line
+when the workflow is never a required status check.
 """
 
 import re
@@ -51,19 +42,13 @@ def locate_trigger(text: str, trigger: str) -> tuple[int, bool]:
     pairs = zip(text.splitlines(), yaml_comment_view(text))
     for num, (line, said) in enumerate(pairs, 1):
         if re.match(rf"^\s*{trigger}\s*:", line):
-            # The raw line finds the trigger and anchors the report. SAID is
-            # that line's comment, so a `#` inside a quoted scalar
-            # (`branches: ["# not-required-check"]`) is content and opts nobody out.
+            # SAID is that line's comment, so a `#` in a quoted scalar opts nobody out.
             return num, annotated(said, OPT_OUT, require_reason=False)
     return 1, False
 
 
 def remediation(filter_key: str, trigger: str) -> str:
-    """The tailored message for a filter family that strands a required check.
-
-    paths/branches hang the same way but have different fixes: a path filter
-    belongs in a decide job; a branch filter must simply go (a required check
-    fires for every PR base)."""
+    """The tailored message for a filter family that strands a required check."""
     if filter_key in PATH_FILTERS:
         cause_fix = (
             "prevents the workflow from reporting when paths don't match. "
@@ -86,11 +71,8 @@ def remediation(filter_key: str, trigger: str) -> str:
 
 def check_file(path: Path) -> tuple[int | None, str] | None:
     """Return (line, message) if the workflow filters paths/branches on a
-    pull_request trigger.
-
-    A file that cannot be parsed as YAML is itself reported as a violation
-    (line ``None``) rather than silently passed as clean — matching the sibling
-    workflow lints (check_workflow_pipefail &c.)."""
+    pull_request trigger. A file that PyYAML cannot parse is a finding at line
+    ``None``."""
     text = path.read_text(encoding="utf-8")
     try:
         doc = safe_load(text)

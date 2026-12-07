@@ -1,62 +1,25 @@
 #!/usr/bin/env python3
 """Verify a decide-gated job's path filters cover every file the job depends on.
 
-Repos using this pack gate expensive jobs behind a `decide` job (a call to
-`decide-reusable.yaml`) plus `if: needs.decide.outputs.run == 'true'`. The
-decide call declares its change filter in one of two shapes: a `filters:` spec
-of dorny/paths-filter glob groups, or a `paths-regex:` single extended-regex
-(ERE) string matched at runtime by `grep -qE` against the changed-file list
-(an empty `paths-regex` is a deliberately keyword-only gate — path coverage is
-not applicable, so nothing is ever reported uncovered for it). A call passing
-`derive-paths-regex: true` asks the decide job to widen the committed value with
-the closure of the jobs it gates when it RUNS, so the committed value is only a
-seed. That derivation is static analysis, so it covers the dependencies this
-lint DISCOVERS and nothing declared by hand: a `# gate-deps:` path is still
-matched against the seed. When the filter
-omits a file the gated job actually depends on, a PR changing only that file
-skips the job and the `always()` reporter goes green — a fail-open exactly when
-the dependency changed. That has recurred (a composite action omitted from
-every filter; a helper script omitted from a test gate) despite the rule being
-documented, because nothing enforced it.
+A gated job runs behind a `decide` job (a call to `decide-reusable.yaml`) and
+`if: needs.decide.outputs.run == 'true'`. When the filter omits a file the job
+depends on, a PR that changes only that file skips the job. The `always()`
+reporter then goes green, so the gate fails open when the dependency changed.
 
-For each workflow with the decide pattern, this lint computes each gated job's
-static dependencies and demands the union of the filter globs of every decide
-job the gate references cover them:
+The decide call takes `filters:` (dorny/paths-filter globs), `paths-regex:` (an
+ERE for `grep -qE`), or `derive-paths-regex: true`. The filters of the gate's
+decide jobs must cover these dependencies:
 
-  * every LOCAL composite action a step `uses: ./<dir>` — the whole dir (a
-    `uses:` naming a dir absent from disk is its own hard error);
-  * every `.github/scripts/…` path a `run:` body mentions, plus ONE level of
-    transitivity — a referenced shell script (`.sh`/`.bash`) on disk is scanned
-    for further `.github/scripts/…` references (which covers `source`/`.`
-    inclusions, whose targets live there);
-  * every path declared with a `# gate-deps: <path> [<path>…]` comment — the
-    escape valve for semantic deps static analysis can't see (e.g. `bin/` when
-    the gated tests execute host scripts). Attachment rule: the comment counts
-    when it appears anywhere inside the gated job's OR its decide job's source
-    block — the job key line through the last line indented deeper than it
-    (`_job_blocks` scoping, shared with the required-check lint). The comment
-    must be a real YAML comment. A `# gate-deps:` ADDS a path this lint then
-    proves is covered, so a line a step merely PRINTS would report a gate as
-    complete that is not. A `# path-gate-ok:` only removes a finding, so it is
-    also read from a `run:` script, beside the step it excuses.
+  * each LOCAL composite action that a step `uses: ./<dir>`, as the whole dir;
+  * each `.github/scripts/…` path that a `run:` body names, and one more hop
+    through a named `.sh`/`.bash` script;
+  * each path in a `# gate-deps: <path> [<path>…]` comment in the gated job's
+    block or its decide job's block. The comment must be a real YAML comment.
 
-A dependency is covered when every git-tracked file under it matches at least
-one filter glob — partial coverage still fails open for the unmatched files, so
-they are reported. Globs are matched the way decide-reusable's dorny/paths-filter
-applies them: against the full repo-relative path, `**` crossing `/` boundaries,
-`*`/`?` confined to one segment, dotfiles matched.
-
-Suppress a finding for one dependency with a `# path-gate-ok: <dep> <reason>`
-comment inside the gated job's block; the reason is mandatory. Workflows without
-the decide pattern are skipped silently. Globs every workflow like the other
-workflow lints; the passed file list is ignored.
-
-The hook is registered `always_run` (not filtered to workflow files): coverage
-is a point-in-time property of the whole tree, and it can break from the
-DEPENDENCY side — a new file added under a composite action's dir or a declared
-`# gate-deps:` dir violates "every tracked file under the dep is matched"
-without any workflow file changing, which a files-filtered hook would never
-re-check. The full scan is cheap (YAML parsing plus regex matching).
+A dependency is covered when every git-tracked file under it matches a filter.
+Opt out of one with `# path-gate-ok: <dep> <reason>` in the gated job's block.
+The check ignores the passed file list. The hook is `always_run`, because a new
+file under a dependency can break coverage with no workflow change.
 """
 
 import re
@@ -76,8 +39,7 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
 )
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
-# The workflow lints anchor discovery at the repo being scanned. pre-commit runs
-# the hook from the consumer repo root, so cwd is that root; tests override these.
+# pre-commit runs the hook from the consumer repo root. Tests override these.
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 
@@ -99,10 +61,8 @@ _GATE_REF = re.compile(r"needs\.(?P<job>[\w-]+)\.outputs\.run")
 def glob_to_regex(pattern: str) -> re.Pattern[str]:
     """Compile one dorny/paths-filter glob into an anchored full-path regex.
 
-    Mirrors the action's micromatch semantics on the subset these filters use:
-    `**/` matches zero or more whole segments, a trailing/bare `**` matches
-    anything across segments, `*`/`?` stay within one segment, `[…]` classes
-    pass through (`[!…]` negates), and dotfiles are matched (dot: true).
+    This follows micromatch: `**/` matches zero or more whole segments, `*`/`?`
+    stay within one segment, `[!…]` negates, and dotfiles match.
     """
     out = ["^"]
     i, n = 0, len(pattern)
@@ -142,10 +102,8 @@ def glob_to_regex(pattern: str) -> re.Pattern[str]:
 def filter_patterns(filters_value: object) -> list[str]:
     """Every glob string in a decide job's `filters:` spec, across all groups.
 
-    The gate opens when ANY group matches (`decide-reusable.yaml` sets `run` to
-    'true' whenever `changes != '[]'`), so coverage is the union of all groups'
-    patterns. A dorny change-type entry (`- added|modified: 'x'`) contributes its
-    pattern value(s).
+    The gate opens when ANY group matches, so coverage is the union of the
+    groups. A change-type entry (`- added|modified: 'x'`) gives its patterns.
     """
     spec = safe_load(filters_value) if isinstance(filters_value, str) else None
     if not isinstance(spec, dict):
@@ -167,21 +125,16 @@ def filter_patterns(filters_value: object) -> list[str]:
 def _derives_paths_regex(with_: dict) -> bool:
     """True when a decide call asks the decide job to derive its paths-regex.
 
-    YAML reads the bare word `true` as a boolean and a quoted `'true'` as the
-    string, so both spellings count. Every other value reads the committed seed,
-    including an unresolved `${{ }}` expression and a number — `1 == True` in
-    Python, so a plain membership test reads `derive-paths-regex: 1` as on. The
-    exemption a derived gate earns rests on a value a reader can see.
+    The boolean `true` and the string `'true'` count. Every other value, such as
+    `1` or a `${{ }}` expression, reads the committed seed.
     """
     value = with_.get("derive-paths-regex")
     return value is True or value in ("true", "True")
 
 
 def is_decide_job(job: object) -> bool:
-    """True for a job calling decide-reusable.yaml with a `filters:`,
-    `paths-regex:` or `derive-paths-regex:` input — the change-filter shapes
-    decide-reusable accepts. The third names no filter itself: it asks the decide
-    job to derive one when it runs, so a caller may pass it with a seed or alone."""
+    """True for a job that calls decide-reusable.yaml with a `filters:`,
+    `paths-regex:` or `derive-paths-regex:` input."""
     if not isinstance(job, dict):
         return False
     uses = str(job.get("uses", "")).partition("@")[0]
@@ -202,36 +155,10 @@ def decide_matchers(
 ) -> list[re.Pattern[str]]:
     """The file matchers for one decide job, as the union of its declared shapes.
 
-    `filters:` globs translate through `glob_to_regex`. A `paths-regex:` ERE
-    string compiles per LINE, matched with `.search()`, mirroring runtime
-    `grep -qE`: grep reads a newline in a pattern as an alternation separator,
-    and a generator that writes one alternative per line (so two branches adding
-    different files edit different lines) then produces a pattern Python `re`
-    compiles whole and matches nothing with. An empty string is a deliberately
-    keyword-only gate, so path coverage is not applicable — it becomes a
-    match-everything matcher (`re.compile("")`, whose `.search` matches any
-    string) so no dependency is reported uncovered. An unresolved
-    `${{ inputs.paths-regex }}` expression compiles to a literal that matches no
-    real path — fail-closed and correct, so the author must statically cover the
-    deps or suppress.
-
-    A BLANK line is the empty pattern, which grep matches against every path.
-    It is dropped rather than honoured: reading it as match-everything would
-    report a whole gate covered on a pattern nobody wrote deliberately.
-
-    `derive-paths-regex: true` also becomes match-everything, and it is the one
-    case where that is not a concession. The decide job widens the committed
-    value with the execution closure of the jobs it gates — every local composite
-    action, every script their `run:` bodies invoke, and the load edges under
-    those — which is a superset of the dependencies this lint DISCOVERS, and a
-    derivation that cannot run emits `run=true`. So a discovered dependency
-    cannot be silently skipped, and the committed value is a seed holding only
-    the terms no scan reaches.
-
-    That superset stops where the scan stops. A `# gate-deps:` path is declared
-    because no static scan reaches it, so the derivation misses it too. For those
-    paths `analyze` passes EXEMPT_DERIVED false and gets the seed's own matchers,
-    because the seed is the one place a declared path can be matched.
+    A `paths-regex:` compiles per LINE, because `grep -qE` reads a newline as
+    an alternation. An empty value, or `derive-paths-regex: true`, matches every
+    path. The run-time derivation cannot reach a `# gate-deps:` path, so
+    `analyze` passes EXEMPT_DERIVED false for it.
     """
     if exempt_derived and _derives_paths_regex(with_):
         return [re.compile("")]
@@ -257,8 +184,7 @@ def _normalize(dep: str) -> str:
 
 
 def _run_scripts(run: object) -> list[str]:
-    # Strip a trailing `.` the greedy capture pulls off a sentence-ending
-    # comment (`# … .github/scripts/foo.sh.`) — no real path ends in a dot.
+    # A sentence-ending comment leaves a trailing `.`, and no real path ends in one.
     return (
         [s.rstrip(".") for s in _SCRIPT_REF.findall(run)]
         if isinstance(run, str)
@@ -267,14 +193,9 @@ def _run_scripts(run: object) -> list[str]:
 
 
 def job_dependencies(job: dict, read_repo_file) -> tuple[list[str], list[str]]:
-    """(dependency paths, missing local composite dirs) statically derivable from
-    a gated job's steps. READ_REPO_FILE(rel) returns a repo-relative file's text
-    or None when absent.
+    """(dependency paths, missing local composite dirs) from a gated job's steps.
 
-    Composite deps are the `uses: ./<dir>` directory; script deps are every
-    `.github/scripts/…` token in a `run:` body, followed one transitive hop —
-    a referenced `.sh`/`.bash` script on disk is itself scanned for further
-    `.github/scripts/…` references (`source`/`.` inclusions live there).
+    READ_REPO_FILE(rel) returns a repo-relative file's text, or None when absent.
     """
     deps: dict[str, None] = {}
     missing: list[str] = []
@@ -303,11 +224,8 @@ def job_dependencies(job: dict, read_repo_file) -> tuple[list[str], list[str]]:
 def _suppression_markers(block: str) -> str:
     """BLOCK with every byte blanked that cannot carry a `# path-gate-ok:`.
 
-    Two surfaces survive, because a job holds two languages: a real YAML
-    comment, and a `run:` value, where a `#` opens the script's own comment. A
-    `#` inside any other scalar is a value the job's own author writes, so
-    `name: "# path-gate-ok: x"` marks nothing. Honouring it would let that
-    author switch this check off.
+    A real YAML comment and a `run:` value survive. `name: "# path-gate-ok: x"`
+    marks nothing.
     """
     return "\n".join(yaml_script_view(block))
 
@@ -315,24 +233,15 @@ def _suppression_markers(block: str) -> str:
 def _declaration_markers(block: str) -> str:
     """BLOCK with every byte blanked that cannot carry a `# gate-deps:`.
 
-    One surface, and it is narrower than `_suppression_markers`, because the
-    two markers do different jobs. A `# path-gate-ok:` REMOVES a finding, and a
-    reader can see the dependency it excuses. A `# gate-deps:` ADDS a path this
-    check then proves is covered, so a made-up path reports a gate as complete
-    that is not.
-
-    A job's script prints and greps paths all day. `echo "# gate-deps: src/"`
-    is a line a step outputs, not a declaration its author wrote, and reading
-    it turns a real gap into a false green. So a declaration is read only from
-    a real YAML comment.
+    Only a real YAML comment survives. A `# gate-deps:` ADDS a path, so a line
+    that a step prints (`echo "# gate-deps: src/"`) would turn a gap into a
+    false green.
     """
     return "\n".join(yaml_comment_view(block))
 
 
 def declared_deps(*blocks: str) -> list[str]:
-    """Paths declared via `# gate-deps:` comments across the given job blocks.
-
-    Each block is read through `_declaration_markers`."""
+    """Paths declared via `# gate-deps:` comments across the given job blocks."""
     deps: dict[str, None] = {}
     for block in blocks:
         for match in _GATE_DEPS.finditer(_declaration_markers(block)):
@@ -343,7 +252,7 @@ def declared_deps(*blocks: str) -> list[str]:
 
 def suppressions(block: str) -> tuple[dict[str, str], list[str]]:
     """(dep → reason, deps suppressed without a reason) from `# path-gate-ok:`
-    comments in a gated job's block. Read through `_suppression_markers`."""
+    comments in a gated job's block."""
     with_reason: dict[str, str] = {}
     reasonless: list[str] = []
     for match in _PATH_GATE_OK.finditer(_suppression_markers(block)):
@@ -357,9 +266,8 @@ def suppressions(block: str) -> tuple[dict[str, str], list[str]]:
 
 
 def tracked_files(dep: str) -> list[str]:
-    """The git-tracked files under DEP (itself, when DEP is a file), asked of the
-    repo being linted. Falls back to the literal path when nothing is tracked
-    (an untracked-but-referenced path must still be covered by the filters)."""
+    """The git-tracked files under DEP, or DEP itself when git tracks nothing
+    there. The filters must still cover an untracked path that a job names."""
     proc = subprocess.run(
         ["git", "ls-files", "--", dep],
         cwd=REPO_ROOT,
@@ -372,8 +280,7 @@ def tracked_files(dep: str) -> list[str]:
 
 
 def uncovered_files(dep: str, patterns: list[re.Pattern[str]]) -> list[str]:
-    """The tracked files under DEP that NO filter glob matches. A partial match
-    is still fail-open for the unmatched files, so every file must match."""
+    """The tracked files under DEP that NO filter glob matches."""
     return [f for f in tracked_files(dep) if not any(pat.search(f) for pat in patterns)]
 
 
@@ -404,8 +311,7 @@ def analyze(doc: object, text: str, read_repo_file) -> list[tuple[int | None, st
         if not gates:
             continue
         line = job.get("__line__")
-        # The job only skips when EVERY referenced gate is closed, so a dep
-        # covered by ANY referenced decide job's filters cannot fail open.
+        # The job skips only when EVERY referenced gate is closed.
         patterns = [pat for gate in gates for pat in compiled[gate]]
         seed_patterns = [pat for gate in gates for pat in seeds[gate]]
         gate_names = "/".join(sorted(gates))
@@ -430,10 +336,7 @@ def analyze(doc: object, text: str, read_repo_file) -> list[tuple[int | None, st
                     f"out of the gate (`# {OPT_OUT}: {dep} <reason>`).",
                 )
             )
-        # A `# gate-deps:` path is declared because no static scan reaches it,
-        # and the decide job's run-time derivation is a static scan too. So a
-        # derived gate is not applicable for what job_dependencies DISCOVERS,
-        # while a declared path is still matched against the committed seed.
+        # The run-time derivation cannot reach a declared path, so the seed must match it.
         discovered = dict.fromkeys(deps)
         checks = [(dep, patterns) for dep in discovered]
         checks += [
@@ -461,8 +364,7 @@ def analyze(doc: object, text: str, read_repo_file) -> list[tuple[int | None, st
 
 
 def _read_repo_file(rel: str) -> str | None:
-    """Text of a repo-relative file under REPO_ROOT, None when absent/unreadable
-    — a missing referenced path is a finding for the caller, not a crash."""
+    """Text of a repo-relative file under REPO_ROOT, or None when it is absent."""
     try:
         return (REPO_ROOT / rel).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
@@ -470,11 +372,8 @@ def _read_repo_file(rel: str) -> str | None:
 
 
 def check_file(path: Path) -> list[tuple[int | None, str]]:
-    """(line, message) for every violation in PATH. A file this lint cannot parse
-    as YAML is itself reported as a violation (line ``None``) rather than
-    silently passed as clean: "no findings" on unparseable input would be
-    exactly the fail-open this lint exists to catch. (YAML *syntax* is
-    actionlint's job — this only fires when PyYAML can't build a document.)"""
+    """(line, message) for every violation in PATH. A file that PyYAML cannot
+    parse is a finding at line ``None``."""
     text = path.read_text(encoding="utf-8")
     try:
         doc = yaml.load(text, Loader=_LineLoader)
