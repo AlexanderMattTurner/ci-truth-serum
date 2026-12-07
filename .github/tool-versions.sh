@@ -1,9 +1,9 @@
 # shellcheck shell=bash disable=SC2034  # these are consumed by files that source this one
 # Single source of truth for the versions of the CI-only tools this repo pins.
 #
-# mergiraf backs the structural pre-pass in auto-resolve/prepare.sh: a
-# syntax-aware merge that resolves the structural subset of a PR's source
-# conflicts so only genuinely semantic conflicts reach the paid LLM pass.
+# mergiraf is the syntax-aware merge driver that .gitattributes names. It
+# resolves the structural subset of a merge's conflicts, so only semantic
+# conflicts reach the paid model tier of template-sync-resolve.sh.
 # install-mergiraf.sh sources this file, then downloads the pinned release
 # tarball from Codeberg and sha256-verifies it before extracting (fail-closed).
 # Bump MERGIRAF_VERSION together with the checksum.
