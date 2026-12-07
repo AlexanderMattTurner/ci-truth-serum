@@ -91,7 +91,9 @@ def test_local_callee(job, expected) -> None:
 def test_action_path_finds_either_definition_name(tmp_path: Path, name: str) -> None:
     action = tmp_path / ".github" / "actions" / "setup"
     action.mkdir(parents=True)
-    (action / name).write_text("runs: {using: composite, steps: []}\n")
+    (action / name).write_text(
+        "runs: {using: composite, steps: []}\n", encoding="utf-8"
+    )
     assert wf.action_path("./.github/actions/setup/", tmp_path) == action / name
 
 
