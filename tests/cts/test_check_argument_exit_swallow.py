@@ -345,9 +345,9 @@ def test_one_run_reads_each_sourced_library_once(tmp_path: Path, monkeypatch) ->
         "source base.sh\nfrom_lib() { :; }\n", encoding="utf-8"
     )
     reads: list[str] = []
-    real_read = mod._read
+    real_read = mod.read_text_or_none
     monkeypatch.setattr(
-        mod, "_read", lambda path: reads.append(path) or real_read(path)
+        mod, "read_text_or_none", lambda path: reads.append(path) or real_read(path)
     )
     libraries: dict = {}
     for name in ("one.sh", "two.sh"):
@@ -375,9 +375,9 @@ def test_main_shares_one_library_cache_across_its_files(
         script.write_text("source lib.sh\n", encoding="utf-8")
         scripts.append(str(script))
     reads: list[str] = []
-    real_read = mod._read
+    real_read = mod.read_text_or_none
     monkeypatch.setattr(
-        mod, "_read", lambda path: reads.append(path) or real_read(path)
+        mod, "read_text_or_none", lambda path: reads.append(path) or real_read(path)
     )
     monkeypatch.setattr(mod, "tracked_shell_files", lambda: [])
     assert mod.main(scripts) == 0

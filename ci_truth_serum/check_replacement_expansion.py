@@ -49,16 +49,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # `iter_nodes` walks any tree-sitter tree, whichever grammar built it — the same
 # reason `_cts_comments` reaches into `_cts_bash_ast` for it.
 from _cts_bash_ast import iter_nodes  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_js_ast import is_js_source, parse  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import (
-    annotated_near,
-    is_python_source,
+from _cts_js_ast import parse  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     run_file_cli,
     run_source_checks,
-    source_lines,
-)  # noqa: E402,I001  # pylint: disable=wrong-import-position
+)
 from _cts_py_ast import name_of, re_bindings, re_call_target, trees, walk  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_comments import marker_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_comments import unannotated_source_hits  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "allow-replacement-expansion"
 
@@ -281,29 +278,8 @@ def _py_violations(source: str) -> list[int]:
 
 
 def violations(text: str, path: str) -> list[int]:
-    """1-based lines in TEXT that pass an assembled replacement, without an
-    opt-out. PATH picks the grammar; a path of neither language has none.
-
-    Each language brings its own line enumeration, because each parser counts
-    line endings its own way. ``trees`` normalizes CR and CRLF first and reports
-    against that, which is what ``lines`` reproduces. tree-sitter parses the raw
-    bytes and breaks on ``\\n`` alone. Enumerating either one with the other's
-    rule slides the annotation lookup onto the wrong line.
-    """
-    if is_js_source(path):
-        hits = _js_violations(text, path)
-    elif is_python_source(path):
-        hits = _py_violations(text)
-    else:
-        return []
-    physical = source_lines(text, path)
-    said = marker_comments(text, path)
-    return sorted(
-        lineno
-        for lineno in set(hits)
-        if lineno <= len(physical)
-        and not annotated_near(physical, lineno, OPT_OUT, comments=said)
-    )
+    """1-based lines in TEXT that pass an assembled replacement, without an opt-out."""
+    return unannotated_source_hits(text, path, _js_violations, _py_violations, OPT_OUT)
 
 
 def main(argv: list[str]) -> int:

@@ -103,6 +103,7 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     source_lines,
 )
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import action_path, step_mappings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
@@ -263,19 +264,6 @@ def _script_names(script: str) -> list[str]:
     return found
 
 
-def _action_path(uses: str) -> Path | None:
-    """The definition file of the local composite action USES names."""
-    directory = REPO_ROOT / uses.removeprefix("./").rstrip("/")
-    return next(
-        (
-            p
-            for p in (directory / "action.yaml", directory / "action.yml")
-            if p.is_file()
-        ),
-        None,
-    )
-
-
 def _action_work(uses: str, seen: frozenset) -> str | None:
     """What the local composite action USES collects, or None when it collects
     nothing.
@@ -286,7 +274,7 @@ def _action_work(uses: str, seen: frozenset) -> str | None:
     step loses the report exactly the same way. SEEN breaks a cycle between two
     actions that use each other.
     """
-    target = _action_path(uses)
+    target = action_path(uses, REPO_ROOT)
     if target is None or target in seen:
         return None
     doc = safe_load(target.read_text(encoding="utf-8"))
@@ -294,7 +282,7 @@ def _action_work(uses: str, seen: frozenset) -> str | None:
     return next(
         (
             work
-            for step in _steps(runs)
+            for step in step_mappings(runs)
             if (work := diagnostic_work(step, seen | {target})) is not None
         ),
         None,
@@ -321,15 +309,6 @@ def diagnostic_work(step: dict, seen: frozenset = frozenset()) -> str | None:
         if names:
             return f"runs {', '.join(sorted(set(names))[:3])}"
     return None
-
-
-def _steps(container: object) -> list[dict]:
-    steps = container.get("steps") if isinstance(container, dict) else None
-    return (
-        [step for step in steps if isinstance(step, dict)]
-        if isinstance(steps, list)
-        else []
-    )
 
 
 def _containers(doc: dict) -> list[tuple[str, dict]]:
@@ -375,7 +354,7 @@ def _check_parsed(path: Path) -> list[tuple[int, str]]:
     blocks = _job_blocks(text)
     violations: list[tuple[int, str]] = []
     for name, container in _containers(doc):
-        steps = _steps(container)
+        steps = step_mappings(container)
         if not steps:
             continue
         key_line = blocks.get(name, (1, ""))[0]

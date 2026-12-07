@@ -24,38 +24,23 @@ trigger line when the workflow is deliberately advisory and never a required
 status check.
 """
 
-import re
 import sys
 from pathlib import Path
 
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _cts_linecheck import annotated  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import yaml_comment_view  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import PR_TRIGGERS, locate_trigger, report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "not-required-check"
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
-PR_TRIGGERS = ("pull_request", "pull_request_target")
 PATH_FILTERS = ("paths", "paths-ignore")
 BRANCH_FILTERS = ("branches", "branches-ignore")
 TRIGGER_FILTERS = PATH_FILTERS + BRANCH_FILTERS
-
-
-def locate_trigger(text: str, trigger: str) -> tuple[int, bool]:
-    """Return the trigger declaration's 1-based line number and whether it's opted out."""
-    pairs = zip(text.splitlines(), yaml_comment_view(text))
-    for num, (line, said) in enumerate(pairs, 1):
-        if re.match(rf"^\s*{trigger}\s*:", line):
-            # The raw line finds the trigger and anchors the report. SAID is
-            # that line's comment, so a `#` inside a quoted scalar
-            # (`branches: ["# not-required-check"]`) is content and opts nobody out.
-            return num, annotated(said, OPT_OUT, require_reason=False)
-    return 1, False
 
 
 def remediation(filter_key: str, trigger: str) -> str:
@@ -115,7 +100,7 @@ def check_file(path: Path) -> tuple[int | None, str] | None:
         filter_key = next((key for key in TRIGGER_FILTERS if key in cfg), None)
         if filter_key is None:
             continue
-        line, opted_out = locate_trigger(text, trigger)
+        line, opted_out = locate_trigger(text, trigger, OPT_OUT)
         if opted_out:
             continue
         return line, remediation(filter_key, trigger)
@@ -127,25 +112,13 @@ def workflow_files() -> list[Path]:
 
 
 def main() -> int:
-    total = 0
-    for path in workflow_files():
-        found = check_file(path)
-        if found is None:
-            continue
-        line, message = found
-        rel = path.relative_to(REPO_ROOT)
-        loc = f"file={rel},line={line}" if line else f"file={rel}"
-        print(f"::error {loc}::{message}")
-        total += 1
-
-    if total:
-        print(f"\nERROR: {total} violation(s) found.")
-        print(
-            "A paths/branches filter on a pull_request trigger strands a "
-            "required check at 'Expected — Waiting'."
-        )
-        return 1
-    return 0
+    return report_workflow_findings(
+        workflow_files(),
+        REPO_ROOT,
+        lambda path: filter(None, [check_file(path)]),
+        footer="A paths/branches filter on a pull_request trigger strands a "
+        "required check at 'Expected — Waiting'.",
+    )
 
 
 if __name__ == "__main__":

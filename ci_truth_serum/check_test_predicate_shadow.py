@@ -64,6 +64,8 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     source_lines,
 )
 from _cts_comments import shell_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_files import read_text_or_none  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_bash_ast import is_arithmetic_command  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "predicate-shadow-ok"
 
@@ -93,17 +95,6 @@ _ARITHMETIC_MUTATORS = frozenset(
 )
 
 
-def _is_arithmetic(node: Node) -> bool:
-    """True for a `(( … ))` evaluation. The grammar spells it as a
-    `compound_statement` too (the same type as a `{ … }` group), told apart by the
-    opening token."""
-    return (
-        node.type == "compound_statement"
-        and bool(node.children)
-        and node.children[0].type == "(("
-    )
-
-
 def _pure_statement(node: Node) -> bool:
     """True when NODE is one of the statement shapes a pure predicate may contain.
 
@@ -113,7 +104,7 @@ def _pure_statement(node: Node) -> bool:
     """
     if node.type == "test_command":
         return True
-    if _is_arithmetic(node):
+    if is_arithmetic_command(node):
         return next(iter_nodes(node, *_ARITHMETIC_MUTATORS), None) is None
     if node.type == "command":
         if not node.named_children:
@@ -193,15 +184,6 @@ class Shadow(NamedTuple):
     source: str
 
 
-def _read(path: str) -> str | None:
-    """PATH's text, or None when it cannot be read — a deleted/renamed path
-    pre-commit still lists, or a binary file with a shell-ish name."""
-    try:
-        return Path(path).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
-
-
 def production_predicates(paths: list[str]) -> dict[str, str]:
     """{function name: defining file} over every pure predicate PATHS ship.
 
@@ -210,7 +192,7 @@ def production_predicates(paths: list[str]) -> dict[str, str]:
     """
     predicates: dict[str, str] = {}
     for path in sorted(paths):
-        text = _read(path)
+        text = read_text_or_none(path)
         if text is None:
             continue
         for name in pure_predicates(text):
@@ -226,7 +208,7 @@ def find_shadowed(test_paths: list[str], predicates: dict[str, str]) -> list[Sha
     """
     hits: list[Shadow] = []
     for path in sorted(test_paths):
-        text = _read(path)
+        text = read_text_or_none(path)
         if text is None:
             continue
         lines = source_lines(text)

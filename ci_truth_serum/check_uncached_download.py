@@ -218,6 +218,7 @@ from _cts_step_reach import (  # pylint: disable=wrong-import-position
     reach,
     tokens,
 )
+from _cts_workflow import action_path, step_mappings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from check_path_gate_deps import glob_to_regex  # pylint: disable=wrong-import-position
 from check_versionless_install import (  # pylint: disable=wrong-import-position
     NODE,
@@ -2613,33 +2614,11 @@ def _holds(scope: CacheScope, fetch: Fetch) -> bool:
     )
 
 
-def _steps(container: object) -> list[dict]:
-    steps = container.get("steps") if isinstance(container, dict) else None
-    return (
-        [step for step in steps if isinstance(step, dict)]
-        if isinstance(steps, list)
-        else []
-    )
-
-
 def _load(path: Path) -> dict | None:
     """The YAML of PATH with every mapping line-tagged, or None when it is not a
     mapping. A parse failure propagates to check_file, which reports it."""
     doc = yaml.load(path.read_text(encoding="utf-8"), Loader=LineLoader)
     return doc if isinstance(doc, dict) else None
-
-
-def _action_path(uses: str) -> Path | None:
-    """The definition file of a local composite action referenced by USES."""
-    directory = REPO_ROOT / uses.removeprefix("./").rstrip("/")
-    return next(
-        (
-            p
-            for p in (directory / "action.yaml", directory / "action.yml")
-            if p.is_file()
-        ),
-        None,
-    )
 
 
 class FlatStep(NamedTuple):
@@ -2673,12 +2652,12 @@ def flatten(
         uses = step.get("uses")
         if not isinstance(uses, str) or not uses.startswith("./"):
             continue
-        target = _action_path(uses)
+        target = action_path(uses, REPO_ROOT)
         if target is None or target in seen:
             continue
         doc = _load(target)
         if doc is not None:
-            inner = _steps(doc.get("runs"))
+            inner = step_mappings(doc.get("runs"))
             flat += flatten(
                 inner,
                 line,
@@ -2755,7 +2734,7 @@ def _directory(value: object) -> str | None:
 def job_steps(doc: dict, job: object, anchor: int, path: Path) -> list[FlatStep]:
     """Every step that JOB in the workflow DOC at PATH really runs, through
     each local composite action. ANCHOR is the line of the job's key."""
-    steps = _steps(job)
+    steps = step_mappings(job)
     env = {**env_of(doc), **env_of(job)} if isinstance(job, dict) else env_of(doc)
     return flatten(
         steps, anchor, "", frozenset({path}), Context(tuple(steps), None, env)
@@ -3080,7 +3059,9 @@ def _check_parsed(path: Path) -> list[tuple[int, str]]:
             violations += _machine_findings(name, flat_step, run)
             if not isinstance(script, str):
                 continue
-            holder = _relative(_action_path(origin) if origin else REPO_ROOT / path)
+            holder = _relative(
+                action_path(origin, REPO_ROOT) if origin else REPO_ROOT / path
+            )
             earlier = [scope for at, scope in scopes if at < index]
             uncovered = [
                 fetch

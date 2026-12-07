@@ -41,6 +41,7 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     unparseable_python_reason,
 )
 from _cts_comments import py_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_files import git_toplevel  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "allow-duplicate-class"
 
@@ -136,19 +137,6 @@ def find_collisions(classes_by_file: dict[str, ModuleClasses]) -> dict[str, list
         )
         for rel, classes in classes_by_file.items()
     }
-
-
-def _default_repo_root() -> Path:
-    """`git rev-parse --show-toplevel` — the tree argv/`--scope` paths resolve
-    against by default. Depth-based parent-walking breaks when a caller's cwd
-    moves; asking git is this pack's usual answer."""
-    out = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-    return Path(out)
 
 
 def _tracked_python_files(repo_root: Path, scopes: list[str]) -> list[str]:
@@ -254,9 +242,7 @@ def main(argv: list[str]) -> int:
         )
         return 2
 
-    repo_root = (
-        Path(args.repo_root).resolve() if args.repo_root else _default_repo_root()
-    )
+    repo_root = Path(args.repo_root).resolve() if args.repo_root else git_toplevel()
     scan = scan_repo(args.paths, repo_root, args.scope)
     for rel in sorted(scan.refusals):
         print(f"{rel}:1: {scan.refusals[rel]}", file=sys.stderr)
