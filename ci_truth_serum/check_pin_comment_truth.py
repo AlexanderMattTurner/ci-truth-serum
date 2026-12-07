@@ -7,9 +7,10 @@ it: a bump that edits twelve lines and misses the thirteenth leaves the same
 SHA annotated `# v6` on one line and `# v7.0.0` on the others (a real
 incident), and the next reader has no idea which is true.
 
-The check runs offline, so it does not ask which tag a SHA really has. It makes
-that question easy to answer at review, because it keeps the comments
-consistent. It applies these rules:
+Offline rules (no registry/network resolution — detection stays offline like
+the rest of the pack; whether the comment matches the SHA's REAL tag is a
+review-time question this lint makes answerable by making the comments
+consistent):
 
   (a) a SHA-pinned `uses:` with no version comment at all is flagged;
   (b) the same `owner/repo@sha` carrying two different comment strings
@@ -17,18 +18,16 @@ consistent. It applies these rules:
   (c) a comment not matching `# v<digits>[.<digits>[.<digits>]]` (trailing
       text after the version is fine) is flagged.
 
-`--fix` asks `git ls-remote --tags` for the tags of each pin. It writes the most
-specific release tag at the SHA (`v7.0.1`, not `v7`) over a version comment that
-is missing, in conflict, or false, and keeps the text after it. A pin with no
-release tag at its SHA stays as it is, and the run reports it. The run fails
-when it changes a file, so pre-commit stops the commit until you stage the fix.
+`--fix` asks `git ls-remote --tags` only about the pins the check flags. It sets
+every line of such a pin to the most specific release tag at its SHA (`v7.0.1`,
+not `v7`), and keeps the text after the version. A pin with no release tag at
+its SHA stays as it is, and the run fails.
 
 Opt out with `# pin-comment-ok` on the line (in addition to, or instead of, a
 version comment). Globs every workflow like the other workflow lints; the
 passed file list is ignored.
 """
 
-import argparse
 import re
 import sys
 from collections import defaultdict
@@ -38,20 +37,8 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_linecheck import annotated  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import yaml_comment_text  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_action_tags import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    VERSION_COMMENT,
-    Edit,
-    PinFix,
-    LsRemote,
-    TagIndex,
-    apply_edits,
-    finish_fix,
-    git_ls_remote_tags,
-    most_specific,
-    read_texts,
-    version_comment_edit,
-)
+from _cts_linecheck import yaml_comment_text, yaml_comment_view  # noqa: E402,I001  # pylint: disable=wrong-import-position
+import _cts_action_tags as pin_fix  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 # The workflow lints anchor discovery at the repo being scanned. pre-commit runs
 # the hook from the consumer repo root, so cwd is that root; tests override these.
@@ -97,46 +84,32 @@ class PinCommentRecord(NamedTuple):
     opted_out: bool
 
 
-class _CommentSite(NamedTuple):
-    """A `PinComment` and the offset in its text where the text after the SHA
-    starts, which is where `--fix` edits the version comment."""
-
-    record: PinComment
-    rest: int
-
-
-def _pin_sites(text: str, comments: str) -> list[_CommentSite]:
-    """Every SHA-pinned `uses:` line in TEXT. COMMENTS is `yaml_comment_text(TEXT)`."""
-    sites: list[_CommentSite] = []
-    offset = 0
-    for lineno, line in enumerate(text.splitlines(keepends=True), 1):
-        start, offset = offset, offset + len(line)
-        body = line.splitlines()[0]
-        m = _USES_SHA.match(body)
-        if not m:
-            continue
-        # The raw line finds the pin; its COMMENT says what trails it. A `#` glued
-        # straight onto the SHA (`@<sha>#v4`) is part of the `uses:` value, so YAML
-        # calls it no comment — and neither a version claim nor an opt-out may be
-        # read out of it. The view keeps every column, so the same offset applies.
-        rest = comments[start + m.start("rest") : start + len(body)]
-        version = VERSION_COMMENT.search(rest)
-        record = PinComment(
-            lineno,
-            f"{m.group('ref')}@{m.group('sha')}",
-            version.group("version") if version else None,
-            annotated(rest, OPT_OUT, require_reason=False),
-        )
-        sites.append(_CommentSite(record, start + m.start("rest")))
-    return sites
-
-
 def pin_records(text: str) -> list[PinComment]:
     """(1-based line, `owner/repo@sha`, version-comment-or-None, opted_out) for
     every SHA-pinned `uses:` line in TEXT. The version comment is the bare
     `vX[.Y[.Z]]` token; None when the trailing text carries no wellformed one
     (including when there is no comment at all)."""
-    return [site.record for site in _pin_sites(text, yaml_comment_text(text))]
+    records: list[PinComment] = []
+    # The raw line finds the pin; its COMMENT says what trails it. A `#` glued
+    # straight onto the SHA (`@<sha>#v4`) is part of the `uses:` value, so YAML
+    # calls it no comment — and neither a version claim nor an opt-out may be
+    # read out of it. The view keeps every column, so the same offset applies.
+    comments = yaml_comment_view(text)
+    for lineno, line in enumerate(text.splitlines(), 1):
+        m = _USES_SHA.match(line)
+        if not m:
+            continue
+        rest = comments[lineno - 1][m.start("rest") :]
+        version = pin_fix.VERSION_COMMENT.search(rest)
+        records.append(
+            PinComment(
+                lineno,
+                f"{m.group('ref')}@{m.group('sha')}",
+                version.group("version") if version else None,
+                annotated(rest, OPT_OUT, require_reason=False),
+            )
+        )
+    return records
 
 
 def check_files(
@@ -187,90 +160,62 @@ def check_files(
     return found
 
 
-class _Rewrite(NamedTuple):
-    """One planned rewrite: its line, the edit, the tag it writes, and the
-    message that reports it."""
-
-    line: int
-    edit: Edit
-    tag: str
-    message: str
-
-
-def _settle(text: str, plan: list[_Rewrite]) -> tuple[str, list[_Rewrite]]:
-    """TEXT with each rewrite in PLAN that the check can read back, and the
-    rewrites it cannot read back.
-
-    The check reads no comment inside a multi-line string, or in a file that
-    does not parse. A rewrite there changes nothing that the check sees, so the
-    next run adds the same comment again.
-    """
-    blind: list[_Rewrite] = []
+def _settle(text: str, plan: list) -> tuple[str, list]:
+    """TEXT with each (line, tag, edit, message) in PLAN that the check reads back
+    (a rewrite it cannot read would come back on every run), and those rewrites.
+    If a rewrite changes what the check reads on another line, all of them stop."""
+    before = {record.line: record for record in pin_records(text)}
     while True:
-        new = apply_edits(text, [rewrite.edit for rewrite in plan])
-        seen = {
-            site.record.line: site.record.version
-            for site in _pin_sites(new, yaml_comment_text(new))
-        }
-        lost = [rewrite for rewrite in plan if seen.get(rewrite.line) != rewrite.tag]
-        if not lost:
-            return new, blind
-        blind += lost
-        plan = [rewrite for rewrite in plan if rewrite not in lost]
+        new = pin_fix.apply_edits(text, [edit for _line, _tag, edit, _m in plan])
+        seen = {record.line: record for record in pin_records(new)}
+        planned = {line for line, _tag, _edit, _m in plan}
+        moved = any(seen[n] != r for n, r in before.items() if n not in planned)
+        blind = [r for r in plan if moved or seen[r[0]].version != r[1]]
+        if not blind:
+            return new, plan
+        plan = [r for r in plan if r not in blind]
 
 
-def fix_files(texts: list[tuple[str, str]], ls_remote: LsRemote) -> PinFix:
-    """TEXTS with each version comment that is missing, in conflict, or false set
-    to the most specific release tag at its SHA. LS_REMOTE gives the tags.
-
-    A comment that names a tag at its SHA, and is in no conflict, stays. A pin
-    that needs a new comment but has no release tag at its SHA stays as it is,
-    and the result reports it as not fixed. So does a pin where the check
-    cannot read the new comment back (see `_settle`).
-    """
-    flagged = {(path, line) for path, line, _message in check_files(texts)}
-    comments = {path: yaml_comment_text(text) for path, text in texts}
-    live = [
-        (path, site)
-        for path, text in texts
-        for site in _pin_sites(text, comments[path])
-        if not site.record.opted_out
-    ]
-    index = TagIndex((site.record.pin.split("@")[0] for _p, site in live), ls_remote)
-    sources = dict(texts)
-    plans: dict[str, list[_Rewrite]] = defaultdict(list)
+def fix_files(
+    texts: list[tuple[str, str]], ls_remote: pin_fix.LsRemote
+) -> pin_fix.PinFix:
+    """TEXTS with every live line of each pin that `check_files` flags set to the
+    most specific release tag at its SHA. Only flagged pins reach LS_REMOTE."""
+    flagged_lines = {(path, line) for path, line, _message in check_files(texts)}
+    records = [(path, text, r) for path, text in texts for r in pin_records(text)]
+    flagged = {r.pin for path, _text, r in records if (path, r.line) in flagged_lines}
+    live = [(p, t, r) for p, t, r in records if r.pin in flagged and not r.opted_out]
+    index = pin_fix.TagIndex({r.pin.split("@")[0] for _p, _t, r in live}, ls_remote)
+    plans: dict[str, list] = defaultdict(list)
     unfixed: list[str] = []
-    for path, site in live:
-        line, pin, version, _opted = site.record
-        action, sha = pin.split("@")
-        tags = index.tags_at(action, sha)
-        if (path, line) not in flagged and version in tags:
-            continue
-        tag = most_specific(tags)
+    for path, text, (line, pin, version, _opted) in live:
+        tags = index.tags_at(*pin.split("@"))
+        tag = pin_fix.most_specific(tags)
         if tag is None:
             unfixed.append(
                 f"{path}:{line}: cannot fix `{pin}`: no release tag points at this "
                 f"SHA (tags there: {tags or 'none'}). Pin a tagged release."
             )
-            continue
-        if tag == version:
-            continue
-        edit = version_comment_edit(sources[path], comments[path], site.rest, tag)
-        old = f"# {version}" if version else "no version comment"
-        message = f"{path}:{line}: rewrote `{old}` -> `# {tag}`"
-        plans[path].append(_Rewrite(line, edit, tag, message))
+        elif tag != version:
+            start = sum(map(len, text.splitlines(keepends=True)[: line - 1]))
+            at = text.index(pin, start) + len(pin)
+            edit = pin_fix.version_comment_edit(text, yaml_comment_text(text), at, tag)
+            old = f"# {version}" if version else "no version comment"
+            message = f"{path}:{line}: rewrote `{old}` -> `# {tag}`"
+            plans[path].append((line, tag, edit, message))
     fixed: list[tuple[str, str]] = []
     rewrites: list[str] = []
     for path, text in texts:
-        new, blind = _settle(text, plans[path])
+        new, done = _settle(text, plans[path])
         fixed.append((path, new))
-        rewrites += [r.message for r in plans[path] if r not in blind]
+        rewrites += [message for _line, _tag, _edit, message in done]
         unfixed += [
-            f"{path}:{r.line}: cannot fix: the check reads no comment on this "
-            "line (a multi-line string, or a file that does not parse as YAML)."
-            for r in blind
+            f"{path}:{line}: cannot fix: the check reads no comment on this line "
+            "(a multi-line string, or a file that does not parse as YAML)."
+            for line, _tag, _edit, _message in plans[path]
+            if line not in {r[0] for r in done}
         ]
-    return PinFix(fixed, rewrites, unfixed)
+    return pin_fix.PinFix(fixed, rewrites, unfixed)
 
 
 def workflow_files() -> list[Path]:
@@ -278,37 +223,17 @@ def workflow_files() -> list[Path]:
 
 
 def main(
-    argv: list[str] | None = None, ls_remote: LsRemote = git_ls_remote_tags
+    argv: list[str] | None = None,
+    ls_remote: pin_fix.LsRemote = pin_fix.git_ls_remote_tags,
 ) -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--fix",
-        action="store_true",
-        help="set each missing, conflicting or false version comment to the "
-        "release tag that `git ls-remote --tags` reports for its SHA",
+    summary = (
+        "\nERROR: {n} pin-comment violation(s) found.\nThe `# vX.Y` comment is "
+        "the only human-readable part of a SHA pin; a missing or contradictory "
+        "one leaves reviewers guessing."
     )
-    parser.add_argument(
-        "paths", nargs="*", help="ignored: the check reads every workflow file"
-    )
-    args = parser.parse_args(argv)
-    texts = read_texts(REPO_ROOT, workflow_files())
-    fix_failed = False
-    if args.fix:
-        result = fix_files(texts, ls_remote)
-        fix_failed = finish_fix(REPO_ROOT, texts, result)
-        texts = result.texts
-    violations = check_files(texts)
-    for path, line, message in violations:
-        print(f"::error file={path},line={line}::{message}")
-    if violations:
-        print(f"\nERROR: {len(violations)} pin-comment violation(s) found.")
-        print(
-            "The `# vX.Y` comment is the only human-readable part of a SHA pin; "
-            "a missing or contradictory one leaves reviewers guessing."
-        )
-    if violations or fix_failed:
-        raise SystemExit(1)
+    check = pin_fix.PinCheck(check_files, fix_files, summary)
+    pin_fix.run_pin_check(check, REPO_ROOT, workflow_files(), argv, ls_remote)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

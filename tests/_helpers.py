@@ -175,38 +175,32 @@ def unscanned_note(err: str) -> str:
     return "\n".join(lines[start:])
 
 
-# `git ls-remote --tags https://github.com/actions/checkout`, cut to the lines
-# the pin-fix tests need. v6.0.3 is an annotated tag: its first line names the
-# tag object, and only its `^{}` line names the commit. v6-beta is a
-# pre-release, and v7 and v7.0.1 point at one commit.
-CHECKOUT_V601 = "8e8c483db84b4bee98b60c0593521ed34d9990e8"
+# `git ls-remote --tags` of actions/checkout, cut down. v6.0.3 is an annotated
+# tag: only its `^{}` line names the commit. v7 and v7.0.1 share one commit.
 CHECKOUT_V602 = "de0fac2e4500dabe0009e67214ff5f5447ce83dd"
 CHECKOUT_V603_TAG_OBJECT = "9f698171ed81b15d1823a05fc7211befd50c8ae0"
 CHECKOUT_V603 = "df4cb1c069e1874edd31b4311f1884172cec0e10"
-CHECKOUT_V6_BETA = "71cf2267d89c5cb81562390fa70a37fa40b1305e"
 CHECKOUT_V700 = "9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0"
 CHECKOUT_V701 = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+CHECKOUT_URL = "https://github.com/actions/checkout"
 CHECKOUT_LS_REMOTE = (
-    f"{CHECKOUT_V601}\trefs/tags/v6.0.1\n"
+    "8e8c483db84b4bee98b60c0593521ed34d9990e8\trefs/tags/v6.0.1\n"
     f"{CHECKOUT_V602}\trefs/tags/v6.0.2\n"
     f"{CHECKOUT_V603_TAG_OBJECT}\trefs/tags/v6.0.3\n"
     f"{CHECKOUT_V603}\trefs/tags/v6.0.3^{{}}\n"
-    f"{CHECKOUT_V6_BETA}\trefs/tags/v6-beta\n"
+    "71cf2267d89c5cb81562390fa70a37fa40b1305e\trefs/tags/v6-beta\n"
     f"{CHECKOUT_V701}\trefs/tags/v7\n"
     f"{CHECKOUT_V700}\trefs/tags/v7.0.0\n"
     f"{CHECKOUT_V701}\trefs/tags/v7.0.1\n"
 )
-CHECKOUT_URL = "https://github.com/actions/checkout"
 
 
 class FakeLsRemote:
-    """Stands in for `git ls-remote --tags URL`: answers from OUTPUTS, keyed by
-    URL, and records each URL it was asked for. An unknown URL raises, so a
-    test cannot pass on a repository it did not expect to be asked about."""
+    """`git ls-remote --tags URL` from OUTPUTS. It records each URL, and an
+    unknown URL raises KeyError, so an unexpected network call fails the test."""
 
     def __init__(self, outputs: dict[str, str]) -> None:
-        self.outputs = outputs
-        self.urls: list[str] = []
+        self.outputs, self.urls = outputs, []
 
     def __call__(self, url: str) -> str:
         self.urls.append(url)

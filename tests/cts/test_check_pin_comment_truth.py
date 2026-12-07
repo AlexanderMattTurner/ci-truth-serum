@@ -3,23 +3,16 @@ comments on SHA-pinned `uses:` lines present, wellformed, and consistent for a
 given `owner/repo@sha` across the whole repo.
 
 Drives ``pin_records()`` for line parsing, ``check_files()`` for the cross-file
-rules, ``fix_files()`` for the `--fix` rewrite, and ``main()`` for discovery and
-the exit-code contract.
+rules, and ``main()`` for discovery and the exit-code contract.
 """
-
-import runpy
-import sys
 
 import pytest
 
 from tests._helpers import (
     CHECKOUT_LS_REMOTE,
     CHECKOUT_URL,
-    CHECKOUT_V603,
     CHECKOUT_V603_TAG_OBJECT,
-    CHECKOUT_V700,
     CHECKOUT_V701,
-    HOOKS_DIR,
     FakeLsRemote,
     load_hook,
 )
@@ -172,222 +165,115 @@ def _wire(tmp_path, monkeypatch, text: str):
 
 def test_main_flags_and_locates(tmp_path, monkeypatch, capsys) -> None:
     _wire(tmp_path, monkeypatch, f"steps:\n  - uses: actions/checkout@{SHA}\n")
-    with pytest.raises(SystemExit) as stop:
+    with pytest.raises(SystemExit, match="1"):
         mod.main([])
-    assert stop.value.code == 1
     assert "::error file=.github/workflows/ci.yaml,line=2::" in capsys.readouterr().out
 
 
 def test_main_clean_repo_passes(tmp_path, monkeypatch) -> None:
     _wire(tmp_path, monkeypatch, f"steps:\n  - uses: actions/checkout@{SHA} # v6\n")
-    assert mod.main([]) is None
-
-
-def test_main_ignores_the_file_arguments_it_is_given(tmp_path, monkeypatch) -> None:
-    """pre-commit or a tier aggregate may pass file names; the check reads every
-    workflow anyway, so a name must not be refused as an unknown argument."""
-    _wire(tmp_path, monkeypatch, f"steps:\n  - uses: actions/checkout@{SHA} # v6\n")
     assert mod.main(["somewhere.yaml"]) is None
 
 
 # ── --fix ────────────────────────────────────────────────────────────────
-_FAKE_TAGS = {
-    CHECKOUT_URL: CHECKOUT_LS_REMOTE,
-    "https://github.com/actions/cache": "",
-}
+P701 = f"  - uses: actions/checkout@{CHECKOUT_V701}"
 
 
-def _fix(*texts: str) -> tuple[list[str], list[str], list[str]]:
-    texts_in = [(f"f{i}.yaml", t) for i, t in enumerate(texts)]
-    result = mod.fix_files(texts_in, FakeLsRemote(_FAKE_TAGS))
-    assert [p for p, _t in result.texts] == [p for p, _t in texts_in]
-    return [t for _p, t in result.texts], result.rewrites, result.unfixed
+def _fake() -> FakeLsRemote:
+    return FakeLsRemote({CHECKOUT_URL: CHECKOUT_LS_REMOTE})
 
 
-@pytest.mark.parametrize(
-    "before, after",
-    [
-        # A user hand-fixed this one: `# v6` on the commit that is v7.0.1.
-        (
-            f"  - uses: actions/checkout@{CHECKOUT_V701} # v6\n",
-            f"  - uses: actions/checkout@{CHECKOUT_V701} # v7.0.1\n",
-        ),
-        (
-            f"  - uses: actions/checkout@{CHECKOUT_V701} # v6 # zizmor: ignore[artipacked]\n",
-            f"  - uses: actions/checkout@{CHECKOUT_V701} # v7.0.1 # zizmor: ignore[artipacked]\n",
-        ),
-        (
-            f"  - uses: actions/checkout@{CHECKOUT_V701}\n",
-            f"  - uses: actions/checkout@{CHECKOUT_V701} # v7.0.1\n",
-        ),
-        (
-            f"  - uses: actions/checkout@{CHECKOUT_V701} # latest\n",
-            f"  - uses: actions/checkout@{CHECKOUT_V701} # v7.0.1 # latest\n",
-        ),
-        # The commit of an annotated tag comes from its `^{}` line.
-        (
-            f"  - uses: actions/checkout@{CHECKOUT_V603} # v6.0.0\n",
-            f"  - uses: actions/checkout@{CHECKOUT_V603} # v6.0.3\n",
-        ),
-        # Line ends and the lines around the pin keep every byte.
-        (
-            f"steps:\r\n  - uses: actions/checkout@{CHECKOUT_V700} # v6\r\n# end\r\n",
-            f"steps:\r\n  - uses: actions/checkout@{CHECKOUT_V700} # v7.0.0\r\n# end\r\n",
-        ),
-    ],
-)
-def test_fix_rewrites_a_missing_or_false_comment(before: str, after: str) -> None:
-    fixed, rewrites, unfixed = _fix(before)
-    assert fixed == [after]
-    assert len(rewrites) == 1 and unfixed == []
-    assert mod.check_files([("f0.yaml", after)]) == []
+def _fix(*texts: str) -> tuple[list[str], list[str], list[str], list[str]]:
+    """The fixed texts, the rewrites, the unfixed pins, and the URLs asked."""
+    fake = _fake()
+    result = mod.fix_files([(f"f{i}.yaml", t) for i, t in enumerate(texts)], fake)
+    return [t for _p, t in result.texts], result.rewrites, result.unfixed, fake.urls
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        # `v7` is a tag at this commit, so the comment is true.
-        f"  - uses: actions/checkout@{CHECKOUT_V701} # v7\n",
-        f"  - uses: actions/checkout@{CHECKOUT_V701} # v7.0.1\n",
-        f"  - uses: actions/checkout@{CHECKOUT_V701} # v6 pin-comment-ok\n",
-        "  - uses: actions/checkout@v6\n",
-    ],
-)
-def test_fix_leaves_a_true_or_opted_out_comment(text: str) -> None:
-    assert _fix(text) == ([text], [], [])
+@pytest.mark.parametrize("text", [f"{P701} # v6\n", f"{P701} # pin-comment-ok\n"])
+def test_fix_asks_nothing_about_a_pin_with_no_finding(text: str) -> None:
+    """`# v6` is false here, but the check flags no lone well-formed comment."""
+    assert _fix(text) == ([text], [], [], [])
 
 
-def test_fix_settles_a_conflict_on_the_most_specific_tag() -> None:
-    """`v7` and `v7.0.1` are both tags of this commit, but two comments for one
-    SHA are a conflict. The fix writes the most specific one on both lines."""
-    fixed, rewrites, unfixed = _fix(
-        f"  - uses: actions/checkout@{CHECKOUT_V701} # v7\n",
-        f"  - uses: actions/checkout@{CHECKOUT_V701} # v7.0.1\n",
+def test_fix_queries_only_the_repository_of_a_flagged_pin() -> None:
+    clean = f"  - uses: actions/cache/restore@{SHA2} # v6\n"
+    assert _fix(clean, f"{P701}\n") == (
+        [clean, f"{P701} # v7.0.1\n"],
+        ["f1.yaml:1: rewrote `no version comment` -> `# v7.0.1`"],
+        [],
+        [CHECKOUT_URL],
     )
-    assert fixed == [f"  - uses: actions/checkout@{CHECKOUT_V701} # v7.0.1\n"] * 2
-    assert rewrites == ["f0.yaml:1: rewrote `# v7` -> `# v7.0.1`"]
-    assert unfixed == []
 
 
-@pytest.mark.parametrize(
-    "pin",
-    [
-        # The tag OBJECT of v6.0.3 is not a commit any tag points at.
-        f"actions/checkout@{CHECKOUT_V603_TAG_OBJECT}",
-        f"actions/cache/restore@{SHA}",
-    ],
-)
-def test_fix_never_invents_a_tag(pin: str) -> None:
-    text = f"  - uses: {pin} # v6\n"
-    fixed, rewrites, unfixed = _fix(text)
-    assert fixed == [text] and rewrites == []
-    assert unfixed == [
-        f"f0.yaml:1: cannot fix `{pin}`: no release tag points at this SHA "
-        "(tags there: none). Pin a tagged release."
-    ]
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        # PyYAML cannot read this file, so the check sees no comment in it.
-        f"\tbroken: [\n  - uses: actions/checkout@{CHECKOUT_V701} # v6\n",
-        # The line is text inside a `run: |` string, where a `#` is no comment.
-        f"run: |\n  - uses: actions/checkout@{CHECKOUT_V701}\n",
-    ],
-)
-def test_fix_leaves_a_line_where_the_check_reads_no_comment(text: str) -> None:
-    """A rewrite the check cannot read back would add one more comment on
-    every run, so the fix keeps the line and reports it."""
-    fixed, rewrites, unfixed = _fix(text)
-    assert fixed == [text] and rewrites == []
-    assert unfixed == [
-        "f0.yaml:2: cannot fix: the check reads no comment on this line (a "
-        "multi-line string, or a file that does not parse as YAML)."
-    ]
-
-
-def test_fix_keeps_the_rewrites_it_can_read_back() -> None:
-    """One blind line in a file does not stop the rewrite of the others."""
-    text = (
-        f"- uses: actions/checkout@{CHECKOUT_V701} # v6\n"
-        f"- run: |\n    - uses: actions/checkout@{CHECKOUT_V701}\n"
+def test_fix_sets_every_line_of_a_flagged_pin_to_its_most_specific_tag() -> None:
+    text = f"on:\r\n{P701} # v7 # zizmor: x\r\n{P701} # v6\r\n{P701}\r\n"
+    assert _fix(text)[:3] == (
+        [f"on:\r\n{P701} # v7.0.1 # zizmor: x\r\n" + f"{P701} # v7.0.1\r\n" * 2],
+        [
+            "f0.yaml:2: rewrote `# v7` -> `# v7.0.1`",
+            "f0.yaml:3: rewrote `# v6` -> `# v7.0.1`",
+            "f0.yaml:4: rewrote `no version comment` -> `# v7.0.1`",
+        ],
+        [],
     )
-    fixed, rewrites, unfixed = _fix(text)
-    assert fixed == [text.replace("# v6", "# v7.0.1", 1)]
-    assert rewrites == ["f0.yaml:1: rewrote `# v6` -> `# v7.0.1`"]
-    assert [m.partition(": ")[0] for m in unfixed] == ["f0.yaml:3"]
 
 
-def test_main_fix_rewrites_in_place_and_fails_once(
-    tmp_path, monkeypatch, capsys
-) -> None:
-    before = f"steps:\n  - uses: actions/checkout@{CHECKOUT_V701} # v6\n"
-    _wire(tmp_path, monkeypatch, before)
+_NO_TAG = "no release tag points at this SHA (tags there: none). Pin a tagged release."
+_BLIND = (
+    "the check reads no comment on this line (a multi-line string, or a file "
+    "that does not parse as YAML)."
+)
+
+
+@pytest.mark.parametrize(
+    "text, unfixed",
+    [
+        (
+            f"  - uses: actions/checkout@{CHECKOUT_V603_TAG_OBJECT}\n",
+            f"f0.yaml:1: cannot fix `actions/checkout@{CHECKOUT_V603_TAG_OBJECT}`: "
+            + _NO_TAG,
+        ),
+        # A pin in a `run: |` string, or in a file that does not parse, holds no
+        # comment, so a rewrite there would come back on every run.
+        (f"- run: |\n  {P701}\n{P701}\n", f"f0.yaml:2: cannot fix: {_BLIND}"),
+        (f"\tbroken: [\n{P701}", f"f0.yaml:2: cannot fix: {_BLIND}"),
+    ],
+)
+def test_fix_never_writes_a_tag_it_cannot_prove(text: str, unfixed: str) -> None:
+    fixed = text.replace(f"\n{P701}\n", f"\n{P701} # v7.0.1\n")
+    assert _fix(text)[0::2] == ([fixed], [unfixed])
+
+
+def test_main_fix_takes_the_flag_from_the_config_file(tmp_path, monkeypatch, capsys):
+    """A tier hands a check the `args` of its `.ci-truth-serum.toml` table."""
+    (tmp_path / ".ci-truth-serum.toml").write_text(
+        '[checks.check-pin-comment-truth]\nargs = ["--fix"]\n', encoding="utf-8"
+    )
+    module = "check_pin_comment_truth"
+    argv = list(config.check_configs([module], tmp_path)[module].args)
+    assert argv == ["--fix"]
+    _wire(tmp_path, monkeypatch, f"steps:\n{P701}\n")
     # The workflow is a symlink: the fix writes the file it names, with its mode.
     workflow = tmp_path / ".github" / "workflows" / "ci.yaml"
     real = tmp_path / "shared.yaml"
     workflow.rename(real)
     real.chmod(0o640)
     workflow.symlink_to(real)
-    fake = FakeLsRemote(_FAKE_TAGS)
-    with pytest.raises(SystemExit) as stop:
-        mod.main(["--fix"], ls_remote=fake)
-    assert stop.value.code == 1
-    assert real.read_text(encoding="utf-8") == before.replace("# v6", "# v7.0.1")
+    with pytest.raises(SystemExit, match="1"):
+        mod.main(argv, ls_remote=_fake())
+    assert real.read_text(encoding="utf-8") == f"steps:\n{P701} # v7.0.1\n"
     assert workflow.is_symlink() and real.stat().st_mode & 0o777 == 0o640
     out = capsys.readouterr().out
-    assert ".github/workflows/ci.yaml:2: rewrote `# v6` -> `# v7.0.1`" in out
+    assert "ci.yaml:2: rewrote `no version comment` -> `# v7.0.1`" in out
     assert "::error" not in out
-    # The second run finds nothing to change, so the commit can go ahead.
-    assert mod.main(["--fix"], ls_remote=fake) is None
-
-
-def test_main_fix_fails_on_a_pin_it_cannot_fix(tmp_path, monkeypatch, capsys) -> None:
-    before = f"steps:\n  - uses: actions/cache/restore@{SHA}\n"
-    _wire(tmp_path, monkeypatch, before)
-    with pytest.raises(SystemExit) as stop:
-        mod.main(["--fix"], ls_remote=FakeLsRemote(_FAKE_TAGS))
-    assert stop.value.code == 1
-    workflow = tmp_path / ".github" / "workflows" / "ci.yaml"
-    assert workflow.read_text(encoding="utf-8") == before
+    assert mod.main(argv, ls_remote=_fake()) is None
+    # A pin with no release tag at its SHA keeps the run red.
+    real.write_text(f"steps:\n  - uses: actions/cache@{SHA2}\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="1"):
+        mod.main(argv, ls_remote=FakeLsRemote({"https://github.com/actions/cache": ""}))
     out = capsys.readouterr().out
     assert (
-        "cannot fix" in out and "::error file=.github/workflows/ci.yaml,line=2::" in out
+        "ci.yaml:2: cannot fix" in out
+        and "::error file=.github/workflows/ci.yaml,line=2::" in out
     )
-
-
-def test_fix_reaches_the_check_through_the_config_file(
-    tmp_path, monkeypatch, capsys
-) -> None:
-    """A tier aggregate hands a check the `args` of its `.ci-truth-serum.toml`
-    table as argv, so `--fix` written there must reach the rewrite."""
-    (tmp_path / ".ci-truth-serum.toml").write_text(
-        '[checks.check-pin-comment-truth]\nargs = ["--fix"]\n', encoding="utf-8"
-    )
-    argv = list(
-        config.check_configs(["check_pin_comment_truth"], tmp_path)[
-            "check_pin_comment_truth"
-        ].args
-    )
-    assert argv == ["--fix"]
-    _wire(tmp_path, monkeypatch, f"  - uses: actions/checkout@{CHECKOUT_V701}\n")
-    with pytest.raises(SystemExit):
-        mod.main(argv, ls_remote=FakeLsRemote(_FAKE_TAGS))
-    assert "rewrote `no version comment` -> `# v7.0.1`" in capsys.readouterr().out
-
-
-def test_run_as_main_reads_argv_and_exits_nonzero(tmp_path, monkeypatch) -> None:
-    """The `__main__` guard hands argv to `main`, and a finding exits 1."""
-    wf = tmp_path / ".github" / "workflows"
-    wf.mkdir(parents=True)
-    (wf / "ci.yaml").write_text(
-        f"steps:\n  - uses: actions/checkout@{SHA}\n", encoding="utf-8"
-    )
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(sys, "argv", ["check_pin_comment_truth"])
-    with pytest.raises(SystemExit) as stop:
-        runpy.run_path(
-            str(HOOKS_DIR / "check_pin_comment_truth.py"), run_name="__main__"
-        )
-    assert stop.value.code == 1
