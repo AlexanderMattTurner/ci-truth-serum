@@ -38,7 +38,7 @@ FUZZ_DIR = REPO_ROOT / "tests" / "cts"
 #   - run_tier, sync_required_checks, sync_merge_queue: orchestrators. run_tier
 #     dispatches argv to other hooks (each fuzzed on its own); the two sync tools
 #     are network/REST plumbing, and the only parser of the first,
-#     tree_required_contexts (in _cts_linecheck), IS fuzzed in test_fuzz_parsers.
+#     tree_required_contexts (in _cts_required_checks), IS fuzzed in test_fuzz_parsers.
 #   - check_absolute_symlinks.sh: a shell hook, not a Python parser.
 FUZZ_REQUIRED = {
     "_cts_bash_ast": "parse",
@@ -46,7 +46,12 @@ FUZZ_REQUIRED = {
     "_cts_py_ast": "trees",
     "_cts_comments": "comment_lines",
     "_cts_fastyaml": "safe_load",
-    "_cts_linecheck": "required_check_contexts",
+    "_cts_linecheck": "comment_body",
+    "_cts_annotations": "annotated",
+    "_cts_sources": "source_lines",
+    "_cts_yaml_views": "yaml_comment_view",
+    "_cts_required_checks": "required_check_contexts",
+    "_cts_concurrency": "group_is_per_ref",
     "_cts_failure_routing": "routing",
     "_cts_workflow": "locate_trigger",
     "check_exit_suppression": "violations",
@@ -271,7 +276,7 @@ def test_non_parser_hooks_expose_no_fuzzable_parser_symbol() -> None:
         loaded = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(loaded)
         # Only symbols DEFINED in this module count -- an imported helper (e.g.
-        # sync_required_checks importing _cts_linecheck.required_check_contexts) keeps
+        # sync_required_checks importing _cts_required_checks.required_check_contexts) keeps
         # its origin module's __module__ and is fuzzed under that module's own
         # entry, not this one.
         own_symbols = {

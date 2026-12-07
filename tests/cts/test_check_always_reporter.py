@@ -21,9 +21,9 @@ def _write(dirpath: Path, name: str, body: str) -> Path:
     return path
 
 
-# The required-check-shape probes (has_decide_gate / has_always_reporter) now
-# live in _cts_linecheck and are unit-tested in test_cts_linecheck.py; here they are
-# exercised end-to-end through check_file below.
+# The required-check-shape probes (has_decide_gate / has_always_reporter) live
+# in _cts_required_checks and are unit-tested in test_cts_required_checks.py; here
+# they are exercised end-to-end through check_file below.
 
 
 # ── check_file ────────────────────────────────────────────────────────────

@@ -91,20 +91,21 @@ from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
     parse,
     unquote,
 )
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_annotations import annotated_near  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_files import workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_linecheck import MESSAGE_PREFIX  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_sources import source_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     LINE_KEY,
-    annotated_near,
     LineLoader,
-    MESSAGE_PREFIX,
-    container_block_end,
-    step_span_ends,
-    workflow_files,
     _job_blocks,
-    yaml_marker_comments,
-    source_lines,
+    action_path,
+    container_block_end,
+    step_mappings,
+    step_span_ends,
 )
+from _cts_yaml_views import yaml_marker_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_workflow import action_path, step_mappings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"

@@ -35,17 +35,17 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_annotations import annotated_near  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_files import workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_sources import source_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     LINE_KEY,
     LineLoader,
     _job_blocks,
-    annotated_near,
     container_block_end,
     step_span_ends,
-    workflow_files,
-    yaml_marker_comments,
-    source_lines,
 )
+from _cts_yaml_views import yaml_marker_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 JsonObject = dict[str, Any]
 

@@ -52,12 +52,9 @@ from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
     parse,
     unquote,
 )
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    run_file_cli,
-    run_line_checks,
-    annotated_near,
-    source_lines,
-)
+from _cts_annotations import annotated_near  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_linecheck import run_file_cli, run_line_checks  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_sources import source_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_comments import shell_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "secret-perms-ok"

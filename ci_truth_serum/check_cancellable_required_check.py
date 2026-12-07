@@ -1,44 +1,33 @@
 #!/usr/bin/env python3
 """
-Forbid a static *cancellable* workflow-level concurrency lock on a workflow that
+Forbid a static, cancellable workflow-level concurrency lock on a workflow that
 declares a required status check.
 
-`check-static-concurrency` already flags a static workflow-level group (no
-per-ref key) on the *heuristic* required-check shape — a job that `uses:`
-decide-reusable.yaml or conditions on `needs.decide.outputs`, plus an `always()`
-reporter. But a required check does not have to take that shape: a workflow can
-declare one purely by marking a job `# required-check: true` (the mandatory SSOT
-marker that check-required-reporter enforces and sync-required-checks reads) with
-no decide gate at all. Such a workflow is invisible to the decide+always()
-heuristic, so a static workflow-level concurrency group on it slips through — the
-class this lint was added to close after the static-concurrency lint shipped.
+`check-static-concurrency` flags a static workflow-level group only on one shape of
+required check: a decide gate plus an `always()` reporter. A workflow can also
+declare a required check with the `# required-check: true` marker alone, or through
+a `check-success=<name>` condition in `.mergify.yml`. This check covers those too.
 
-The hazard, when the group is BOTH static (no per-ref key) AND cancellable
-(`cancel-in-progress` truthy): a sibling ref's run shares the one static slot and
-cancels this run wholesale. Because the `concurrency:` block sits at the
-*workflow* level, that cancellation tears down every job — including the
-`always()` reporter, which `always()` does NOT survive under a run-level cancel —
-so the run starts/keeps zero reporting jobs, no status is posted for this ref's
-head, and the required check hangs at "Expected — Waiting for status to be
-reported" forever. A per-ref/per-PR group avoids this (a superseding run is the
-same ref's newer run, which re-reports); moving the `concurrency:` block onto the
-expensive job avoids it (the run + reporter always execute and a superseded run
-goes definitively red); `cancel-in-progress: false` avoids the cancellation.
+The defect needs both of these conditions:
+  * The group is STATIC: it has no per-ref key, or its per-ref key has no distinct
+    value on one of the events of the workflow.
+  * The group is CANCELLABLE: `cancel-in-progress` is true.
 
-"Static" covers a group whose per-ref key holds no distinct value on one of the
-workflow's events, not only a group that names no key at all. GitHub leaves
-`github.head_ref` empty off a pull-request event, and sets `github.ref` to the
-default branch on an event that carries no ref of its own. So
+A run of a different ref then takes the one static slot and cancels this run. The
+block is at the workflow level, so the cancel stops every job, the `always()`
+reporter too. No status gets to the head of this ref, so the required check shows
+"Expected — Waiting for status to be reported" forever. A per-ref group, a
+`concurrency:` block on the expensive job, or `cancel-in-progress: false` each
+prevents this.
+
+GitHub sets no `github.head_ref` outside a pull-request event. On an event with no
+ref of its own, it sets `github.ref` to the default branch. So
 `${{ github.workflow }}-${{ github.head_ref || github.ref }}` is per-PR on a
-pull-request run and one fixed string on every `schedule` run. The message names
-the event that flattens the group. See `_cts_linecheck.group_collapse_event`.
+pull-request run and one fixed string on each `schedule` run. The message names the
+event that makes the group static (`_cts_concurrency.group_collapse_event`).
 
-Keyed off the explicit `# required-check: true` marker (mandatory on such
-workflows), or a check `.mergify.yml` names in `check-success=<name>`, so false positives are low: this repo's required-check workflows all
-use per-ref cancellable groups — the blessed pattern — and none are flagged.
-
-Opt out with "# cancellable-required-check-ok" for a workflow whose static
-cancellable group is deliberate and known-safe.
+Opt out with "# cancellable-required-check-ok" when a static cancellable group is
+deliberate and safe.
 """
 
 import re
@@ -48,18 +37,12 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    declared_events,
-    group_is_per_ref,
-    _job_blocks,
-    gating_jobs,
-    mergify_check_names,
-    opted_out,
-    static_group_reason,
-    workflow_files,
-)
+from _cts_concurrency import declared_events, group_is_per_ref, static_group_reason  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_files import workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_required_checks import gating_jobs, mergify_check_names  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import _job_blocks, report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_yaml_views import opted_out  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_workflow import report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "cancellable-required-check-ok"
 REPO_ROOT = Path.cwd()

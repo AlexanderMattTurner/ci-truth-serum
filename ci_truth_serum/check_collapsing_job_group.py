@@ -56,19 +56,18 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    _job_blocks,
-    annotated,
+from _cts_annotations import annotated  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_concurrency import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     declared_events,
     group_collapse_events,
     group_has_per_ref_key,
     group_of,
     job_admitted_events,
-    workflow_files,
-    yaml_comment_view,
 )
+from _cts_files import workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import _job_blocks, report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_yaml_views import yaml_comment_view  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_workflow import report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 ALLOW = "collapsing-group-ok"
 REPO_ROOT = Path.cwd()

@@ -79,20 +79,16 @@ from typing import NamedTuple
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    LINE_KEY,
-    LineLoader,
-    has_trigger,
-    notifier_matcher,
-    workflow_files,
-)
 from _cts_failure_routing import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    is_notifier,
     MONITORED_TRIGGERS,
+    is_notifier,
     needs_tree_notifier,
     notifier_list,
+    notifier_matcher,
     routing,
 )
+from _cts_files import workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import LINE_KEY, LineLoader, has_trigger  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 # The workflow lints anchor discovery at the repo being scanned. pre-commit runs

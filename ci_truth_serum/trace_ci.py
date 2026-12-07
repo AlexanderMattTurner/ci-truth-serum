@@ -68,7 +68,8 @@ from _cts_registry import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
     SHELL_PYTHON_OR_WORKFLOW_YAML,
     Check,
 )
-from _cts_linecheck import annotated_near, is_checkout_uses  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_annotations import annotated_near  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import is_checkout_uses  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from run_selection import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     SelectorError,
     resolve_all,

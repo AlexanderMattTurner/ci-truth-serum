@@ -1,53 +1,45 @@
 #!/usr/bin/env python3
 """Ban a test that models git's argv POSITIONALLY.
 
-A wrapper that inserts a VARIABLE number of global options between ``git`` and
-its subcommand (``--no-pager``, a config override per key) shifts the
-subcommand off any fixed argv index. A test that asserts on ``argv[0]`` — or a
-shell git stub keyed on ``"$1"`` — breaks the moment that prefix grows: an
-anchored assertion goes red (visible), but a ``"$1"``-keyed stub goes SILENT —
-it stops intercepting, and the test that depends on it passes while asserting
-nothing.
+A wrapper can put a VARIABLE number of global options between ``git`` and its
+subcommand (``--no-pager``, one config override per key). Then the subcommand has
+no fixed argv index. An assertion on ``argv[0]`` goes red when that prefix grows.
+A shell git stub that ``"$1"`` keys goes SILENT: it stops intercepting, and the
+test that depends on it passes and asserts nothing.
 
-Two shapes are flagged in a Python test file:
+The check flags two shapes in a Python test file:
 
-* a Python comparison or ``str.startswith`` call anchoring a recorded command
+* a Python comparison or ``str.startswith`` call that anchors a recorded command
   line at ``git <subcommand>`` (``line == "git rev-parse HEAD"``,
   ``ln.startswith("git fetch")``);
-* a shell fragment — built as a Python string literal — that tests a
-  positional parameter against a git-only subcommand name (``[ "$1" =
-  ls-remote ]``, a ``case "$1" in rev-parse) …`` arm).
+* a shell fragment in a Python string literal that tests a positional parameter
+  against a git-only subcommand name (``[ "$1" = ls-remote ]``, a
+  ``case "$1" in rev-parse) …`` arm).
 
-Locate the subcommand instead of indexing to it. Fix by searching the
-recorded argv for the subcommand token rather than a fixed index, or by
-keying a stub on the subcommand it reads out of its own argv, not on ``$1``.
+To fix a finding, search the recorded argv for the subcommand token. A stub reads
+the subcommand out of its own argv, and does not key on ``$1``.
 
-Comments are read through ``_cts_comments`` (Python's own tokenizer under it), so
-a mention of the banned form in a docstring or a ``#`` note is prose, never an
-instance of it. Locating where a flagged shell fragment's text starts on its
-line uses Python's tokenizer too (the STRING token's own start column),
-replacing a whole-line quote-guessing regex with the boundary the grammar
-already knows. The fragments this check reads are Python string literals
-representing shell text, not a complete script — there is nothing here for a
-bash grammar to parse (a fixture builds a stub one line, one string literal,
-at a time), so this stays a line-oriented scan of the DECODED literal, never a
-tree.
+``_cts_comments`` reads the comments with Python's own tokenizer, so a mention of a
+banned form in a docstring or a ``#`` note is not a finding. The STRING token's own
+start column gives the place of a flagged shell fragment. The fragments are Python
+string literals that hold one line of shell, not a full script. So the check reads
+the DECODED literal line by line, and has no bash tree to parse.
 
-Only files a test path names are scanned (``tests/``, ``test_*.py``,
-``*_test.py`` — see ``_cts_linecheck.is_test_path``): the defect is a test
-modelling host git's argv, and production code never indexes its own argv
-this way.
+The check scans only the files that a test path names (``tests/``, ``test_*.py``,
+``*_test.py``; see ``_cts_sources.is_test_path``). Production code never indexes
+its own argv this way.
 
-Known gaps: the shell-fragment half only flags subcommand names unique to
-git (``rev-parse``, ``ls-remote``, …), so a stub keyed on a name other CLIs
-share (``fetch``, ``clone``, ``log``) passes; and an f-string's interpolated
-``{…}`` segment is not inspected, since its value is unknown at lint time.
+Known gaps:
 
-Opt a call site out with ``# allow-positional-git-argv: <reason>`` on its own
-line or the line above. ``--subcommand NAME`` (repeatable) extends the
-git-only subcommand set this check recognizes.
+* The shell half flags only subcommand names that only git has (``rev-parse``,
+  ``ls-remote``, …). A stub keyed on a name that other CLIs share (``fetch``,
+  ``clone``, ``log``) passes.
+* The check does not read the ``{…}`` segment of an f-string, because its value is
+  not known when the check runs.
 
-Invoked by pre-commit with the staged Python test files as arguments.
+Opt a call site out with ``# allow-positional-git-argv: <reason>`` on its own line
+or on the line above. Each ``--subcommand NAME`` (repeatable) adds a name to the
+git-only set. Pre-commit gives the check the staged Python test files.
 """
 
 import argparse
@@ -60,12 +52,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_files import read_text_or_none  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_comments import comment_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    annotated_near,
-    is_test_path,
-    run_file_cli,
-    source_lines,
-)
+from _cts_annotations import annotated_near  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_linecheck import run_file_cli  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_sources import is_test_path, source_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "allow-positional-git-argv"
 

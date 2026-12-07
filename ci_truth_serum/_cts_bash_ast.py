@@ -358,7 +358,7 @@ SEPARATORS = frozenset({";", "&", ";;", ","})
 
 def opening_lines(root: Node) -> frozenset[int]:
     """The 1-based lines whose last token opens a construct that continues
-    onto the next line (see ``_cts_linecheck.CommentMap``).
+    onto the next line (see ``_cts_annotations.CommentMap``).
 
     The construct a token belongs to is its parent node. `if` belongs to the
     `if` statement, `&&` to its list, and `{` to its block. Works on any

@@ -55,23 +55,24 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    _job_blocks,
+from _cts_annotations import annotated_near  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_concurrency import declared_events  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_files import WORKFLOW_GLOBS, workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_required_checks import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     _marked_jobs,
     gating_jobs,
-    mergify_check_names,
-    annotated_near,
-    declared_events,
     github_string,
+    mergify_check_names,
+)
+from _cts_sources import source_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+    _job_blocks,
+    report_workflow_findings,
     unwrap_expression,
     workflow_triggers,
-    yaml_marker_comments,
-    source_lines,
 )
-from _cts_linecheck import WORKFLOW_GLOBS  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_yaml_views import yaml_marker_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_workflow import report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "event-scoped-ok"
 REPO_ROOT = Path.cwd()

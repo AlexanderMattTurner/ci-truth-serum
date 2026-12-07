@@ -49,13 +49,10 @@ from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
     iter_nodes,
     parse,
 )
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    LINE_KEY,
-    LineLoader,
-    annotated_near,
-    workflow_files,
-    source_lines,
-)
+from _cts_annotations import annotated_near  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_files import workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_sources import source_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import LINE_KEY, LineLoader  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_comments import shell_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 # One decoded JSON/YAML object whose keys this module does not model.

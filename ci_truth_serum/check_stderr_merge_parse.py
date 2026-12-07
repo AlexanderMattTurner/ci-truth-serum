@@ -60,14 +60,9 @@ from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
     redirect_parts,
     status_carrier,
 )
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    annotated,
-    run_file_cli,
-    run_message_checks,
-    per_run_script,
-    annotated_near,
-    source_lines,
-)
+from _cts_annotations import annotated, annotated_near  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_linecheck import per_run_script, run_file_cli, run_message_checks  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_sources import source_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_comments import shell_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "stderr-merge-ok"

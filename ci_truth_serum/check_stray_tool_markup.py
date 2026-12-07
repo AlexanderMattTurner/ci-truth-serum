@@ -39,13 +39,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    annotated_near,
-    is_prose_path,
-    run_file_cli,
-    run_source_checks,
-    source_lines,
-)
+from _cts_annotations import annotated_near  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_linecheck import run_file_cli, run_source_checks  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_sources import is_prose_path, source_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_comments import marker_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 # The tool-call-specific tags: both their opening and closing whole-line forms are

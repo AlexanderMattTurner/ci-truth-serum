@@ -77,14 +77,14 @@ from _cts_bash_ast import (  # noqa: I001  # pylint: disable=wrong-import-positi
     parse,
     unquote,
 )
+from _cts_annotations import annotated_near  # pylint: disable=wrong-import-position
 from _cts_linecheck import (  # pylint: disable=wrong-import-position
     MESSAGE_PREFIX,
-    annotated_near,
+    per_run_script,
     run_file_cli,
     run_message_checks,
-    per_run_script,
-    source_lines,
 )
+from _cts_sources import source_lines  # pylint: disable=wrong-import-position
 from _cts_comments import shell_comments  # pylint: disable=wrong-import-position
 
 OPT_OUT = "pin-exempt"

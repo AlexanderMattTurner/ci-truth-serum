@@ -171,7 +171,7 @@ A YAML parser drops every comment before it hands you a document, so there is no
 comment node to walk. That is why the pack read YAML comments by delimiter for
 so long, and why 26 checks shipped the same fail-open. PyYAML's SCANNER still
 reports where each scalar starts and ends, and the bytes no scalar covers are
-the comments. `_cts_linecheck.yaml_comment_view` is that inversion: it blanks
+the comments. `_cts_yaml_views.yaml_comment_view` is that inversion: it blanks
 every scalar and keeps each comment at its own line and column.
 
 The fail-open it closes is one line of YAML. A workflow's own author writes

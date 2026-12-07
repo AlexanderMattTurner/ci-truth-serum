@@ -52,12 +52,15 @@ from _cts_bash_ast import command_name  # noqa: E402,I001  # pylint: disable=wro
 from _cts_bash_ast import command_words  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_bash_ast import iter_nodes  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_bash_ast import parse  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import LINE_KEY  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import LineLoader as _LineLoader, is_checkout_step  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import annotation_re  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import yaml_script_view  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_workflow import report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+    LINE_KEY,
+    LineLoader as _LineLoader,
+    is_checkout_step,
+    report_workflow_findings,
+)
+from _cts_files import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_yaml_views import yaml_script_view  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_annotations import annotation_re  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_bash_ast import PathologicalInputError  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 REPO_ROOT = Path.cwd()

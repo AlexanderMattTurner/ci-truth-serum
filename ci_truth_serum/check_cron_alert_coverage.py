@@ -1,71 +1,43 @@
 #!/usr/bin/env python3
 """Fail a scheduled workflow whose failures reach nobody.
 
-A workflow triggered by `on.schedule:` has no PR surface: no check run, no
-reviewer, nothing blocking a merge. Its red lands in an Actions tab nobody
-opens, so a scheduled guard that has been failing for six weeks is
-indistinguishable from one that has been passing. Every scheduled workflow must
-therefore EITHER route its failures to a human, OR carry an explicit opt-out
-marker that states why nobody needs to know.
+A workflow that `on.schedule:` starts has no PR, no check run and no reviewer. Its
+failure shows only in the Actions tab, so a guard that fails for six weeks looks
+the same as a guard that passes. Each scheduled workflow must send its failures to
+a person, or carry an opt-out marker that states why nobody needs to know.
 
-"Routed to a human" is `_cts_failure_routing`, shared with
-check_failure_notifier_coverage so the two lints cannot demand contradictory
-things of the same workflow. A scheduled workflow satisfies this check when any
-of these holds:
+`_cts_failure_routing` decides "sends its failures to a person", so this check and
+check_failure_notifier_coverage cannot ask for opposite things. A scheduled
+workflow passes when one of these is true:
 
-  * it carries its own notification step a failure can REACH;
-  * a failure-notifier workflow in the tree lists its `name:` in
-    `on.workflow_run.workflows`, so the notifier pages on its behalf; or
-  * it carries a reasoned `# cron-alert: false` marker.
+  * It has its own notification step that a failure can REACH. A step that
+    `if: success()` gates, or a step in a job that `needs.build.result ==
+    'success'` gates, never runs on a failure. `_cts_failure_routing.gate_direction`
+    decides, and its docstring gives the full gate grammar.
+  * A failure-notifier workflow lists its `name:` in `on.workflow_run.workflows`.
+  * It carries a `# cron-alert: false  # <reason>` marker on the `schedule:` (or
+    `push:`) key line or on a direct child line. A missing reason, or a reason that
+    says nothing ("n/a", "none", "not needed"), is a failure.
 
-The PR surface — the fourth route in `_cts_failure_routing`, and the reason the
-notifier lint excuses a workflow that also runs on `pull_request` — is
-deliberately NOT accepted here: a cron fire has no pull request, so a green
-check on somebody's PR says nothing about the run that failed at 3am.
+A run on a pull request does not count here. A cron run has no pull request, so a
+green check on a PR says nothing about the run that failed at 3am.
 
-The load-bearing half of the first route is REACHABILITY, not presence. A
-notification step gated `if: success()`, or living in a job gated
-`needs.build.result == 'success'`, looks exactly like coverage in review and
-fires exactly never on the path it exists for — the inert-feature bug wearing a
-fix's clothes. `_cts_failure_routing.gate_direction` is what decides; its docstring
-carries the full gate grammar.
-
-What counts as a notification is configurable, never hardcoded to one vendor.
-The default patterns live in `_cts_linecheck.NOTIFIER_PATTERNS` — shared with
-check_failure_notifier_coverage, which uses the same list to recognize the
-notifier workflow itself — and match case-insensitively against a step's
-`uses:`, `name:`, and `run:`. They cover the common human-routing sinks:
+A notification step is a step whose `uses:`, `name:` or `run:` matches one of
+`_cts_failure_routing.NOTIFIER_PATTERNS`, case-insensitive:
 
     notif  ntfy  slack  pagerduty  opsgenie  victorops  discord  telegram
     mattermost  webhook  sms  smtp  send[-_]?e?mail  sendmail
     gh issue create  <verb>-<...>-issue  issue_write
 
-Add your own with `--notifier-pattern REGEX` (repeatable); the flag EXTENDS the
-defaults rather than replacing them, so naming a house sink can never silently
-un-recognize the sinks already matched.
+Each `--notifier-pattern REGEX` (repeatable) adds a pattern to these defaults.
 
-The opt-out is `# cron-alert: false  # <reason>` on the `schedule:` (or `push:`)
-key line or one of its direct-child lines. A missing reason, or a negative
-placeholder ("n/a", "none", "not needed"), is a failure: the reason is the
-entire point of the marker, because it is the only thing a reviewer can
-actually check.
+The check fails closed. A repository that sends its cron failures nowhere by
+decision says so with `--allow-unrouted`. That flag only stops the finding for a
+scheduled workflow with no route at all. A malformed `# cron-alert:` marker, and a
+notifier that a success-only gate blocks, are still findings.
 
-The check FAILS CLOSED, like check_failure_notifier_coverage's notifier
-discovery: by default every scheduled workflow must reach a human by one of the
-three routes above, and a repo that deliberately routes its crons nowhere says
-so with `--allow-unrouted`. A silent pass on a tree where nothing is routed is
-the one outcome this check must never produce — it verified nothing, and
-"verified nothing" is indistinguishable from "everything is covered" in exactly
-the tree where the distinction matters.
-
-`--allow-unrouted` is a narrower silence, not a mute: a malformed
-`# cron-alert:` marker and a notifier a SUCCESS-ONLY gate blocks are still
-findings under it, because claiming coverage you do not have is worse than
-claiming none. Only the un-adopted case — a scheduled workflow with no notifier
-at all — goes quiet.
-
-Globs every workflow like the other workflow lints; the passed file list is
-ignored.
+The check reads every workflow, like the other workflow checks, and ignores the
+file list that it gets.
 """
 
 import argparse
@@ -77,20 +49,17 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    LineLoader,
-    has_trigger,
-    notifier_matcher,
-    workflow_files,
-)
 from _cts_failure_routing import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    is_failure_blocked,
     MARKER,
+    is_failure_blocked,
+    notifier_matcher,
     notifier_steps,
     routing,
     unrouted_scheduled,
     watched_names,
 )
+from _cts_files import workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import LineLoader, has_trigger  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 # The workflow lints anchor discovery at the repo being scanned. pre-commit runs
 # the hook from the consumer repo root, so cwd is that root; tests override these.

@@ -21,15 +21,16 @@ from hypothesis import strategies as st
 from tests._helpers import HOOKS_DIR, REPO_ROOT, load_hook
 
 mod = load_hook("_cts_fastyaml.py", "_cts_fastyaml")
-lc = load_hook("_cts_linecheck.py", "_cts_linecheck")
+wf = load_hook("_cts_workflow.py", "_cts_workflow")
+views = load_hook("_cts_yaml_views.py", "_cts_yaml_views")
 cwp = load_hook("check_workflow_pipefail.py", "check_workflow_pipefail")
 
-# A pure-Python twin of the shared line-tagging loader. It reuses `_cts_linecheck`'s
+# A pure-Python twin of the shared line-tagging loader. It reuses `_cts_workflow`'s
 # own mapping constructor, so the two loaders differ in exactly one thing: the
 # parser underneath.
 PureLineLoader = type("PureLineLoader", (yaml.SafeLoader,), {})
 PureLineLoader.add_constructor(
-    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, lc._mapping_with_line
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, wf._mapping_with_line
 )
 
 _DOC = "on:\n  push:\n    branches: [main]\njobs:\n  a:\n    steps:\n      - run: x\n"
@@ -43,7 +44,7 @@ class _PureScannerReached(Exception):
 @pytest.mark.skipif(
     not hasattr(yaml, "CSafeLoader"), reason="PyYAML built without libyaml"
 )
-@pytest.mark.parametrize("loader", [mod.SafeLoader, lc.LineLoader, cwp._LineLoader])
+@pytest.mark.parametrize("loader", [mod.SafeLoader, wf.LineLoader, cwp._LineLoader])
 def test_pack_loaders_never_enter_the_python_scanner(
     monkeypatch: pytest.MonkeyPatch, loader: type
 ) -> None:
@@ -164,7 +165,7 @@ def test_loaders_agree_on_the_repo_corpus(relpath: str) -> None:
     assert CORPUS, "no tracked YAML found — the corpus glob broke"
     text = (REPO_ROOT / relpath).read_text(encoding="utf-8")
 
-    assert yaml.load(text, Loader=lc.LineLoader) == yaml.load(
+    assert yaml.load(text, Loader=wf.LineLoader) == yaml.load(
         text, Loader=PureLineLoader
     ), f"{relpath}: the two loaders built different documents"
     assert _shape(mod.compose(text)) == _shape(
@@ -182,14 +183,14 @@ def test_loaders_agree_on_edge_shapes(name: str) -> None:
     def _load(loader: type) -> object:
         return _outcome(lambda t: yaml.load(t, Loader=loader), text)
 
-    assert _load(lc.LineLoader) == _load(PureLineLoader)
+    assert _load(wf.LineLoader) == _load(PureLineLoader)
     assert _scalar_spans(text, mod.SafeLoader) == _scalar_spans(text, yaml.SafeLoader)
 
 
 def test_line_tags_survive_the_c_parser() -> None:
     """The `__line__` tag is why the pack subclasses a loader at all: a finding
     must land on the step's own line."""
-    doc = yaml.load(_DOC, Loader=lc.LineLoader)
+    doc = yaml.load(_DOC, Loader=wf.LineLoader)
     assert doc["__line__"] == 1
     assert doc["jobs"]["a"]["__line__"] == 6  # `steps:`, the mapping's first key
     assert doc["jobs"]["a"]["steps"][0]["__line__"] == 7
@@ -249,7 +250,7 @@ def test_the_c_loader_builds_what_the_python_loader_built(text: str) -> None:
     expected = _outcome(yaml.safe_load, text)
     assume(expected != REFUSED)  # libyaml accepts a superset — see the tab case
     assert _outcome(mod.safe_load, text) == expected
-    assert _outcome(lambda t: yaml.load(t, Loader=lc.LineLoader), text) == _outcome(
+    assert _outcome(lambda t: yaml.load(t, Loader=wf.LineLoader), text) == _outcome(
         lambda t: yaml.load(t, Loader=PureLineLoader), text
     )
 
@@ -288,7 +289,7 @@ def test_a_marker_in_a_quoted_run_survives_a_byte_order_mark() -> None:
     # A span one character early leaves the closing quote in the script, so
     # bash reads the marker as part of an unclosed string.
     text = "\ufeffjobs:\n  a:\n    steps:\n      - run: 'echo hi  # keep: me'\n"
-    view = [line.strip() for line in lc.yaml_script_view(text)]
+    view = [line.strip() for line in views.yaml_script_view(text)]
     assert view == ["", "", "", "# keep: me"]
 
 

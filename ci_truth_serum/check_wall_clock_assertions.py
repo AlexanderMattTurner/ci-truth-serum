@@ -61,13 +61,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_files import read_text_or_none  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_bash_ast import iter_nodes  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_js_ast import is_js_source, parse  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import (
-    annotated_near,
-    is_python_source,
-    is_test_path,
-    run_file_cli,
-    source_lines,
-)  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_annotations import annotated_near
+from _cts_linecheck import run_file_cli
+from _cts_sources import is_python_source, is_test_path, source_lines
 from _cts_py_ast import lines, trees, walk  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_comments import js_comments, py_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
 

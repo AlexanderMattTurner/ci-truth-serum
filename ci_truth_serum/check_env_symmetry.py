@@ -39,10 +39,8 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_files import read_text_or_none  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    is_yaml_source,
-    yaml_script_view,
-)
+from _cts_sources import is_yaml_source  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_yaml_views import yaml_script_view  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 REPO_ROOT = Path.cwd()
 

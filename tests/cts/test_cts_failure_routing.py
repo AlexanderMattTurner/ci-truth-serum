@@ -21,13 +21,13 @@ from hypothesis import strategies as st
 from tests._helpers import load_hook
 
 routing = load_hook("_cts_failure_routing.py", "_cts_failure_routing")
-linecheck = load_hook("_cts_linecheck.py", "_linecheck_for_routing")
+workflow = load_hook("_cts_workflow.py", "_workflow_for_routing")
 
-MATCHER = linecheck.notifier_matcher([])
+MATCHER = routing.notifier_matcher([])
 
 
 def _doc(text: str) -> dict:
-    return yaml.load(text, Loader=linecheck.LineLoader)
+    return yaml.load(text, Loader=workflow.LineLoader)
 
 
 def _route(text: str, watched: set[str] | None = None):
@@ -290,7 +290,7 @@ def test_routing_never_crashes(text, watched):
     # The predicate reads a parsed document AND the raw source (the opt-out
     # marker is a comment the parser drops), so it is fuzzed on both at once.
     try:
-        doc = yaml.load(text, Loader=linecheck.LineLoader)
+        doc = yaml.load(text, Loader=workflow.LineLoader)
     except yaml.YAMLError:
         assume(False)
     assume(isinstance(doc, dict))

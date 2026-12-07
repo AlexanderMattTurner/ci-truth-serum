@@ -54,11 +54,8 @@ from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
     node_text,
     parse,
 )
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    run_file_cli,
-    tracked_shell_files,
-    run_message_checks,
-)
+from _cts_sources import tracked_shell_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_linecheck import run_file_cli, run_message_checks  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_comments import shell_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 # Helpers that themselves assert `[[ $# -ge 2 ]]` before returning — calling one

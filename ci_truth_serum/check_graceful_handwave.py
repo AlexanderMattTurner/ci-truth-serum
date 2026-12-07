@@ -44,12 +44,9 @@ from _cts_comments import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
     comment_lines,
     text_comments,
 )
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    annotated_near,
-    run_file_cli,
-    is_prose_path,
-    source_lines,
-)
+from _cts_annotations import annotated_near  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_linecheck import run_file_cli  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_sources import is_prose_path, source_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 _WORD_RE = re.compile(r"\bgraceful(?:ly)?\b", re.IGNORECASE)
 _ALLOW = "allow-graceful"

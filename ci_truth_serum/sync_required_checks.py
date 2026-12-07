@@ -34,9 +34,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    tree_required_contexts,
-)
+from _cts_required_checks import tree_required_contexts  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 API_ROOT = "https://api.github.com"
 WORKFLOWS_DIR = Path(".github/workflows")

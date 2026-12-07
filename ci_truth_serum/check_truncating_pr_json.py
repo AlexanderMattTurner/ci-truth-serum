@@ -45,14 +45,16 @@ from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
     parse,
     unquote,
 )
+from _cts_annotations import annotated_near  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     MESSAGE_PREFIX,
+    per_run_script,
+    run_file_cli,
+    run_message_checks,
+)
+from _cts_sources import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     is_python_source,
     is_shell_source,
-    run_file_cli,
-    annotated_near,
-    run_message_checks,
-    per_run_script,
     is_workflow_path,
     source_lines,
 )

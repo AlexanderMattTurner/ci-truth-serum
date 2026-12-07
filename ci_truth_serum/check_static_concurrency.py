@@ -41,16 +41,16 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_concurrency import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     concurrency_line,
     declared_events,
     group_is_per_ref,
     group_of,
-    opted_out,
-    required_check_shape,
     static_group_reason,
-    workflow_files,
 )
+from _cts_files import workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_required_checks import required_check_shape  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_yaml_views import opted_out  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_workflow import report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_bash_ast import PathologicalInputError  # noqa: E402,I001  # pylint: disable=wrong-import-position

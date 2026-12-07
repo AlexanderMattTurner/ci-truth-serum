@@ -87,13 +87,9 @@ from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
 from _cts_comments import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     comment_lines,
 )
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    LINE_KEY,
-    LineLoader,
-    workflow_files,
-    yaml_script_view,
-    is_checkout_step,
-)
+from _cts_files import workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import LINE_KEY, LineLoader, is_checkout_step  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_yaml_views import yaml_script_view  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_py_imports import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     interpreter_scripts,
     walk_imports,
@@ -127,7 +123,7 @@ NEEDS = "sparse-checkout-needs"
 # IS a declaration to the reader below, and its prose would parse as paths.
 #
 # The pattern READS a value out of the annotation, so it is built here, not from
-# `_cts_linecheck.annotation_re`, which models a boolean opt-out and captures
+# `_cts_annotations.annotation_re`, which models a boolean opt-out and captures
 # nothing (see tests/cts/test_annotation_predicates.py). Its left edge is a
 # token boundary, not a comment introducer: `_cts_comments` has already decided
 # which text is a comment, and a JavaScript comment opens with `//`.

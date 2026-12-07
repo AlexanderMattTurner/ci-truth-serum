@@ -178,14 +178,11 @@ from _cts_bash_ast import (  # noqa: I001  # pylint: disable=wrong-import-positi
     redirect_parts,
     unquote,
 )
-from _cts_linecheck import (  # pylint: disable=wrong-import-position
-    annotated,
-    LineLoader,
-    MESSAGE_PREFIX,
-    workflow_files,
-    _job_blocks,
-    yaml_script_view,
-)
+from _cts_annotations import annotated  # pylint: disable=wrong-import-position
+from _cts_files import workflow_files  # pylint: disable=wrong-import-position
+from _cts_linecheck import MESSAGE_PREFIX  # pylint: disable=wrong-import-position
+from _cts_workflow import LineLoader, _job_blocks, action_path, step_mappings  # pylint: disable=wrong-import-position
+from _cts_yaml_views import yaml_script_view  # pylint: disable=wrong-import-position
 from _cts_py_ast import name_of  # pylint: disable=wrong-import-position
 from _cts_py_imports import (  # pylint: disable=wrong-import-position
     _fold_path,
@@ -218,7 +215,6 @@ from _cts_step_reach import (  # pylint: disable=wrong-import-position
     reach,
     tokens,
 )
-from _cts_workflow import action_path, step_mappings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from check_path_gate_deps import glob_to_regex  # pylint: disable=wrong-import-position
 from check_versionless_install import (  # pylint: disable=wrong-import-position
     NODE,

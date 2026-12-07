@@ -100,31 +100,31 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    annotated,
+from _cts_annotations import annotated  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_concurrency import declared_events  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_files import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_required_checks import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+    MATRIX_REF,
     _classification_text,
-    _job_blocks,
     _marked_jobs,
-    declared_events,
     decide_gate_names,
+    expand_name,
     gated_work_jobs,
     has_fail_closed_twin,
     is_always_reporter,
     is_fail_closed_twin,
-    expand_name,
     job_needs,
     matrix_value_equal,
-    unwrap_expression,
-    MATRIX_REF,
-    workflow_files as _workflow_files,
 )
-from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_workflow import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     PR_TRIGGERS,
+    _job_blocks,
     locate_trigger,
     report_workflow_findings,
     trigger_names,
+    unwrap_expression,
 )
+from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from check_required_event_closure import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     ExpressionError,
     _Parser,

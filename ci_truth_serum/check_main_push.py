@@ -33,16 +33,10 @@ from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
 from _cts_comments import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     shell_comments,
 )
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    MESSAGE_PREFIX,
-    annotated_near,
-    run_source_checks,
-    yaml_run_scalars,
-    yaml_run_script,
-    is_workflow_path,
-    yaml_marker_comments,
-    source_lines,
-)
+from _cts_annotations import annotated_near  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_linecheck import MESSAGE_PREFIX, run_source_checks  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_sources import is_workflow_path, source_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_yaml_views import yaml_marker_comments, yaml_run_scalars, yaml_run_script  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "main-push-ok"
 DEFAULT_BRANCHES = ("main", "master")

@@ -58,7 +58,7 @@ from typing import NamedTuple, TextIO
 from identify import identify
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _cts_linecheck import is_workflow_path  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_sources import is_workflow_path  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_config import ConfigFileError, check_args  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_registry import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     CHECKS,

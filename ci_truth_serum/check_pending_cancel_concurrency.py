@@ -98,17 +98,11 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    ALWAYS_REPORTER_SHAPE,
+from _cts_annotations import annotated, annotated_near  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_concurrency import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     CALLED_EVENT,
-    TWIN_SHAPE,
-    _job_blocks,
-    annotated,
-    annotated_near,
     concurrency_line,
     declared_triggers,
-    decide_gate_names,
-    gating_jobs,
     group_has_run_id_escape,
     group_is_event_constant,
     group_is_per_run_on,
@@ -117,17 +111,21 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     job_concurrency_line,
     job_delivery_split_triggers,
     job_skipped_triggers,
+)
+from _cts_files import workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_required_checks import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+    ALWAYS_REPORTER_SHAPE,
+    TWIN_SHAPE,
+    decide_gate_names,
+    gating_jobs,
     mergify_check_names,
-    opted_out,
     required_check_shape,
     valid_twin_names,
-    workflow_files,
-    yaml_comment_view,
-    yaml_marker_comments,
-    source_lines,
 )
+from _cts_sources import source_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import _job_blocks, report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_yaml_views import opted_out, yaml_comment_view, yaml_marker_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_workflow import report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_bash_ast import PathologicalInputError  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "pending-cancel-ok"

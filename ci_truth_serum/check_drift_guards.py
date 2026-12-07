@@ -155,14 +155,14 @@ from _cts_comments import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
     python_comments,
     text_comments,
 )
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_annotations import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     CommentMap,
     annotated_near,
     annotation_re,
     annotation_window,
-    is_test_path,
-    run_file_cli,
 )
+from _cts_linecheck import run_file_cli  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_sources import is_test_path  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_py_ast import parse_whole, walk  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 # Phrases that express guard INTENT — the author is asserting two sources can't

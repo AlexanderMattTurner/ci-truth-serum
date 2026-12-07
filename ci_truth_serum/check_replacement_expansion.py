@@ -50,10 +50,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # reason `_cts_comments` reaches into `_cts_bash_ast` for it.
 from _cts_bash_ast import iter_nodes  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_js_ast import parse  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    run_file_cli,
-    run_source_checks,
-)
+from _cts_linecheck import run_file_cli, run_source_checks  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_py_ast import name_of, re_bindings, re_call_target, trees, walk  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_comments import unannotated_source_hits  # noqa: E402,I001  # pylint: disable=wrong-import-position
 

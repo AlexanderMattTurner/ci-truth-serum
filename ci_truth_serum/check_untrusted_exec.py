@@ -65,19 +65,18 @@ from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
     parse as _parse_bash,
     unquote,
 )
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_annotations import annotation_re  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_concurrency import declared_events, job_admitted_events  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_files import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     LINE_KEY,
     LineLoader as _LineLoader,
-    annotation_re,
-    declared_events,
-    has_trigger,
-    job_admitted_events,
     _job_blocks,
-    workflow_files as _workflow_files,
-    yaml_script_view,
+    has_trigger,
     is_checkout_uses,
+    report_workflow_findings,
 )
-from _cts_workflow import report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_yaml_views import yaml_script_view  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_bash_ast import PathologicalInputError  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 REPO_ROOT = Path.cwd()

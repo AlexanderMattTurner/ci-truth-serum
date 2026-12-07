@@ -90,15 +90,11 @@ from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
     unquote,
 )
 from _cts_js_ast import is_js_source  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    LINE_KEY,
-    LineLoader,
-    annotated_near,
-    workflow_files,
-    yaml_marker_comments,
-    is_checkout_step,
-    source_lines,
-)
+from _cts_annotations import annotated_near  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_files import workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_sources import source_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import LINE_KEY, LineLoader, is_checkout_step  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_yaml_views import yaml_marker_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from check_relative_imports import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     require_specifiers,
     runtime_specifiers,
