@@ -48,6 +48,9 @@
     "format": "prettier --write ."
   },
   "lint-staged": {
+    "*": [
+      "uv run --frozen --extra dev python .github/scripts/comment-block-length.py --from-diff --staged"
+    ],
     "*.{css,scss}": [
       "prettier --write"
     ],

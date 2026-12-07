@@ -58,7 +58,7 @@ startup-failure-scan = "ci_truth_serum.startup_failure_scan:main"
 trace-ci = "ci_truth_serum.trace_ci:main"
 
 [project.optional-dependencies]
-dev = ["pytest>=7", "pytest-xdist", "ruff", "hypothesis>=6"]
+dev = ["pytest>=7", "pytest-xdist", "ruff", "hypothesis>=6", "pysbd==0.3.4"]
 # Mutation testing is heavy and pulls its own deps; keep it out of the default
 # `dev` install so the fast test/lint path stays lean. CI's scheduled mutation
 # job installs `--extra mutation` explicitly. cosmic-ray (not mutmut) because the
