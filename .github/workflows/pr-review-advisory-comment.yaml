@@ -1,28 +1,10 @@
 name: PR review advisory comment
 
-# Applies the matching risk:* label and renders the review-advisory — partitions,
-# suggested review order, risk tier — computed by the "PR review advisory"
-# workflow into this run's JOB SUMMARY. The advisory is a reviewer-glance
-# heuristic, never actionable, so it does NOT post a PR comment (a comment fires
-# an issue_comment webhook that wakes any subscribed agent session for no reason);
-# the label, by contrast, is functional and stays a real PR label. Split out as a
-# workflow_run consumer so it runs in the BASE-repo context with a write-capable
-# GITHUB_TOKEN — the pull_request run that computes the diff data gets a read-only
-# token on fork PRs and cannot label. This is the whole reason for the split: it
-# makes the label work for someone else's fork, not just same-repo branches.
-#
-# workflow_run is safe here: it never checks out or runs PR-head code. It checks
-# out the trusted default branch and does ALL analysis and rendering there,
-# treating the downloaded diff data as untrusted DATA. Everything that shapes
-# the summary, the label, or their target comes from the trusted side: the body
-# is rendered by the checked-out renderer (fork-controlled paths pass a charset
-# gate into code spans; the PR body only feeds a strict enum regex), the label
-# name is re-validated against the fixed enum, and the target PR is resolved from
-# the trusted head SHA — never from the artifact. See
-# .github/scripts/pr-review-advisory-comment.sh.
-#
-# NOT a required status check: it applies an advisory label + summary, it doesn't
-# gate anything.
+# Applies the risk:* label and writes the "PR review advisory" result to the JOB SUMMARY, not
+# a comment, which would wake each subscribed agent. A workflow_run gets a write token in the
+# BASE repo, so a fork PR gets its label too. It is NOT a required status check.
+# SECURITY: it never runs PR-head code. The default branch renders the artifact as untrusted
+# DATA, re-checks the label against the enum, and finds the PR from the trusted head SHA.
 on: # zizmor: ignore[dangerous-triggers]
   workflow_run:
     # unfiltered-listener-ok: the advisory answers pull requests, whose head branch is any branch of this repo or of a fork
@@ -32,9 +14,7 @@ on: # zizmor: ignore[dangerous-triggers]
 permissions: {}
 
 concurrency:
-  # One render per source branch; a newer compute supersedes the stale advisory.
-  # Keyed on the head repo + branch so two forks' same-named branches don't
-  # collide.
+  # One render per head repo and branch; a newer compute supersedes the stale advisory.
   group: pr-review-advisory-comment-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: true
 
@@ -53,10 +33,8 @@ jobs:
       issues: write # create the risk:* repo labels on first use
       actions: read # download the compute run's artifact
     steps:
-      # Check out the trusted default branch (NOT the PR head) for our own
-      # renderer, render script, and .gitattributes (the linguist-generated
-      # SSOT the review order reads); a workflow_run checkout defaults to the
-      # default-branch ref.
+      # The trusted default branch (NOT the PR head), the default for workflow_run, holds the
+      # renderer, the script, and .gitattributes, whose linguist-generated set the order reads.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

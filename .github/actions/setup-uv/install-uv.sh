@@ -2,23 +2,15 @@
 # Install the pinned uv release from its published artifact, verified against a
 # committed SHA-256, and leave `uv`/`uvx` in DEST.
 #
-# Why not astral-sh/setup-uv: on a hosted runner that action resolves the
-# download URL through https://raw.githubusercontent.com/astral-sh/versions/…
-# on every job — an exact `version:` skips version RESOLUTION but not the
-# artifact lookup, which is unconditional (v8.3.2 src/download/download-version.ts
-# calls getArtifact before anything else, and getArtifact fetches the manifest).
-# That single GET carries a hard 5-second AbortSignal.timeout and no retry
-# (v8.3.2 src/utils/fetch.ts), and a hosted runner's tool cache is empty, so the
-# read happens once per job with no second chance. One slow CDN edge then reds a
-# job before any work runs, and across a ~90-leg matrix a one-in-a-hundred blip
-# becomes a near-certain red PR. Deriving the URL from the pinned version removes
-# that read entirely. The artifact fetch that remains is irreducible — the bytes
-# have to come from somewhere — so it is retried with backoff, attempted against
-# both published hosts, and checked against a committed digest.
+# Why not astral-sh/setup-uv: on a hosted runner, that action fetches a manifest from
+# https://raw.githubusercontent.com/astral-sh/versions/… on every job, even with an exact
+# `version:` (v8.3.2 src/download/download-version.ts). That GET has a hard 5-second timeout
+# and no retry (v8.3.2 src/utils/fetch.ts). Across a ~90-leg matrix, a one-in-a-hundred slow
+# CDN edge makes a red PR near certain. A URL derived from the pinned version needs no
+# manifest. The artifact fetch retries with backoff, tries both hosts, and checks a digest.
 #
-# This script is the single source of truth for the pinned uv version and its
-# matching digests — they are coupled, so both live here rather than being
-# restated in each workflow.
+# This script is the single source of truth for the pinned uv version and its digests,
+# because the two are coupled.
 #
 # Env:
 #   UV_VERSION  optional — override the pinned release (no leading v).
@@ -28,9 +20,7 @@ set -euo pipefail
 UV_VERSION="${UV_VERSION:-0.11.31}"
 DEST="${UV_DEST:-.}"
 
-# Pinned SHA-256 of uv-<target>.tar.gz, keyed "<version>|<target>". Taken from
-# the release's published `<artifact>.sha256`. Bumping UV_VERSION REQUIRES
-# refreshing every target's digest in the same change:
+# SHA-256 of uv-<target>.tar.gz by "<version>|<target>". A UV_VERSION bump refreshes them all:
 #   for t in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
 #     curl -fsSL "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${t}.tar.gz.sha256"
 #   done
@@ -57,8 +47,8 @@ if [[ -z "$sha256" ]]; then
   exit 1
 fi
 
-# Stage the archive outside the checkout so a failed verification never leaves a
-# stray artifact in the working tree for a later step to trip over.
+# Stage the archive outside the checkout. A failed verification then leaves no stray
+# artifact in the working tree.
 staging="$(mktemp -d)"
 trap 'rm -rf "${staging}"' EXIT
 

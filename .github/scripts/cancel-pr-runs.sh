@@ -31,12 +31,10 @@ if [[ "$(jq 'length' <<<"$runs_json")" -eq "$RUN_SWEEP_LIMIT" ]]; then
   echo "::warning::run sweep for ${HEAD_REF} listed only the ${RUN_SWEEP_LIMIT} newest runs on the branch; any in-flight run on ${HEAD_SHA:0:8} older than those was not cancelled."
 fi
 
-# INVARIANT — `.createdAt < $closed` is what keeps the sweep off the runs the
-# close event itself dispatched, which carry this same headSha and can hold a
-# durable side effect (phone-home files an issue). Both timestamps are ISO-8601
-# UTC, so string order is time order. That predicate is the guard; the run id
-# check behind it spares this very run a second way, so an absent GITHUB_RUN_ID
-# costs nothing.
+# INVARIANT: `.createdAt < $closed` keeps the sweep off the runs that the close event itself
+# dispatched. Those carry this same headSha and can hold a durable side effect (phone-home
+# files an issue). Both timestamps are ISO-8601 UTC, so string order is time order. The run
+# id check behind it also spares this run, so an absent GITHUB_RUN_ID costs nothing.
 ids=()
 while IFS= read -r id; do
   [[ -n "$id" ]] && ids+=("$id")

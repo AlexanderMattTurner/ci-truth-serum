@@ -4,30 +4,22 @@
 # Contract: sourced into strict-mode (set -euo pipefail) callers; do not re-set
 # shell options.
 #
-# Both scripts ask a model one small question — "does this merit a release" and
-# "is this bump minor or patch". A single credential answering that question is a
-# single point of failure for the whole release pipeline: when it hits its usage
-# cap the daily cron fails, no release is cut, and changelog fragments pile up
-# against one tag. anthropic_call walks a LADDER of credentials, so one exhausted
-# key does not end the attempt.
-#
-# Both callers push a release commit, so neither takes a mechanical answer when
-# every rung is dead. Each fails loudly with the per-rung reasons instead.
+# Both scripts ask a model one small question: "does this merit a release", or "is this
+# bump minor or patch". One credential would be a single point of failure: at its usage
+# cap, no release is cut. So anthropic_call walks a LADDER of credentials. Both callers
+# push a release commit, so each fails loud with the per-rung reasons when every rung is dead.
 #
 # This file is sourced, not executed: it defines functions and sets no state.
 
-# Per-rung transient-failure retry budget. A rung gets ANTHROPIC_MAX_ATTEMPTS
-# tries for a retryable status (transport error, 408/429/5xx) with a fixed
-# ANTHROPIC_RETRY_DELAY between them; a terminal status skips straight to the
-# next rung. Overridable so a test can drive the loop without sleeping.
+# Per-rung retry budget. A rung gets ANTHROPIC_MAX_ATTEMPTS tries for a retryable status
+# (transport error, 408/429/5xx), ANTHROPIC_RETRY_DELAY apart. A terminal status goes
+# straight to the next rung. A test overrides both to skip the sleeps.
 ANTHROPIC_MAX_ATTEMPTS="${ANTHROPIC_MAX_ATTEMPTS:-3}"
 ANTHROPIC_RETRY_DELAY="${ANTHROPIC_RETRY_DELAY:-2}"
 ANTHROPIC_API_URL="${ANTHROPIC_API_URL:-https://api.anthropic.com/v1/messages}"
 
-# The credential env vars to try, in order: the subscription tokens in the order
-# every other caller uses, then the metered key, which bills, only once each token
-# is rejected. The workflow decides which secrets exist; an unset or empty rung is
-# skipped rather than attempted and failed.
+# The credential env vars to try, in order: the subscription tokens, then the metered key,
+# which bills. The ladder skips an unset or empty rung.
 # shellcheck source=../../.github/scripts/lib/claude-oauth-ladder.bash
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../.github/scripts/lib/claude-oauth-ladder.bash"
 RELEASE_CREDENTIAL_ORDER=("${CLAUDE_OAUTH_LADDER_VARS[@]}" ANTHROPIC_API_KEY)
@@ -42,16 +34,10 @@ release_credential_ladder() {
   return 0
 }
 
-# auth_headers_for CREDENTIAL — set the AUTH_HEADERS array to the curl arguments
-# that credential authenticates with, to be splatted as "${AUTH_HEADERS[@]}".
-#
-# Anthropic API keys (sk-ant-api…) use x-api-key; Claude subscription OAuth
-# tokens (sk-ant-oat…) use Bearer plus the oauth beta header.
-#
-# The headers go into an array rather than through a printf/read round-trip
-# because a credential is arbitrary bytes: any line- or space-delimited
-# serialization would split a credential containing that delimiter across two
-# curl arguments and send a truncated secret.
+# auth_headers_for CREDENTIAL — set the AUTH_HEADERS array to the curl arguments for that
+# credential. API keys (sk-ant-api…) use x-api-key. OAuth tokens (sk-ant-oat…) use Bearer
+# plus the oauth beta header. An array keeps a credential of arbitrary bytes as one curl
+# argument, where a delimited round-trip could split it and send a truncated secret.
 auth_headers_for() {
   local credential="$1"
   if [[ "$credential" == sk-ant-oat* ]]; then
@@ -69,13 +55,10 @@ auth_headers_for() {
 }
 
 # _anthropic_status REQUEST_BODY RESPONSE_FILE — one POST; prints the HTTP status.
-# A curl transport error maps to the sentinel 000, which the caller treats as a
-# retryable status like any 5xx.
+# A curl transport error maps to the sentinel 000, a retryable status like any 5xx.
 _anthropic_status() {
-  # Truncate first: on a transport failure curl writes nothing, so an unemptied
-  # file would leave the PREVIOUS rung's error body for _report_rung_failure to
-  # quote — attaching one credential's rejection reason to another's name, in the
-  # very log the degraded PR body sends a human to read.
+  # Truncate first. On a transport failure curl writes nothing, so the PREVIOUS rung's error
+  # body would appear under this credential's name in the log.
   : >"$2"
   # pin-exempt: Anthropic API JSON response, parsed by jq — never executed/extracted
   # curl-retry-ok: the caller's ladder owns the retry budget for this POST. --retry-all-errors would widen curl's own set past what that ladder accounts for
@@ -88,10 +71,8 @@ _anthropic_status() {
 
 # _is_terminal_status CODE — true when retrying this credential is pointless.
 #
-# A 400/401/403 fails identically on every retry — a malformed request, a
-# bad/revoked key, or an account over its usage cap — so burning the backoff
-# budget on it only delays the next rung, which may well be healthy. Every other
-# non-200 (000 transport, 408, 429, 5xx) can succeed on a retry.
+# A 400/401/403 fails the same way on every retry: a malformed request, a bad key, or an
+# account over its usage cap. Every other non-200 (000, 408, 429, 5xx) can succeed on retry.
 _is_terminal_status() {
   [[ "$1" == "400" || "$1" == "401" || "$1" == "403" ]]
 }
@@ -135,10 +116,8 @@ anthropic_call() {
 
 # _report_rung_failure NAME CODE RESPONSE_FILE — log why one rung failed.
 #
-# The credential NAME is safe to log; its VALUE never is, so nothing derived from
-# the credential is interpolated here — only the variable name, the status code,
-# and the API's own error message, which is quoted so an exhausted cap reads as
-# an exhausted cap in the log rather than as a generic "unreachable".
+# The credential NAME is safe to log, and its VALUE never is. So only the name, the status
+# and the quoted API error message appear, and an exhausted cap reads as one.
 _report_rung_failure() {
   local name="$1" code="$2" response_file="$3" msg
   msg=$(jq -r '.error.message // empty' "$response_file" 2>/dev/null || true) # allow-double-swallow: best-effort parse of an API error body; a non-JSON body falls through to the generic line below # allow-exit-suppress: same reason — a non-JSON body fails to parse, and the caller already falls back to the generic line below

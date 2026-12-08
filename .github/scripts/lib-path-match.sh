@@ -32,13 +32,10 @@ path_gate_matching_lines() {
   return 0
 }
 
-# path_gate_matching_members LIST TEXT — the lines of TEXT that are exact members
-# of the newline-separated LIST, or ALL of TEXT when grep failed or LIST is empty.
-# A clean no-match prints nothing. Always returns 0, like the helper above.
-#
-# The empty LIST is its own arm because a derivation that produced nothing is a
-# derivation that failed: reading it as "no member changed" is the silent skip
-# this file exists to prevent.
+# path_gate_matching_members LIST TEXT — the lines of TEXT that are exact members of the
+# newline-separated LIST, or ALL of TEXT when grep failed or LIST is empty. A clean no-match
+# prints nothing. Always returns 0. An empty LIST means a failed derivation, and reading it
+# as "no member changed" would be the silent skip this file prevents.
 path_gate_matching_members() {
   local rc=0 out=""
   if [[ -z "${1//[[:space:]]/}" ]]; then

@@ -17,19 +17,17 @@ warn() {
 }
 is_root() { [[ "$(id -u)" = "0" ]]; }
 
-# Append `export NAME=VALUE` to CLAUDE_ENV_FILE with VALUE shell-quoted via
-# bash's @Q operator. Interpolating a value straight into a double-quoted
-# string (e.g. "export X=\"$val\"") is not escaping it — a value containing a
-# `"` or `$` becomes arbitrary code in whatever later sources this file.
+# Append `export NAME=VALUE` to CLAUDE_ENV_FILE, with VALUE shell-quoted by bash's @Q.
+# A value put raw into a double-quoted string is not escaped. A `"` or `$` in it becomes
+# code in whatever later sources this file.
 emit_export() {
   local name="$1" value="$2"
   [[ -n "${CLAUDE_ENV_FILE:-}" ]] || return 0
   echo "export $name=${value@Q}" >>"$CLAUDE_ENV_FILE"
 }
 
-# Append `export PATH=<quoted dir>:$PATH` — like emit_export, but $PATH must
-# stay unexpanded so it resolves against whatever PATH is active when the
-# file is later sourced, not the PATH at generation time.
+# Append `export PATH=<quoted dir>:$PATH`, like emit_export. $PATH stays unexpanded, so it
+# resolves against the PATH that is active when the file is sourced.
 emit_path_prepend() {
   local dir="$1"
   [[ -n "${CLAUDE_ENV_FILE:-}" ]] || return 0
@@ -52,9 +50,8 @@ webi_install_if_missing() {
   if ! command -v "$cmd" &>/dev/null; then
     local installer
     installer=$(mktemp "${TMPDIR:-/tmp}/webi-${cmd}-XXXXXX.sh")
-    # webi.sh serves a per-tool bootstrap generated on the fly, so there is no
-    # stable digest to pin; we harden with HTTPS-only (--proto =https), the
-    # shebang check below, and a version-pinned $pkg instead.
+    # webi.sh generates each bootstrap per request, so it has no stable digest. The hardening
+    # is HTTPS-only (--proto =https), the shebang check below, and a version-pinned $pkg.
     # pin-exempt: webi.sh bootstrap is generated per-request, no stable digest
     if curl --proto '=https' -fsSL --retry 3 --retry-all-errors --retry-delay 2 "https://webi.sh/$pkg" -o "$installer" 2>/dev/null; then
       first_line="$(head -n 1 "$installer")"
@@ -122,19 +119,15 @@ webi_install_if_missing shfmt shfmt@3
 webi_install_if_missing gh gh@2
 webi_install_if_missing jq jq@1.7
 if ! command -v shellcheck &>/dev/null && is_root; then
-  # pin-exempt: an apt version pin names a distro-specific build (2.5.0-1build1)
-  # that the archive drops at the next point release, so the pin turns a working
-  # install into a hard failure on a base-image bump. The three webi installs
-  # above pin because their upstream keeps every version reachable.
+  # pin-exempt: an apt version pin names a distro-specific build (2.5.0-1build1).
+  # The archive drops that build at the next point release, and the install then fails.
+  # The three webi installs above pin, because their upstream keeps every version.
   { apt-get update -qq && apt-get install -y -qq shellcheck; } || warn "Failed to install shellcheck"
 fi
 
-# Python projects: the pre-commit and pre-push hooks shell out to ruff, which
-# isn't a project dependency. Install it (pinned to match .pre-commit-config.yaml
-# so local hooks format identically to CI). Skip for non-Python repos.
-# VERSION PINS: keep in sync with .pre-commit-config.yaml (ruff-pre-commit rev:
-# and zizmor additional_dependencies:). A contract test in tests/test_version_sync.py
-# enforces this.
+# Python projects: the git hooks call ruff, which is not a project dependency. Skip for
+# non-Python repos. VERSION PINS: keep in sync with .pre-commit-config.yaml (ruff-pre-commit
+# rev: and zizmor additional_dependencies:). tests/test_version_sync.py enforces this.
 if { [[ -f "$PROJECT_DIR/pyproject.toml" ]] || [[ -f "$PROJECT_DIR/uv.lock" ]]; } && command -v uv &>/dev/null; then
   uv_install_if_missing ruff "ruff==0.14.5"
   uv_install_if_missing zizmor "zizmor==1.25.2"
@@ -158,23 +151,15 @@ fi
 # Syntax-aware merges (mergiraf)
 #######################################
 
-# .gitattributes marks file types `merge=mergiraf`, and every one of those
-# attributes is INERT until this checkout has the binary on PATH and
-# merge.mergiraf.driver in its git config. Git says nothing when either is
-# missing — it falls back to its built-in line merge — so a session resolving a
-# conflict by hand silently got the line merge. CI registers the driver in
-# template-sync's checkout and nowhere else; this is the session's half.
-#
-# .github/scripts/install-mergiraf.sh owns the pinned download, the sha256
-# refusal, the `solve -p` contract probe, the `git config` pair, and the skip
-# when all of them already hold, so this only calls it and reports.
+# .gitattributes marks file types `merge=mergiraf`. Each attribute is INERT until this
+# checkout has the binary on PATH and merge.mergiraf.driver in its git config. Git then
+# falls back to the line merge with no message. install-mergiraf.sh owns the download,
+# the digest, the contract probe and the `git config` pair. This function calls it.
 install_mergiraf() {
   local installer="$PROJECT_DIR/.github/scripts/install-mergiraf.sh"
   [[ -f "$installer" ]] || return 0
 
-  # The installer downloads a linux_amd64 asset and reads it with sha256sum, so
-  # on any other host it would install a binary that cannot run. Say so rather
-  # than warn about a download that was never going to work.
+  # The installer downloads a linux_amd64 asset, which cannot run on another host.
   if [[ "$(uname -s) $(uname -m)" != "Linux x86_64" ]]; then
     echo "mergiraf: no pinned asset for $(uname -s)/$(uname -m) — this checkout keeps git's line merge" >&2
     return 0
@@ -187,29 +172,23 @@ install_mergiraf() {
     return 0
   }
 
-  # A warn, not an exit: every other tool here is optional, and a session with no
-  # mergiraf must still start. It merges as it did before the attributes existed.
-  # The bound is on the whole install because curl's --connect-timeout does not
-  # cap an established transfer, so a stalled download would hang session start.
+  # A warn, not an exit: a session with no mergiraf must still start. The timeout bounds
+  # the whole install, because --connect-timeout does not cap a stalled transfer.
   local rc=0
   (cd "$PROJECT_DIR" && timeout --kill-after=10 300 bash "$installer" "$bindir") >/dev/null || rc=$?
-  # --local because that is the only scope install-mergiraf.sh writes: a global
-  # driver, which mergiraf's own setup docs tell users to register, would
-  # otherwise answer here and silence both warns.
+  # --local, because install-mergiraf.sh writes only that scope. A global driver would
+  # answer here and silence both warns.
   local bound
   bound="$(git -C "$PROJECT_DIR" config --local --get merge.mergiraf.driver)" || bound=""
 
   if [[ "$rc" -eq 0 ]]; then
-    # The post-condition, not the exit status: install-mergiraf.sh exits 0 after
-    # installing the binary when git refuses the checkout (dubious ownership),
-    # which leaves every merge=mergiraf attribute inert and says nothing.
+    # Check the post-condition. install-mergiraf.sh exits 0 when git refuses the checkout
+    # (dubious ownership), and the attributes then stay inert.
     [[ -n "$bound" ]] ||
       warn "mergiraf installed but merge.mergiraf.driver is unset — merges use git's line merge"
   elif [[ -n "$bound" ]]; then
-    # A download or digest refusal aborts BEFORE the binary is replaced, so an
-    # earlier run's driver is still bound and still merging — through a version
-    # this run did not verify. Saying "line merge" here would name the one
-    # outcome that is not happening.
+    # A refusal aborts BEFORE the binary is replaced. So an earlier run's driver still
+    # merges, through a version that this run did not verify.
     warn "Failed to install mergiraf — merges keep using the already-bound driver, not git's line merge"
   else
     warn "Failed to install mergiraf — merges in this checkout use git's line merge"
@@ -234,8 +213,7 @@ fi
 
 # In Claude Code web sessions, git remotes use a local proxy URL like:
 #   http://local_proxy@127.0.0.1:18393/git/owner/repo
-# The gh CLI can't detect the GitHub repo from this, so we extract
-# owner/repo and export GH_REPO to make all gh commands work.
+# The gh CLI cannot find the GitHub repo from it. So extract owner/repo, and export GH_REPO.
 
 if [[ -z "${GH_REPO:-}" ]]; then
   remote_url=$(git -C "$PROJECT_DIR" remote get-url origin 2>/dev/null)

@@ -38,12 +38,9 @@ if grep -q "syntax error" "$setup_log"; then
   exit 1
 fi
 
-# 1b. The POST-CONDITION of session-setup's mergiraf leg, not its exit status:
-#     the hook warns and carries on when the install fails, and a checkout with
-#     merge.mergiraf.driver unset line-merges every `merge=mergiraf` path in
-#     .gitattributes without saying so. This job is the one that runs the hook
-#     for real and installs mergiraf nowhere else, so it is the only place the
-#     regression can go red.
+# 1b. The POST-CONDITION of the session-setup mergiraf leg, not its exit status. The hook
+#     only warns on a failed install. With merge.mergiraf.driver unset, every `merge=mergiraf`
+#     path in .gitattributes line-merges with no message. Only this job can make that red.
 echo "::group::merge-driver-probe.sh"
 .github/scripts/merge-driver-probe.sh
 echo "::endgroup::"

@@ -1,23 +1,10 @@
 name: Startup failure scan
 
-# Weekly sensor for the one failure shape nothing else in this repo reports: a
-# workflow file the Actions loader rejects. GitHub still creates a run for it,
-# the run still completes with a failure, and the run holds zero jobs.
-#
-# Zero jobs is what makes it invisible. `build-publish-notify.yaml` watches
-# through `on.workflow_run` and reports the job that failed, so a run with no
-# jobs gives it nothing to name. An `if: always()` reporter is a job too, so it
-# never runs, and a required check that depends on it waits at
-# `Expected — Waiting` instead of turning red. The pre-commit lints cannot see
-# it either: the file the loader rejects is a file PyYAML parses happily.
-#
-# `startup-failure-scan` reads run history through the API and names the
-# workflows this happened to. It reads the whole window for each workflow, so a
-# breakage that was fixed earlier in the week is still reported.
-#
-# This workflow cannot report its own startup failure. Nothing can — that is the
-# class. A file change here therefore needs the same review as any other
-# workflow file, and the next scheduled run is what proves the file still loads.
+# Weekly sensor for a workflow file that the Actions loader rejects. GitHub creates a failed
+# run with zero jobs. So `on.workflow_run` notifiers have no job to name, an always() reporter
+# never runs, and a required check waits at `Expected — Waiting`. PyYAML parses the file, so
+# the lints miss it too. The scan reads the whole window of run history for each workflow.
+# Nothing can report this workflow's own startup failure, so review its changes with care.
 
 on:
   schedule:
@@ -51,8 +38,6 @@ jobs:
         uses: ./.github/actions/setup-base-env
 
       # The scan is a `uv run` console script, so the job must install uv.
-      # Without this step the script died with `uv: command not found` on every
-      # scheduled fire.
       - name: Install uv
         uses: ./.github/actions/setup-uv
         with:

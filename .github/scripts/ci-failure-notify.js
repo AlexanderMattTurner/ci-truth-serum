@@ -4,12 +4,8 @@
 const LABEL = "ci-failure";
 
 /**
- * File (or update) a tracking issue for a failed post-merge or scheduled
- * workflow run. One open issue per workflow name: a repeat failure adds a
- * comment instead of a new issue.
- *
- * Called by the ci-failure-notify workflow via actions/github-script.
- *
+ * File or update a tracking issue for a failed post-merge or scheduled workflow run.
+ * A repeat failure of the same workflow name adds a comment to its open issue.
  * @param {object} params
  * @param {object} params.github  - Authenticated Octokit client
  * @param {object} params.context - GitHub Actions webhook event context

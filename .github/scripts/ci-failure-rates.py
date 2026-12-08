@@ -1,39 +1,25 @@
 #!/usr/bin/env python3
-"""RFC observability reporter: CI failure rate per required check / job name.
+"""RFC observability reporter: the CI failure rate of each required check, by job name.
 
-To decide where to spend CI-iteration-time budget, maintainers need to know
-WHICH checks fail most often (and therefore cost the most re-runs). Today that
-distribution can only be reverse-engineered by mining commit messages. This
-reporter samples recent completed workflow-run jobs on `main` (the last 5000 runs
-by default; override with $CI_FAILURE_RATES_MAX_RUNS), aggregates each job NAME's
-failure rate over the window, and emits a Markdown table sorted by failure count
-— posted to the run's job summary, not committed (no churn).
+Maintainers need to know WHICH checks fail most often, and so cost the most re-runs.
+This reporter samples recent completed workflow-run jobs on `main` (the last 5000 runs,
+or $CI_FAILURE_RATES_MAX_RUNS). It writes a Markdown table of each job NAME's failure
+rate, sorted by failure count, to the run's job summary.
 
-Sampling 5000 runs is one jobs-API call per run, so the window is paged and the
-per-run job fetches run concurrently. GitHub caps the runs listing at 1000
-results per query, so deeper history is reached by sliding a `created:<=` upper
-bound (see _run_ids) — not just paging. Note the fan-out: many workflows run per
-push to main, so 5000 runs spans only ~100-odd pushes, not 5000. Two rate limits
-bound the sweep: the PRIMARY hourly budget (GITHUB_TOKEN gets only ~1000/hour per
-repo, so a full 5000-run sweep in CI needs a PAT; the workflow lowers its window
-to fit GITHUB_TOKEN), and the SECONDARY abuse limit on bursty concurrency — hence
-a small worker pool and Retry-After backoff rather than more parallelism.
+Many workflows run for each push, so 5000 runs span only about 100 pushes. The per-run
+job fetches run concurrently. Two rate limits bound the sweep:
+  - the PRIMARY hourly budget: GITHUB_TOKEN gets about 1000 calls an hour, so the
+    workflow lowers its window, and a full sweep needs a PAT;
+  - the SECONDARY abuse limit on bursty concurrency, so the pool is small and backs off.
 
-Counting rule (documented so the number means something):
-  - denominator ("runs") counts only jobs that actually ran to a verdict:
-    conclusions `success`, `failure`, `timed_out`.
-  - numerator ("failures") counts `failure` and `timed_out`.
-  - `cancelled` and `skipped` are EXCLUDED from both — a cancelled job is almost
-    always supersession noise (a newer push cancelling an older run, per the
-    repo's concurrency rules), and a skipped job is a decide-gate no-op; neither
-    is evidence the check is flaky or slow, so folding them in would dilute the
-    signal this report exists to surface.
+Counting rule:
+  - the denominator ("runs") counts only the COUNTED conclusions, which are verdicts;
+  - the numerator ("failures") counts the FAILED subset;
+  - `cancelled` and `skipped` count in neither. A cancelled job is almost always a newer
+    push that superseded it, and a skipped job is a decide-gate no-op.
 
-The aggregator (`build_report`) is PURE — it takes an already-fetched list of
-job records (plain dicts with `name` and `conclusion`) and returns the Markdown
-string, so tests drive it with synthetic data and never touch the network. The
-HTTP fetch lives in a separate thin function `main()` calls; it fails loud on a
-missing token only when it actually fetches, never at import.
+`build_report` is PURE: it turns job records into Markdown, so tests need no network.
+`main()` fetches, and fails loud on a missing token only when it fetches.
 """
 
 import json
@@ -58,22 +44,17 @@ COUNTED = frozenset(
 FAILED = frozenset({"failure", "timed_out", "action_required", "startup_failure"})
 
 API_ROOT = "https://api.github.com"
-# GitHub caps `per_page` at 100 for both the runs and the jobs endpoints, so a
-# window wider than 100 runs requires paging the listing and one jobs call per
-# run. Job fetches are independent, so they run on a small thread pool.
+# GitHub caps `per_page` at 100 for the runs and the jobs endpoints. So a wider window
+# pages the listing and makes one jobs call per run, on a small thread pool.
 PER_PAGE = 100
-# GitHub's secondary (abuse) rate limit penalizes bursty CONCURRENT requests for
-# one user — its docs say to prefer SERIAL requests — and it trips well before the
-# primary hourly budget runs out. A tiny pool plus backoff-retry on its 403s (see
-# _get_json_retry) pushes a long sweep through without hammering hard enough to
-# earn a multi-minute penalty.
+# GitHub's secondary (abuse) rate limit penalizes bursty CONCURRENT requests from one user,
+# well before the primary hourly budget runs out. A tiny pool plus backoff on its 403s
+# (_get_json_retry) finishes a long sweep without a multi-minute penalty.
 JOB_FETCH_WORKERS = 2
 # Longest a single call will wait out a Retry-After / rate-reset before giving up.
 MAX_BACKOFF_SECONDS = 120
-# The runs listing is ALSO hard-capped at 1000 results per query (page 11 of 100
-# returns empty) regardless of total_count. To sample deeper history we slide a
-# `created:<=` upper bound: once a query fills all 1000, we re-query for runs at
-# or before the oldest one seen and dedupe by id. See _run_ids.
+# The runs listing is ALSO capped at 1000 results per query, whatever total_count says.
+# _run_ids slides a `created:<=` upper bound to sample deeper history, and dedupes by id.
 API_MAX_PAGE = 10
 LISTING_CAP = API_MAX_PAGE * PER_PAGE
 
@@ -93,10 +74,8 @@ def build_report(
             continue
         name = rec.get("name", "")
         runs[name] += 1
-        # allow-conclusion-subset: these records are JOBS, not runs. A job never
-        # carries `startup_failure` (the loader rejects a whole run before any
-        # job exists), and `action_required` is a wait for a human rather than a
-        # verdict, so neither belongs in a rate whose denominator is COUNTED.
+        # allow-conclusion-subset: these records are JOBS, not runs. A job never carries
+        # `startup_failure`, and `action_required` is a wait for a human, not a verdict.
         if conclusion in FAILED:
             failures[name] += 1
 
@@ -145,16 +124,11 @@ def _get_json(url: str, token: str) -> dict:
 
 
 def _rate_limit_wait(err: urllib.error.HTTPError) -> float | None:
-    """Seconds to wait out a 403/429 rate limit, or None if it isn't a limit / is
-    too far out to wait.
+    """Seconds to wait out a 403/429 rate limit, or None.
 
-    Distinguishes the two GitHub limits. A SECONDARY (abuse) limit carries a
-    ``Retry-After`` header — honor it. A PRIMARY limit shows
-    ``X-RateLimit-Remaining: 0`` and an ``X-RateLimit-Reset`` epoch — wait until
-    then. Either way, only if the wait fits MAX_BACKOFF_SECONDS; a longer reset
-    (a fully-drained primary budget) is not worth stalling CI for, so return None
-    and let the caller fail loud.
-    """
+    A SECONDARY limit carries a ``Retry-After`` header. A PRIMARY limit shows
+    ``X-RateLimit-Remaining: 0`` and an ``X-RateLimit-Reset`` epoch. A wait past
+    MAX_BACKOFF_SECONDS gives None, and the caller fails loud."""
     if err.code not in (403, 429):
         return None
     retry_after = err.headers.get("Retry-After")
@@ -170,17 +144,11 @@ def _rate_limit_wait(err: urllib.error.HTTPError) -> float | None:
 
 
 def _get_json_retry(url: str, token: str, *, attempts: int = 6) -> dict:
-    """`_get_json` that backs off on transient (5xx / network) and rate-limit faults.
+    """`_get_json` that backs off on transient (5xx, network) and rate-limit faults.
 
-    A 5000-run sweep is thousands of calls, so a blip or a secondary-rate-limit
-    slap must not sink the whole report. 5xx/connection errors retry with 2s/4s/8s
-    backoff. A 403/429 rate limit first tries its Retry-After / near reset window
-    (up to MAX_BACKOFF_SECONDS); failing that — a secondary limit often reports no
-    Retry-After and a misleadingly distant reset — it still retries on plain
-    exponential backoff, because a short pause usually clears a burst penalty.
-    Only when the retries are exhausted does it raise loud rather than silently
-    truncating the sample.
-    """
+    A 5000-run sweep makes thousands of calls, so one blip must not sink the report.
+    A rate limit waits for its Retry-After or a near reset, or else for plain exponential
+    backoff, because a secondary limit often gives neither. Exhausted retries raise loud."""
     delay = 2.0
     for attempt in range(attempts):
         last = attempt == attempts - 1
@@ -210,15 +178,11 @@ def _get_json_retry(url: str, token: str, *, attempts: int = 6) -> dict:
 
 
 def _run_ids(repo: str, get: Getter, *, max_runs: int) -> list[int]:
-    """Up to MAX_RUNS most-recent completed-main run ids, sliding past the 1000 cap.
+    """Up to MAX_RUNS most-recent completed-main run ids, past the 1000-run cap.
 
-    GitHub returns at most 1000 runs per query, so a request for more history is
-    served as a sequence of `created:<=<oldest-seen>` windows: page a window up to
-    its 1000-run ceiling, then re-query for runs at or before the oldest one it
-    returned (deduping the boundary run by id). A window that comes back short of
-    the ceiling is the end of history — stop. A window that adds no new id (all
-    duplicates) also stops, so a cluster of same-timestamp runs can't loop.
-    """
+    Each window pages up to 1000 runs, then re-queries `created:<=<oldest-seen>` and
+    dedupes the boundary run by id. A short window is the end of history. A window with
+    no new id also stops, so same-timestamp runs cannot loop."""
     ids: list[int] = []
     seen: set[int] = set()
     before: str | None = None
@@ -273,11 +237,8 @@ def fetch_job_records(
     ids = _run_ids(repo, fetch, max_runs=max_runs)
 
     def jobs_for(run_id: int) -> list[dict]:
-        # The jobs endpoint is also per_page-capped at 100, and this repo's runs
-        # carry 130+ check jobs, so a single page silently drops the overflow —
-        # page until GitHub's reported total_count is reached (or a short page
-        # signals the end). The total default of len(collected) makes a getter
-        # that returns everything in one page (no total_count) stop after page 1.
+        # The jobs endpoint caps per_page at 100, and a run here has 130+ jobs. So page until
+        # total_count, or a short page. A getter with no total_count stops after one page.
         base = f"{API_ROOT}/repos/{repo}/actions/runs/{run_id}/jobs?per_page={PER_PAGE}"
         collected: list[dict] = []
         page = 1

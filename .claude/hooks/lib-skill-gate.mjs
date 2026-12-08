@@ -1,16 +1,9 @@
 /**
- * The shared machinery behind every "this action requires that skill" PreToolUse
- * reminder: a per-session, per-skill marker recording that the Skill tool was
- * called, and a judge that denies the gated action until it was.
- *
- * ONE module rather than a copy per gate, because the copies would each claim a
- * latch in the same $TMPDIR namespace — two writers of one convention, drifting
- * apart the first time either one's filename or validation changes.
- *
- * These are REMINDERS, not containment boundaries. A gate checks that the Skill
- * tool was called, not that the agent followed what the skill said, and it covers
- * only the tools its own `triggered` predicate names. Each gate's module header
- * names what it deliberately leaves out.
+ * The shared machinery behind every "this action requires that skill" PreToolUse reminder.
+ * A per-session, per-skill marker records the Skill call, and a judge denies the gated
+ * action until that call. ONE module, because per-gate copies would share one $TMPDIR
+ * namespace and drift apart. These are REMINDERS, not containment boundaries: a gate checks
+ * the Skill call, not what the agent did after it. Each gate's header names what it leaves out.
  */
 import { mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,24 +15,16 @@ import { writeFileNoFollow } from "./lib-hook-io.mjs";
 const SAFE_NAME_RE = /^[\w-]+$/;
 
 /**
- * PROBLEM CLASS — a gate matches a CLI invocation that is only MENTIONED, not
- * run: the words sit inside a quoted argument (`git commit -m "... gh pr create
- * ..."`), a grep pattern, or a heredoc body, and the gate denies a call that
- * creates nothing. Every `gh`-matching gate needs the same anchor, so it is
- * defined once here: the start of the command, or just after a shell separator.
- *
- * A prefix string rather than a RegExp, because each gate appends its own
- * subcommand and compiles the result once at load. The separator class and the
- * run after it do not overlap — `\s*` there would also match the `\n` in the
- * class, which is polynomial-backtracking ReDoS.
+ * The command-position anchor for every `gh`-matching gate: the command start, or just after
+ * a shell separator. Without it, a gate denies a call that only MENTIONS the CLI in a quoted
+ * argument, a grep pattern or a heredoc. Each gate appends its subcommand. The separator class
+ * and the run after it do not overlap, because `\s*` there backtracks polynomially (ReDoS).
  */
 export const GH_AT_COMMAND_POSITION = String.raw`(?:^|[\n;|&()])[ \t]*gh\s+`;
 
 /**
- * This session's marker path for `skill`, or null when either half is not already
- * a safe filename. Refusing beats rewriting: a rewrite is many-to-one, so `a/b`
- * and `a_b` would share one marker and one session's invocation would satisfy
- * the other's.
+ * This session's marker path for `skill`, or null when either half is not a safe filename.
+ * A rewrite would be many-to-one, so `a/b` and `a_b` would share a marker.
  * @param {unknown} sessionId @param {string} skill @returns {string|null}
  */
 export function markerPath(sessionId, skill) {
@@ -73,23 +58,17 @@ function markerSays(path, skill) {
 }
 
 /**
- * Build a gate's judge: a function returning a deny reason for a payload, or null
- * to pass. Records the marker when the payload IS the skill invocation, so the
- * observation and the check live together.
- *
- * @param {object} spec
- * @param {string} spec.skill        the skill the gate requires
- * @param {(payload: any) => boolean} spec.triggered  does this payload need it?
- * @param {(toolName: string) => string} spec.reason  the deny text
+ * Build a gate's judge, which returns a deny reason for a payload, or null to pass. It
+ * records the marker when the payload IS the skill invocation. `reason` builds the deny text.
+ * @param {{skill: string, triggered: (p: any) => boolean, reason: (t: string) => string}} spec
  * @returns {(payload: any) => string|null}
  */
 export function createSkillGate({ skill, triggered, reason }) {
   return function judge(payload) {
     const path = markerPath(payload?.session_id, skill);
     if (invokesSkill(payload, skill)) {
-      // Best-effort: a failed write costs a reminder, not correctness.
-      // writeFileNoFollow because this predictable path in a shared $TMPDIR would
-      // otherwise let a squatted symlink redirect the write onto another file.
+      // Best-effort: a failed write costs a reminder. writeFileNoFollow stops a squatted
+      // symlink at this predictable $TMPDIR path from redirecting the write.
       if (path !== null)
         try {
           mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -100,9 +79,8 @@ export function createSkillGate({ skill, triggered, reason }) {
       return null;
     }
     if (!triggered(payload)) return null;
-    // No session key means no way to tell whether the skill ran, and a reminder
-    // that can never be satisfied is a wedge with no remedy — worse than a missed
-    // one.
+    // With no session key, the gate cannot tell whether the skill ran. A reminder that
+    // nothing can satisfy is worse than a missed one.
     if (path === null || markerSays(path, skill)) return null;
     return reason(payload.tool_name);
   };

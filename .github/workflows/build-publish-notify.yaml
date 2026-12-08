@@ -1,44 +1,23 @@
 name: Build/publish failure notify
 
-# Push a phone notification (via ntfy) whenever a build or publish workflow
-# fails outside a pull request. Publish/release runs happen on push, tag, or
-# manual dispatch — no PR is in front of you — so a failure there otherwise rots
-# unseen. PR-triggered failures are excluded: they are already visible on the PR.
-#
-# `workflow_run` has no wildcard, so `workflows:` must name each build/publish
-# workflow in THIS repo by its `name:`. Downstream repos adjust that list to
-# their own publishers; the notify-ntfy composite action they call is shared
-# (synced from the template), so only this list is repo-specific.
-#
-# Binding is by workflow NAME, not filename. A repo that keeps its own release
-# workflow instead of the template's auto-version.yaml must either give it the
-# name below or add its own name here — otherwise its release failures notify
-# nobody, and the silence looks exactly like a healthy pipeline.
-#
-# The notification is a no-op unless the GH_NTFY_SUBJECT secret is set, so a repo
-# that has not opted in is unaffected. Set GH_NTFY_URL to target a self-hosted
-# ntfy server (defaults to https://ntfy.sh).
-#
-# The dangerous-triggers finding targets workflows that check out or execute the
-# triggering ref's code with write credentials; this one checks out only its own
-# default-branch action dir, credential-less, and never runs repo code.
+# Send an ntfy phone notification when a build or publish workflow fails outside a PR, where
+# nobody would see it. `workflows:` binds by workflow NAME, so each repo lists its own
+# publishers; a release workflow with another name notifies nobody. GH_NTFY_SUBJECT opts in,
+# and GH_NTFY_URL picks a self-hosted server. SECURITY: the job checks out only its own
+# default-branch action dir, with no credentials, and runs no repo code.
 on: # zizmor: ignore[dangerous-triggers]
   workflow_run:
     types: [completed]
-    # The head branch of the run that triggered this one. Both watched
-    # workflows publish from the default branch (`auto-version` on push to
-    # main/master, `release-canary` on schedule), so any other branch here is a
-    # manual dispatch whose author is already watching it. Without this filter
-    # every completion on every branch creates a run that the job below then
-    # discards — see check-workflow-run-branch-filter.
+    # Both watched workflows publish from the default branch, so another branch is a manual
+    # dispatch that its author watches. Without the filter, each completion on each branch
+    # starts a run that does nothing: see check-workflow-run-branch-filter.
     branches: [main, master]
     workflows:
       - Auto version bump and publish
       - Release canary
 
 concurrency:
-  # Keyed per triggering workflow so notifications never queue behind each other;
-  # never cancel — a dropped alert defeats the point.
+  # Keyed per triggering workflow, so alerts never queue; never cancel, or an alert drops.
   group: ${{ github.workflow }}-${{ github.event.workflow_run.name }}
   cancel-in-progress: false
 
@@ -58,9 +37,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      # workflow_run workflows always execute from the default branch, so this
-      # fetches exactly the vetted action; sparse + credential-less keeps it
-      # to the notifier and nothing else.
+      # workflow_run always runs from the default branch, so this fetches the vetted action.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/actions/notify-ntfy
@@ -69,10 +46,8 @@ jobs:
       - name: Notify ntfy
         uses: ./.github/actions/notify-ntfy
         with:
-          # 4 (high), not the action's default 5 (max). ntfy's max bypasses
-          # do-not-disturb, which this earns only for something users feel right
-          # now. A failed build or publish means the release did not go out;
-          # nothing already shipped is broken, so it can wait for the morning.
+          # 4 (high), not the default 5 (max), which bypasses do-not-disturb. A failed
+          # publish breaks nothing that shipped, so it can wait for the morning.
           priority: "4"
           topic: ${{ secrets.GH_NTFY_SUBJECT }}
           base-url: ${{ secrets.GH_NTFY_URL }}

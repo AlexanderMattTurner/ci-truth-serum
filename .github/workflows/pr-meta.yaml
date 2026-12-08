@@ -1,34 +1,10 @@
 name: PR meta
 
-# Umbrella for the cheap PR-authoring gates and advisory reports, one trigger
-# fan-out for all of them: a separate workflow file per job multiplies the
-# per-PR-push run count on a shared, capped runner pool. The union of every job's
-# triggers lives on this one `on:` block, and each job carries an `if:` that
-# scopes it to exactly the event-type set it must run on — so a job fires only for
-# its own events and is skipped for the rest.
-#
-# Every job here runs on the UNPRIVILEGED pull_request trigger: a fork PR gets a
-# read-only token and no secrets, so a job may safely check out and diff the PR
-# head. The two jobs that need a write-scoped token from forks (cancel-on-close,
-# merge-conflict labeling) live in pr-meta-privileged.yaml on
-# pull_request_target — kept OUT of this file so no gate ever shares a workflow
-# with a privileged trigger (which would trip CodeQL's untrusted-checkout-in-
-# privileged-context query, file-scoped and blind to the per-job event gating).
-#
-# pwn-request note — report_render vs report_comment: rendering the remerge
-# report runs PR-head-controlled scripts (remerge-diff-report.py,
-# precommit-range-base.sh) to inspect the PR's own history, so report_render holds
-# `contents: read` ONLY — a PR that edits those scripts gets its edited code run
-# with a read-only token that can write nowhere. report_comment holds
-# pull-requests: write but never checks out PR-authored code: it checks out the
-# trusted BASE ref for remerge-diff-comment.sh and only consumes report_render's
-# markdown artifact, so no PR-controlled code ever executes with that write token.
-#
-# Concurrency is declared PER JOB (never workflow-level): a workflow-level static
-# group would collide the checks and hang them, and each former workflow had its
-# own group with its own cancel-in-progress. Each job's group is prefixed with its
-# own identity (not ${{ github.workflow }}, which is now shared) so the jobs don't
-# cancel each other.
+# One trigger fan-out for the cheap PR gates and reports, because a workflow per job
+# multiplies the runs on a capped runner pool. Each job's `if:` scopes it to its own events.
+# Every job runs on the UNPRIVILEGED pull_request trigger. The jobs that need a write token
+# for a fork live in pr-meta-privileged.yaml, because CodeQL judges a privileged trigger per file.
+# Concurrency is per job, with a group prefix per job, so the jobs never cancel each other.
 
 on:
   pull_request:
@@ -38,12 +14,8 @@ permissions: {}
 
 jobs:
   # ── verify: PR description accuracy ──────────────────────────────────────
-  # When a PR merges, the title and body become the permanent record — but they
-  # often describe an earlier version of the change. On merge, have Claude check
-  # the recorded title/body against the final diff and correct them if stale.
-  # Only `closed`+merged (a closed-without-merge PR has no record worth fixing),
-  # and only same-repo PRs — fork PRs don't receive secrets, so the Claude step
-  # would have no API key, and we don't run untrusted head content here.
+  # On merge, Claude checks the PR title and body, the permanent record, against the final
+  # diff and corrects them when stale. Only merged same-repo PRs: a fork PR gets no secrets.
   verify:
     name: Verify PR description accuracy
     if: >-
@@ -53,10 +25,9 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # GH_TOKEN authenticates the `gh` CLI the prompt drives (inside the composite
-    # action's Claude step); the action only auths its own internal tools, not the
-    # Bash shell's gh. Set at job level so it reaches the composite's steps — a
-    # step-level env on a composite-action `uses:` step does not propagate inward.
+    # GH_TOKEN authenticates the `gh` CLI that the prompt drives in the Claude step.
+    # The action authenticates only its own tools, not the shell's gh. A step-level env
+    # on a composite-action `uses:` step never reaches the inner steps, so this is job level.
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     # pull-requests:write is the real privilege boundary — even a prompt-injected
@@ -115,10 +86,9 @@ jobs:
             change nothing other than this PR's title and body — do not push commits or post comments.
 
   # ── no-dropped-commits: history integrity ────────────────────────────────
-  # Catches a force-push / rebase / squash that silently DROPS a commit the PR
-  # branch already had. Fires only on `synchronize` (the sole event carrying the
-  # before/after SHAs a rewrite is detected from); `opened` has no prior head, so
-  # this is not — and cannot be — a required check. Informational guard.
+  # Catches a force-push, rebase or squash that DROPS a commit that the PR branch had.
+  # Only `synchronize` carries the before and after SHAs. So this informational guard
+  # cannot be a required check, because `opened` has no prior head.
   no-dropped-commits:
     name: No dropped commits on force-push
     if: github.event_name == 'pull_request' && github.event.action == 'synchronize'
@@ -130,9 +100,8 @@ jobs:
     permissions:
       contents: read
     steps:
-      # persist-credentials stays on (artipacked ignored): this job uploads no
-      # artifacts, so no token can leak into one, and the script needs the token
-      # to `git fetch` a possibly-orphaned pre-push SHA from a private repo.
+      # persist-credentials stays on (artipacked ignored): this job uploads no artifacts.
+      # The script needs the token to `git fetch` an orphaned pre-push SHA from a private repo.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
         with:
           fetch-depth: 0
@@ -145,19 +114,10 @@ jobs:
         run: bash .github/scripts/check-history-integrity.sh "$BEFORE" "$AFTER"
 
   # ── report_render / report_comment: remerge diff report ──────────────────
-  # Surfaces every hand-authored merge-resolution delta in a PR as a sticky
-  # comment + job summary — the one place an "evil merge" can smuggle content
-  # present in neither parent past a normal diff review. NOT a required check: it
-  # reports for review. For a fork PR the comment job is skipped (the job summary
-  # still carries the report).
-  #
-  # Split into an untrusted render job and a privileged comment job: rendering
-  # runs PR-head-controlled scripts (remerge-diff-report.py, precommit-range-base.sh)
-  # to inspect the PR's own history, so it MUST NOT hold pull-requests: write — a
-  # PR that edits those scripts would otherwise get its edited code executed with
-  # write privilege (the pwn-request shape). The comment job instead checks out the
-  # BASE ref (trusted, unmodifiable by the PR) for remerge-diff-comment.sh and never
-  # touches PR-authored code.
+  # Posts each hand-authored merge-resolution delta as a sticky comment and a job summary.
+  # An "evil merge" hides there from a normal diff review. It is NOT a required check.
+  # SECURITY: rendering runs PR-head scripts, so report_render holds no write token. The
+  # comment job runs remerge-diff-comment.sh from a trusted ref and never runs PR code.
   report_render:
     name: Surface hand-authored merge-resolution deltas (render)
     if: >-
@@ -171,16 +131,13 @@ jobs:
       group: remerge-diff-${{ github.event.pull_request.head.repo.full_name }}-${{ github.head_ref }}-${{ (github.event_name == 'pull_request' && contains(fromJSON('["opened", "synchronize", "reopened"]'), github.event.action)) && 'shared' || format('inert-{0}', github.run_id) }}
       cancel-in-progress: true
     steps:
-      # The PR HEAD, not the ephemeral merge ref: refs/pull/N/merge does not
-      # exist for a conflicted PR, and conflicted PRs are exactly where merge
-      # commits (and their resolutions) accumulate. Full history — remerge
-      # reconstruction needs both parents' trees.
+      # The PR HEAD, not the merge ref: refs/pull/N/merge does not exist for a conflicted
+      # PR, and merge commits collect on conflicted PRs. Remerge needs both parents' trees,
+      # so the fetch takes the full history.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # frozen-head-ok: this ref: selects which commit to fetch, not a diff
-          # range computation — the run: step below re-derives the range head
-          # from the checkout itself (git rev-parse HEAD) rather than trusting
-          # this frozen event field for anything after the checkout completes.
+          # frozen-head-ok: this ref: selects which commit to fetch. The run: step
+          # below takes the range head from the checkout itself (git rev-parse HEAD).
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           # A private copy can refuse the lazy blob fetch, so it gets no filter.
@@ -188,11 +145,9 @@ jobs:
           persist-credentials: false
       - name: Render the report
         env:
-          # base.sha is the CURRENT base-branch tip; once main advances past the
-          # PR's fork point it is not an ancestor of HEAD, so `base..HEAD` aborts
-          # (exit 128). Resolve the true merge-base via the compare API — which
-          # needs no base-branch fetch (so persist-credentials:false holds) and
-          # yields a commit the fetch-depth:0 checkout already contains.
+          # base.sha is the CURRENT base tip. After main moves past the fork point,
+          # `base..HEAD` aborts with exit 128. The compare API gives the true merge-base,
+          # with no base-branch fetch, as a commit that the checkout already contains.
           GH_TOKEN: ${{ github.token }}
         run: |
           BASE_SHA="$(bash .github/scripts/precommit-range-base.sh | sed -n 's/^base=//p')"
@@ -225,12 +180,9 @@ jobs:
       group: remerge-diff-comment-${{ github.event.pull_request.head.repo.full_name }}-${{ github.head_ref }}-${{ (github.event_name == 'pull_request' && contains(fromJSON('["opened", "synchronize", "reopened"]'), github.event.action) && github.event.pull_request.head.repo.full_name == github.repository) && 'shared' || format('inert-{0}', github.run_id) }}
       cancel-in-progress: true
     steps:
-      # The DEFAULT branch, never the PR head: this job holds pull-requests:
-      # write, so remerge-diff-comment.sh must come from a copy the PR author
-      # cannot edit. base.sha does not give that — a PR's base is any branch, so
-      # an author who pushes branch A and opens a PR onto it makes base.sha a
-      # commit they wrote. This job only runs for same-repo PRs, which is
-      # exactly the population that can push branches.
+      # SECURITY: the DEFAULT branch, never the PR head or base.sha, because this job can write.
+      # A PR's base is any branch, so an author who opens a PR onto their own branch controls
+      # base.sha. Only same-repo PRs reach this job, and their authors can push branches.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
