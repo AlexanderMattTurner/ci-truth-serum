@@ -1,12 +1,10 @@
 version: 2
 
-# Only track a handful of npm packages for version updates.
-# Security updates for all packages are handled separately by
-# GitHub's Dependabot security alerts (enabled at the repo level).
+# Track only a few npm packages for version updates. Dependabot security
+# alerts, enabled at the repo level, cover security updates for all packages.
 #
-# "Watch everything" generates weekly churn that maintainers tend to
-# rubber-stamp, undermining the security goal. Default to security-only
-# monitoring with explicit opt-in for packages you actively care about.
+# Updates for every package make weekly churn that maintainers approve without
+# review. So monitor for security only, and opt in each package you care about.
 
 updates:
   - package-ecosystem: "github-actions"

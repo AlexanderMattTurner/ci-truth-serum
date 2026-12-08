@@ -1,27 +1,14 @@
 // markdownlint custom rule: a line written as a table row that the parser does
 // not put in a table.
 //
-// GFM tables end at the first blank line. A row separated from its table by a
-// blank line is not a syntax error — it silently degrades to a paragraph, so
-// the source reads as a table row while the rendered page shows a stray line of
-// `| pipe | text |`. No stock markdownlint rule fires: MD055/MD056/MD060 only
-// inspect rows the parser already accepted as part of a table.
+// GFM tables end at the first blank line, so a row after one renders as a stray
+// paragraph. MD055/MD056/MD060 inspect only rows inside a table. The rule only
+// reports: a safe `--fix` must prove the row rejoins the table above.
 //
-// Reports only, deliberately. The obvious fix — delete the blank line — is only
-// safe when the row can be proven to rejoin the table above it, and the proof
-// has to account for the paragraph's prose tail, block containers, blockquote
-// prefixes and multi-row paragraphs. Getting any of that wrong rewrites the
-// author's file without fixing the error, which `--fix` then repeats on every
-// run. Naming the line is the whole value; deleting one blank is not.
-//
-// Loaded by markdownlint-cli2 (see .markdownlint-cli2.jsonc) in an environment
-// that installs no other packages, so this module must stay import-free.
+// markdownlint-cli2 loads it with no other packages, so it imports nothing.
 
-// A leading pipe plus at least one more. Up to three leading spaces still
-// starts a table row; a fourth makes it an indented code block, which renders
-// as code and is therefore not this bug. A quoted row (`> | a | b |`) is out of
-// scope — the parser keeps it in the blockquote, where this rule cannot tell a
-// severed row from prose that happens to start with a pipe.
+// Up to three leading spaces; a fourth makes an indented code block. A quoted
+// row (`> | a | b |`) is out of scope.
 const TABLE_ROW = /^ {0,3}\|.*\|/;
 
 /** Paragraph tokens, flattened out of the micromark token tree. */

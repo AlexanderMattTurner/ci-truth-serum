@@ -8,16 +8,16 @@ export const ERROR_WORDS = [
   "error", "fail", "fatal", "refus", "denied", "cannot", "could not", "not found",
   "no such", "traceback", "exception", "panic", "abort", "killed", "timed out",
 ];
-// A failed step's own rows are printed in full up to STEP_ROWS: its first failure is often the
-// cause, so a newest-only cut would hide it. Rows from steps that passed are context, newest last.
+// A failed step's own rows print in full up to STEP_ROWS. Its first failure is often the cause,
+// so a newest-only cut would hide it. Rows from steps that passed are context, newest last.
 const STEP_ROWS = 500;
 const LEDGER_ROWS = 50;
 const LEDGER_HEADER = "step\tpid\tfile:line\tstatus\topen fds\tcommand\t(times seen)";
 
 /**
- * ROWS with repeats collapsed. Rows that differ only in pid count as one: the same failed
- * command at the same line, in the same step and with the same status. Each row keeps the place
- * of its LAST occurrence, so the newest failures stay at the end, and gains its count.
+ * ROWS with repeats collapsed. Rows that differ only in pid count as one. They hold the same
+ * failed command at the same line, in the same step and with the same status. Each row keeps
+ * the place of its LAST occurrence and gains its count, so the newest failures stay at the end.
  */
 export function distinct(rows) {
   const seen = new Map();

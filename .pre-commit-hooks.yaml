@@ -5,14 +5,14 @@
 # opt-in) / Extras (off-theme bonus). Tier 2 and Extras are NEVER required by
 # Tier 1 — enable only the ids you want.
 #
-# `language: python` builds an isolated env and installs this package (which
-# pulls in PyYAML); the YAML lints additionally pin PyYAML under
-# `additional_dependencies` so the intent is explicit. Each entry runs the lint
-# as `python -m ci_truth_serum.<module>` from the consumer's repo root.
+# `language: python` builds an isolated env and installs this package, which
+# pulls in PyYAML. The YAML lints also pin PyYAML under `additional_dependencies`
+# to make the intent explicit. Each entry runs the lint as
+# `python -m ci_truth_serum.<module>` from the consumer's repo root.
 #
-# Prefer one whole tier? Enable a single `check-tier1` / `check-tier2` /
-# `check-extras` aggregate (bottom of this file) instead of listing each id; a
-# check added to that tier later is then picked up with no consumer change.
+# To enable one whole tier, use a single `check-tier1` / `check-tier2` /
+# `check-extras` aggregate (bottom of this file) instead of each id.
+# The aggregate then picks up a check that the tier gets later.
 
 # ───────────────────────── Tier 1 · Honesty (default-on) ─────────────────────
 - id: check-workflow-pipefail
@@ -188,8 +188,8 @@
   entry: python -m ci_truth_serum.check_provenance_repo_url
   language: python
   pass_filenames: false
-  # The compared value (the publishing repo) can change with no file edit, and
-  # a clean repo costs one git call plus two small file reads — always run.
+  # Always run: the compared value (the publishing repo) can change with no file edit.
+  # A clean repo costs one git call plus two small file reads.
   always_run: true
 
 - id: check-moving-runner-alias
@@ -376,9 +376,9 @@
   language: python
   additional_dependencies: [PyYAML]
   pass_filenames: false
-  # always_run: coverage can break from the DEPENDENCY side (a new file under
-  # .github/actions/X/ or a declared gate-deps dir) with no workflow edit, so a
-  # files:-filtered hook would never re-check. The scan is cheap (YAML + regex).
+  # always_run: coverage can break from the DEPENDENCY side with no workflow edit,
+  # for example a new file under .github/actions/X/ or a declared gate-deps dir.
+  # A files:-filtered hook would never check again. The scan is cheap (YAML + regex).
   always_run: true
 
 - id: check-reusable-permissions
@@ -508,6 +508,7 @@
   types: [shell]
 
 - id: check-lockstep-pins
+  # Not aggregated: without the per-repo --pair args it is a hard error.
   name: "opinionated: verify configured twin pins agree (the enforced 'keep in lockstep' comment)"
   description: Each --pair extracts one value from each of two files and fails unless they are equal; zero or multiple matches is a hard error. Config-driven, so it is NOT in the check-tier2 aggregate — enable it standalone with args.
   entry: python -m ci_truth_serum.check_lockstep_pins
@@ -662,6 +663,7 @@
 # ───────────────────────── Extras · Unrelated bonus checks ───────────────────
 # Useful, but unrelated to CI truth. Opt-in.
 - id: check-absolute-symlinks
+  # Not aggregated: a language:script shell hook.
   name: "extra: reject tracked symlinks a fresh clone cannot follow"
   description: A symlink to an absolute path, or to a path git ignores, dangles on every machine but the author's. The id is not check-symlinks, which pre-commit-hooks uses for a different rule.
   entry: ci_truth_serum/check_absolute_symlinks.sh
@@ -731,9 +733,9 @@
   description: A test asserting two copies agree hides a missing SSOT; mark it @pytest.mark.drift_guard("<why>") so the reason is reviewed.
   entry: python -m ci_truth_serum.check_drift_guards
   language: python
-  # PyYAML for the shared _cts_linecheck import; the grammar bindings because
-  # comments are located by each language's own parser rather than by delimiter
-  # (a `#` in a heredoc body, a `//` inside a JS string, are not narration).
+  # PyYAML is for the shared _cts_linecheck import. Each language's own parser
+  # finds the comments, so a `#` in a heredoc body or a `//` in a JS string
+  # is not narration. The grammar bindings supply those parsers.
   additional_dependencies:
     [
       PyYAML,
@@ -822,11 +824,10 @@
   entry: python -m ci_truth_serum.check_test_predicate_shadow
   language: python
   additional_dependencies: [PyYAML, tree-sitter, tree-sitter-bash]
-  # A violation is a PAIR (a test-side definition, a production-side predicate),
-  # so the passed file list can only narrow the scan: the production side always
-  # self-discovers via `git ls-files`, and a passed production file widens the
-  # test side to the whole tree — that commit can create the pair from the side
-  # pre-commit is not passing.
+  # A violation is a PAIR: a test-side definition and a production-side predicate.
+  # The production side always comes from `git ls-files`. A passed production
+  # file widens the test side to the whole tree. That commit can create the
+  # pair from the side that pre-commit does not pass.
   types: [shell]
 
 - id: check-stray-tool-markup
@@ -869,9 +870,9 @@
   language: python
   additional_dependencies: [PyYAML]
   pass_filenames: false
-  # The `with:` block that uses an input lives in the CALLER, so an input can
-  # fall out of use with no edit to the file declaring it. The hook rescans every
-  # workflow whenever any one of them is staged.
+  # The `with:` block that uses an input lives in the CALLER. So an input can
+  # fall out of use with no edit to its declaring file. The hook scans every
+  # workflow again when any one of them is staged.
   files: ^\.github/workflows/
   types: [yaml]
 
@@ -917,6 +918,7 @@
   types: [python]
 
 - id: check-env-symmetry
+  # Not aggregated: it needs a per-project --prefix arg.
   name: "extra: enforce write/read symmetry for prefixed env vars"
   description: A prefixed env var written but never read (or read but never written) is a half-finished rename that silently reads unset; requires --prefix and scans the whole tracked tree.
   entry: python -m ci_truth_serum.check_env_symmetry
@@ -1059,6 +1061,8 @@
   files: ^\.pre-commit-config\.yaml$
 
 - id: check-bash32-portability
+  # Not aggregated: it judges each file it gets, so it needs your own `files:`
+  # that names the scripts that run on macOS.
   name: "extra: ban GNU-only flags and bash-4 syntax in scripts that run on macOS"
   description: "`grep -P` or `${v,,}` passes a Linux CI runner and aborts on macOS's BSD tools and bash 3.2. Name your macOS scripts with `files:`; `--only bsd|bash32` picks one rule set."
   entry: python -m ci_truth_serum.check_bash32_portability
@@ -1067,6 +1071,7 @@
   types: [shell]
 
 - id: check-stale-opt-out
+  # Not aggregated: it runs the covered checks again, which doubles their time.
   name: "extra: report an opt-out annotation that suppresses nothing"
   description: An opt-out stays after its check stops firing, so the file keeps an exemption that nothing needs. This check runs each covered check again. It reports each annotation that no opt-out lookup finds. Delete the annotation to fix the finding.
   entry: python -m ci_truth_serum.check_stale_opt_out
@@ -1074,18 +1079,10 @@
   types: [text]
 
 # ───────────────────────── Aggregates · enable a whole tier ──────────────────
-# One id runs every Python check in the tier; new checks added to the tier are
-# picked up with no consumer change. Five checks are not aggregated — enable
-# each on its own: `check-stale-opt-out` (it runs the covered checks again, so
-# in an aggregate it would double their time), `check-absolute-symlinks` (a
-# language:script shell hook),
-# `check-lockstep-pins` (config-driven; it hard-errors without the per-repo
-# --pair args an aggregate cannot supply), `check-env-symmetry` (needs a
-# per-project --prefix arg an aggregate can't supply), and
-# `check-bash32-portability` (judges every file it gets, so it needs your own
-# `files:` naming the scripts that run on macOS). These have no files/types
-# filter so they always run (the workflow lints self-discover); the content
-# lints inside still receive only files of their kind.
+# One id runs every Python check in the tier, and picks up checks added later.
+# Five checks are "Not aggregated"; each entry gives its reason. Enable each alone.
+# These ids have no files/types filter, so they always run; each content lint in
+# them still gets only files of its kind. The workflow lints find their own files.
 - id: check-tier1
   name: "aggregate: every Tier 1 (honesty + identity) check"
   description: Runs the default-on honesty + identity lints under one id.

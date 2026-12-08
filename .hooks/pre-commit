@@ -1,7 +1,6 @@
 #!/bin/bash
-# Pre-commit hook: Format and lint staged files via lint-staged.
-# Projects without a package.json have no lint-staged config to run; a Node
-# project whose tools are missing FAILS the commit (see lib-gate.sh).
+# Pre-commit hook: format and lint staged files with lint-staged.
+# A project with no package.json skips it. A Node project without the tools fails.
 
 set -euo pipefail
 
@@ -9,9 +8,8 @@ git_root=$(git rev-parse --show-toplevel)
 # shellcheck source=.hooks/lib-gate.sh
 source "$git_root/.hooks/lib-gate.sh"
 
-# Reject unresolved merge conflict markers (and whitespace errors) in staged
-# content. A hook file left with <<<<<<< markers is a bash syntax error that
-# can block every Claude tool call until it's manually repaired.
+# Reject conflict markers and whitespace errors. A hook file with conflict
+# markers can block every Claude tool call.
 if ! git diff --cached --check; then
   echo "pre-commit: refusing commit — fix the issues above" >&2
   exit 1
@@ -21,15 +19,9 @@ if [[ -d "$git_root/.venv/bin" ]]; then
   export PATH="$git_root/.venv/bin:$PATH"
 fi
 
-# Durable recovery snapshot before the destructive part. lint-staged (and the
-# pre-commit auto-fixers it drives) hide your UNSTAGED tracked edits in an internal
-# stash, rewrite the staged files, then restore that stash. A failed run — a
-# non-auto-fixable lint error, or a stash-restore conflict when a fixer rewrote a
-# file you also had unstaged — can DROP that hidden stash, silently reverting the
-# unstaged work with no obvious way back. Only an unstaged tracked change is at
-# risk (a fully-staged commit has nothing to lose), so snapshot just that case:
-# `git stash create` writes a commit object WITHOUT touching the tree or the stash
-# stack, pinned in a ref so it survives gc and is one `git checkout` away.
+# lint-staged hides UNSTAGED edits in a stash, and a failed run can drop it.
+# So snapshot them first: `git stash create` writes a commit and leaves the tree
+# and the stash stack as they are. The ref keeps it from gc.
 if ! git diff --quiet; then
   if _gb_snapshot=$(git stash create 2>/dev/null) && [[ -n "$_gb_snapshot" ]]; then
     if git update-ref refs/gb/precommit-recovery "$_gb_snapshot" 2>/dev/null; then
@@ -40,13 +32,12 @@ if ! git diff --quiet; then
   fi
 fi
 
-# No package.json: not a Node project, so there is no lint-staged gate to run.
+# Not a Node project: no lint-staged gate.
 if [[ ! -f "$git_root/package.json" ]]; then
   exit 0
 fi
 
-# A Node project with lint-staged absent means the gate CANNOT run — fail the
-# commit rather than let it through with zero lint/format enforcement.
+# The gate cannot run, so the commit fails.
 if [[ ! -f "$git_root/node_modules/.bin/lint-staged" ]]; then
   gate_die_missing_tool pre-commit lint-staged "run 'pnpm install' to provision the lint/format checks, then retry the commit."
 fi

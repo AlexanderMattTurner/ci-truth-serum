@@ -1,16 +1,10 @@
 #!/usr/bin/env bash
-# Install the pinned uv release from its published artifact, verified against a
-# committed SHA-256, and leave `uv`/`uvx` in DEST.
+# Install the pinned uv release, verified against a committed SHA-256, and leave
+# `uv`/`uvx` in DEST. This file is the one home of the uv pin and its digests.
 #
-# Why not astral-sh/setup-uv: on a hosted runner, that action fetches a manifest from
-# https://raw.githubusercontent.com/astral-sh/versions/… on every job, even with an exact
-# `version:` (v8.3.2 src/download/download-version.ts). That GET has a hard 5-second timeout
-# and no retry (v8.3.2 src/utils/fetch.ts). Across a ~90-leg matrix, a one-in-a-hundred slow
-# CDN edge makes a red PR near certain. A URL derived from the pinned version needs no
-# manifest. The artifact fetch retries with backoff, tries both hosts, and checks a digest.
-#
-# This script is the single source of truth for the pinned uv version and its digests,
-# because the two are coupled.
+# Why not astral-sh/setup-uv: it fetches a manifest on every job, with a 5-second
+# timeout and no retry (v8.3.2). A ~90-leg matrix then often goes red. This script
+# derives the URL from the pin, retries, and tries two hosts.
 #
 # Env:
 #   UV_VERSION  optional — override the pinned release (no leading v).
@@ -20,7 +14,7 @@ set -euo pipefail
 UV_VERSION="${UV_VERSION:-0.11.31}"
 DEST="${UV_DEST:-.}"
 
-# SHA-256 of uv-<target>.tar.gz by "<version>|<target>". A UV_VERSION bump refreshes them all:
+# SHA-256 of uv-<target>.tar.gz by "<version>|<target>". Refresh all on a bump:
 #   for t in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
 #     curl -fsSL "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${t}.tar.gz.sha256"
 #   done
@@ -47,15 +41,12 @@ if [[ -z "$sha256" ]]; then
   exit 1
 fi
 
-# Stage the archive outside the checkout. A failed verification then leaves no stray
-# artifact in the working tree.
+# Stage outside the checkout, so a failure leaves no stray file.
 staging="$(mktemp -d)"
 trap 'rm -rf "${staging}"' EXIT
 
 tarball="${staging}/uv-${target}.tar.gz"
-# Astral's mirror and GitHub Releases publish the identical artifact, so the
-# digest below covers either. The second host is a second network path to the
-# same bytes, not a second party to trust.
+# Both hosts publish the same bytes, so one digest covers either.
 hosts=(
   "https://releases.astral.sh/github/uv/releases/download/${UV_VERSION}"
   "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}"
@@ -83,13 +74,11 @@ mkdir -p "$DEST"
   echo "Error: could not create ${DEST}." >&2
   exit 1
 }
-# The archive nests both binaries under a uv-<target>/ directory; strip it so
-# DEST holds `uv` and `uvx` directly and can be prepended to PATH as-is.
+# Strip the uv-<target>/ directory, so DEST goes on PATH as-is.
 tar xzf "$tarball" -C "$DEST" --strip-components=1 \
   "uv-${target}/uv" "uv-${target}/uvx"
 
-# A download that exits 0 but leaves no executable would otherwise surface much
-# later as a confusing "uv: command not found" in an unrelated step.
+# Fail here, not later as "uv: command not found" elsewhere.
 for binary in uv uvx; do
   if [[ ! -x "${DEST}/${binary}" ]]; then
     echo "Error: ${DEST}/${binary} is missing or not executable after extracting the uv ${UV_VERSION} archive." >&2

@@ -1,43 +1,27 @@
 /**
- * PreToolUse reminder: writing a formal plan requires the `explore-plan` skill to
- * have been invoked in this session. Nothing announces "I am planning now", so
- * the session slides into the activity and never calls the skill.
- *
- * Covers both homes CLAUDE.md sanctions for a plan — a scratch FILE and an ISSUE
- * — because locking one door routes the session through the other.
- *
- * A REMINDER, not a containment boundary: it checks that the Skill tool was
- * called, and it recognizes a plan by its NAME. Out of scope by design, not by
- * omission: a plan in a file whose name does not say "plan", a plan pasted into
- * chat or a PR body, an editor outside the session, and a `TodoWrite` checklist.
+ * PreToolUse reminder: a formal plan needs the `explore-plan` skill in this session.
+ * It covers a plan FILE and a plan ISSUE. It is a reminder, not a boundary: it knows a
+ * plan only by its NAME.
  */
 import { createSkillGate, GH_AT_COMMAND_POSITION } from "./lib-skill-gate.mjs";
 
-/** The skill whose invocation this reminder requires. */
 export const REQUIRED_SKILL = "explore-plan";
 
-/**
- * Extensions a prose plan is written in; the empty string covers an
- * extension-less scratch file. Prose only, which keeps a `shard-plan.py` or a
- * `build-plan.sh` — code that BUILDS a plan — out of a gate about WRITING one.
- */
+/** Prose extensions only, so plan-building code stays out. */
 const PLAN_EXTENSIONS = new Set(["", "md", "markdown", "txt"]);
 
-/** The tools that write a file's contents. */
 const WRITE_TOOLS = new Set(["Write", "Edit"]);
 
-/** Suffix-matched: the same tool arrives under any mount point the server takes. */
+/** Suffix-matched for any MCP mount point. */
 const ISSUE_MCP_TOOL_RE = /^mcp__.*(?:issue_write|create_issue)$/;
 
-/** The CLI spelling of the same issue. The anchor keeps a quoted MENTION out. */
+/** The anchor keeps a quoted MENTION out. */
 const GH_ISSUE_CREATE_RE = new RegExp(
   GH_AT_COMMAND_POSITION + String.raw`issue\s+create\b`,
 );
 
 /**
- * Does this text carry "plan" as a WORD? Split rather than substring-searched,
- * because `explanation` contains `plan` and firing on it teaches the session
- * that the gate is noise.
+ * Whether the text has "plan" as a WORD, so `explanation` does not match.
  * @param {unknown} text @returns {boolean}
  */
 export function namesAPlan(text) {
@@ -49,9 +33,7 @@ export function namesAPlan(text) {
 }
 
 /**
- * Is this path a plan document? Judged on the BASENAME alone, because matching a
- * directory would make every edit under `.claude/skills/explore-plan/` demand
- * the skill.
+ * Whether the BASENAME names a plan. A directory match would gate the skill's own files.
  * @param {unknown} filePath @returns {boolean}
  */
 export function isPlanFile(filePath) {
@@ -64,9 +46,7 @@ export function isPlanFile(filePath) {
 }
 
 /**
- * Does this payload open a plan issue, by either spelling? A terminal session takes the CLI
- * route, and a web session the MCP route. Only `create` counts: an existing issue passed the
- * gate. The CLI arm reads the whole command, so it errs toward the reminder, not the miss.
+ * Whether the payload creates a plan issue. Only `create` counts.
  * @param {any} payload @returns {boolean}
  */
 function createsPlanIssue(payload) {
@@ -85,7 +65,6 @@ function createsPlanIssue(payload) {
 }
 
 /**
- * Does this payload write a formal plan, by any covered route?
  * @param {any} payload @returns {boolean}
  */
 export function writesFormalPlan(payload) {
@@ -96,8 +75,7 @@ export function writesFormalPlan(payload) {
 }
 
 /**
- * The deny text. It names the step to take and nothing else, because a message
- * that names a way around the gate hands a workaround to the agent it blocked.
+ * The deny text names only the next step, never a way around the gate.
  * @param {string} toolName @returns {string}
  */
 export function denyReason(toolName) {
@@ -111,7 +89,6 @@ export function denyReason(toolName) {
 }
 
 /**
- * A deny reason for this payload, or null to pass.
  * @type {(payload: any) => string|null}
  */
 export const judgePlanSkill = createSkillGate({
