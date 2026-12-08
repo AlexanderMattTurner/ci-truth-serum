@@ -226,6 +226,7 @@ def _defaults_shell(node: yaml.MappingNode) -> str | None:
 def yaml_run_scalars(text: str) -> list[RunScalar]:
     """Every executed `run:` value in TEXT, in source order, with its shell.
 
+    PROBLEM CLASS — which scripts go to bash?
     The key marks a script, not the style. The shell is the step's, then the
     nearest `defaults.run.shell`. An aliased step appears once per job. TEXT is
     a file, job block, job, step list or step. Bad YAML raises.

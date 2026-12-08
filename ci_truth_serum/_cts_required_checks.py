@@ -543,6 +543,7 @@ def expand_name(name: str, matrix: dict) -> list[str]:
 def _marked_jobs(blocks: dict[str, tuple[int, str]], jobs: dict) -> list[str]:
     """The keys of JOBS whose block carries a `# required-check: true` marker.
 
+    PROBLEM CLASS — which jobs of this workflow declare a required status check?
     The marker counts only on a key line or a direct-child line. Every consumer
     asks here, so all of them use one scope rule.
     """

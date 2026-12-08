@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Print the resolver ref `auto-resolve-conflicts.yaml` names on its `uses:`.
 
+PROBLEM CLASS — one resolver version named by several readers.
 The resolver runs beside this repository's tokens, so its version is a security
 control. A clone with no ref runs the remote's HEAD, which nobody accepted.
 GitHub interpolates nothing into a `uses:`, so that line is the source.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Path-gate matching that cannot read a tool failure as "nothing matched".
+# PROBLEM CLASS — a path gate reads a grep failure as "nothing matched".
 # Sourced, never executed.
 #
 # grep exits 2 on its own failure, and `if grep -q` reads that as no match. Both

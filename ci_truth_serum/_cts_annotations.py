@@ -178,8 +178,9 @@ def annotated_near(
 ) -> bool:
     """True when TOKEN annotates the construct at LINENO (see ``annotation_window``).
 
-    COMMENTS maps each line to the comment its grammar reports. It is required,
-    because a raw `#` can sit in a string. LINES shapes the window.
+    PROBLEM CLASS — an opt-out read from raw lines, where a `#` can sit in a string.
+    So COMMENTS, which maps each line to its grammar's comment, is required. LINES
+    shapes the window.
     """
     opens = comments.opens if isinstance(comments, CommentMap) else frozenset()
     window = annotation_window(lines, lineno, span_end, opens)

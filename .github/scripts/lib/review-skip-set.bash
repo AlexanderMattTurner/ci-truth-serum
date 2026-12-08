@@ -1,8 +1,8 @@
 # shellcheck shell=bash
 # Contract: sourced into set -euo pipefail callers; do not re-set shell options.
 #
-# The one definition of the pull requests the reviewer skips, so the gate waiver and the
-# stand-in approval agree. review-findings-gate.yaml repeats it: a `with:` cannot read a file.
+# PROBLEM CLASS — a gate waits forever for a review of a skipped PR.
+# This is the one skip set. review-findings-gate.yaml repeats it: a `with:` cannot read a file.
 
 # shellcheck source=.github/scripts/lib-ci-retry.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib-ci-retry.sh"

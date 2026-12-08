@@ -12,7 +12,8 @@ def workflow_files(workflows_dir: Path, actions_dir: Path | None = None) -> list
     """Every workflow file, sorted, plus each action definition under ACTIONS_DIR.
 
     The caller passes the dirs, so its tests can monkeypatch its own constants.
-    An empty result prints a notice, so a scan of no file differs from a pass.
+    PROBLEM CLASS — a check that discovers nothing reports a clean pass. So an
+    empty result prints a notice, and a scan of no file differs from a pass.
     """
     files = [p for glob in WORKFLOW_GLOBS for p in workflows_dir.glob(glob)]
     if actions_dir is not None and actions_dir.exists():

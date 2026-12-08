@@ -90,8 +90,8 @@ def comment_body(line: str) -> str | None:
 def run_file_cli(check_main: Callable[[list[str]], int]) -> int:
     """The `__main__` body of every check that reads only the files on argv.
 
-    An empty argv loops zero times and exits 0, which is a false clean pass. So
-    an empty argv exits 2, a usage error apart from the 1 for violations.
+    PROBLEM CLASS — a check that got no paths loops zero times and exits 0, a
+    false clean pass. So an empty argv exits 2, a usage error apart from the 1 for violations.
     """
     argv = sys.argv[1:]
     if not argv:
@@ -218,8 +218,9 @@ def run_message_checks(
 ) -> int:
     """Drive a lint that gives each hit its OWN message over ARGV.
 
-    Skip a path that cannot be read: pre-commit lists only committed text files,
-    so the path vanished. Refuse a file that was read but cannot be parsed.
+    PROBLEM CLASS — one hand-written read loop per check.
+    Skip an unreadable path: pre-commit lists only committed text files, so it
+    vanished. Refuse a file that was read but cannot be parsed.
     """
     status = 0
     for path in argv:

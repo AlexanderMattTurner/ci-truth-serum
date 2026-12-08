@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Refuse a template-sync branch that still carries conflict markers. create-pull-request
-# commits BEFORE the resolver tiers run, so an unsettled file reaches the branch with its
-# markers. This gate restores each marked path to its pre-sync content, pushes, and exits 1.
+# PROBLEM CLASS — diff3 markers committed as if they were a resolution.
+# create-pull-request commits BEFORE the resolver tiers run, so an unsettled file reaches
+# the branch with its markers. This gate restores each marked path to its pre-sync content,
+# pushes, and exits 1.
 #
 # Env: BASE_SHA (the commit the sync branched from), GITHUB_TOKEN.
 set -euo pipefail

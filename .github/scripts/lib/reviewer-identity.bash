@@ -1,8 +1,8 @@
 # shellcheck shell=bash
 # Contract: sourced into set -euo pipefail callers; do not re-set shell options.
 #
-# The one definition of the automated reviewer. It sources nothing, so a sparse checkout
-# of it needs no other file.
+# PROBLEM CLASS — is this review, thread or comment the automated reviewer's?
+# It sources nothing, so a sparse checkout needs no other file.
 
 REVIEWER_LOGIN="${REVIEWER_LOGIN:-github-actions[bot]}"
 

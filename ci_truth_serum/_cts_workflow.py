@@ -1,6 +1,6 @@
-"""Read the shape of a GitHub Actions workflow: its triggers, jobs, steps, and local calls.
+"""Read a GitHub Actions workflow's shape: its triggers, jobs, steps, and local calls.
 
-The workflow checks share these answers, so a fix reaches every check.
+The workflow checks share these answers, so one fix reaches all.
 """
 
 import re
@@ -56,12 +56,14 @@ def workflow_triggers(doc: object) -> object:
     return doc.get("on", doc.get(True))
 
 
-# `actions/checkout` at any ref, or a sub-path; not `./…/checkout-cache`.
 _CHECKOUT_ACTION = re.compile(r"^actions/checkout(?:[@/]|$)")
 
 
 def is_checkout_uses(uses: object) -> bool:
-    """True when the `uses:` value USES names `actions/checkout`."""
+    """True when USES names `actions/checkout`, at any ref or sub-path.
+
+    PROBLEM CLASS — which step fetched the code? Not `./…/checkout-cache`.
+    """
     return isinstance(uses, str) and bool(_CHECKOUT_ACTION.match(uses.strip()))
 
 

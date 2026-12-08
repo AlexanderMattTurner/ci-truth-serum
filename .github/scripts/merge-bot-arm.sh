@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Arm a pull request's merge as the merge-bot GitHub App, so the App authors the
-# merge commit. GitHub stamps that commit with the arming person's timezone.
-# An App's merges carry +0000 and also start the push workflows.
+# merge commit.
+# PROBLEM CLASS — GitHub stamps a merge commit with the arming person's timezone.
+# An App's merges carry +0000 and start the push workflows.
 #
 # Events (see merge-bot.yaml):
 #   auto_merge_enabled  a person armed auto-merge; take the arming over.

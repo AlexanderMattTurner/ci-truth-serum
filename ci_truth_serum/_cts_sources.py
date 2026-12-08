@@ -1,4 +1,4 @@
-"""File kinds, tracked shell files, and source lines for the checks."""
+"""File kinds, tracked shell files and source lines."""
 
 import re
 import subprocess
@@ -11,7 +11,10 @@ from _cts_py_ast import lines as python_lines  # noqa: E402,I001  # pylint: disa
 
 
 def is_workflow_path(path: str) -> bool:
-    """True when PATH names a workflow or a composite action under `.github/`."""
+    """True when PATH names a workflow or a composite action under `.github/`.
+
+    PROBLEM CLASS — which YAML files hold executed `run:` scripts.
+    """
     return bool(_WORKFLOW_PATH.search(path.replace("\\", "/")))
 
 
@@ -25,7 +28,6 @@ _TEST_PATH = re.compile(
     r"|(?:^|/)test_[^/]*$"
     r"|(?:^|[/._-])(?:conftest|test|spec)s?\.[^./]+$"
 )
-# An extensionless file is shell only if its shebang says so.
 _SHELL_SUFFIX = re.compile(r"\.(?:sh|bash)$")
 _SHELL_SHEBANG = re.compile(r"^#!.*\b(?:bash|sh)\b")
 _PYTHON_SUFFIX = re.compile(r"\.pyi?$")
@@ -36,13 +38,18 @@ _PROSE_SUFFIX = re.compile(r"\.(?:md|markdown|mdx|rst)$", re.IGNORECASE)
 
 
 def is_prose_path(path: str) -> bool:
-    """True when PATH names a Markdown or reStructuredText document."""
+    """True when PATH names a Markdown or reStructuredText document.
+
+    PROBLEM CLASS — which files are prose?
+    """
     return bool(_PROSE_SUFFIX.search(path))
 
 
 def source_lines(text: str, path: str = "") -> list[str]:
-    """TEXT's lines, split as PATH's grammar splits them (not `str.splitlines`),
-    so an opt-out lands on its finding's line."""
+    """TEXT's lines, split as PATH's grammar splits them (not `str.splitlines`).
+
+    PROBLEM CLASS — two line numberings put an opt-out off its line.
+    """
     return python_lines(text) if is_python_source(path) else text.split("\n")
 
 
@@ -93,7 +100,7 @@ def tracked_shell_files() -> list[str]:
         if is_shell_source(path, first):
             out.append(path)
     if not out:
-        # Otherwise the caller cannot tell an empty scan from a clean one.
+        # So an empty scan differs from a clean one.
         print(
             "note: no tracked shell file in this repository — "
             "this check scanned nothing.",
