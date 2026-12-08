@@ -1,26 +1,18 @@
 name: PR review advisory
 
-# Uploads the PR's raw diff data (numstat + patch) as an artifact. pr-review-advisory-comment.yaml
-# (on: workflow_run) turns it into the advisory comment and the risk:* label. The split lets
-# the advisory work on FORK PRs, whose read-only GITHUB_TOKEN cannot comment or label here.
-# This half runs fork code, so it emits DATA only. Advisory heuristics only, never a gate.
+# Uploads the PR's diff data. pr-review-advisory-comment.yaml then posts the comment and label.
+# The split lets it work on a fork PR, whose token is read-only. This half emits data only.
 
 on:
-  # Advisory only, never a required status check, so it needs no decide gate or summary job.
-  # `synchronize` and `edited` are included, because the advisory tracks the diff and the
-  # body's declared tier. The sticky comment is edited in place, with no notification churn.
+  # Not a required check, so it needs no gate. `edited` tracks the body's declared tier.
   pull_request:
     types: [opened, edited, reopened, synchronize, ready_for_review]
 
-# Read-only on purpose: a fork PR's token is read-only anyway. The workflow_run consumer
-# applies the comment and label from the base-repo context.
 permissions:
   contents: read
 
 concurrency:
-  # One run per branch, and never cancel a running compute: a CANCELLED check run on the PR
-  # head counts as failing. A newer event still drops a superseded QUEUED run, which posts
-  # nothing.
+  # A cancelled check run on the PR head counts as failing, so never cancel.
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: false
 
@@ -34,9 +26,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Need both base and head commits present to diff BASE...HEAD.
           fetch-depth: 0
-          # A private copy can refuse the lazy blob fetch, so it gets no filter.
+          # A private copy can refuse the lazy blob fetch.
           filter: "${{ !github.event.repository.private && 'blob:none' || '' }}"
           persist-credentials: false
       - name: Extract the diff data

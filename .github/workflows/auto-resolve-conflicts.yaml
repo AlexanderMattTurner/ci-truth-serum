@@ -1,88 +1,22 @@
-# THIS repository's entry point to the merge-conflict resolver in
-# AlexanderMattTurner/agent-resolve-merge-conflicts: turn whichever event fired
-# into the set of eligible PRs, then hand each one to the reusable workflow that
-# the `resolve` job calls. The resolution itself — the structural pre-pass, the
-# per-file model fan-out, the merge commit it pushes back, and the two-job
-# privilege split that makes all of it safe — lives in that workflow and is
-# documented in its own header. Nothing here holds a write credential.
-#
-# This file is the resolver's own caller, copied at the release the `resolve`
-# job pins, with .github/scripts/resolver-dir.sh and resolver-ref.py beside it,
-# as the resolver's README directs. Re-copy all three when you move the pin.
-#
-# It mutates the PR branch, so — like the pre-commit autofix — it is NOT a
-# required check.
-#
-# Turn it off with repository VARIABLES rather than by editing this file, so the
-# file stays a plain copy of the resolver's caller: AUTO_RESOLVE_DISABLED=true
-# for the whole workflow, AUTO_RESOLVE_SCHEDULE_DISABLED=true for the backstop
-# scan alone.
-#
-# WHY FOUR TRIGGERS. A base branch that moves underneath a PR conflicts it while
-# emitting no `pull_request` event, and it does not re-fire `labeled` for a PR
-# that already carries the merge-conflict label — so the branch-push scan is the
-# only trigger that reaches a conflict introduced from underneath the branch. The
-# schedule covers the born-conflicted PR: one cut from an older main conflicts the
-# instant it opens, and GitHub suppresses the `opened` event when a GITHUB_TOKEN
-# or app actor created it, so nothing else picks that PR up until the next push.
-#
-# Neither push nor schedule can resolve directly — claude-code-action rejects both
-# ("Unsupported event type") — so discover's last step re-fires this workflow as a
-# workflow_dispatch, which it accepts. GITHUB_TOKEN's recursion guard exempts
-# workflow_dispatch, so that dispatch does start a run. The step sits INSIDE
-# discover because a separate job would wait for a second runner, and under a
-# saturated queue each runner acquisition costs more wall-clock than the whole
-# resolution.
+# Calls the merge-conflict resolver in AlexanderMattTurner/agent-resolve-merge-conflicts.
+# Copy it with resolver-dir.sh and resolver-ref.py at the pin. It is not a required check.
+# AUTO_RESOLVE_DISABLED=true or AUTO_RESOLVE_SCHEDULE_DISABLED=true turns it off.
+# A base-branch push conflicts PRs with no `pull_request` event. The schedule catches a PR
+# that opened conflicted. claude-code-action rejects both, so discover re-dispatches them.
 name: Auto-resolve merge conflicts
 
-# concurrency-not-required: the expensive jobs are not in this file. The reusable
-# workflow keys `resolve` and `land` on `auto-resolve-pr-<n>`, both with
-# `cancel-in-progress: false`, so a resolution that has already paid a model
-# finishes. A workflow-level group here would cancel the whole call tree on the
-# next push and throw that spend away; the job this file does own — discover — is
-# one `gh` scan.
+# concurrency-not-required: the reusable workflow keys per PR and never cancels.
 
 on:
   pull_request: # not-required-check — mutates the PR branch; never gate merges on it
     types: [opened, synchronize, reopened, labeled]
-  # push-ungated: a push to a branch is what flips the open PRs based on it to
-  # CONFLICTING; re-scan them all (the labeler fires on the same event for the
-  # same reason). EVERY branch, not the default one: a pull request against a
-  # release branch, against `develop`, or against another branch a human chose
-  # is conflicted by a push to that branch, and a `branches:` filter naming one
-  # name reaches none of them. `"**"` is every branch and no TAG, so a release
-  # tag push starts no scan, and the exclusion drops the merge queue's own
-  # `gh-readonly-queue/<base>/pr-<n>-<sha>` branches, which no pull request
-  # targets. A push to a branch no open pull request targets costs one discover
-  # scan, which reads the API and buys no model call.
-  #
-  # ONE BOUND: GitHub reads a `push` trigger from the file the PUSHED branch
-  # carries, so a long-lived base branch whose copy of this workflow predates
-  # this filter starts no scan for the pull requests based on it. Merge this
-  # file into such a branch, or leave the schedule below on — it runs from the
-  # default branch and scans every open pull request whatever its base.
+  # push-ungated: a push to any branch can conflict the PRs based on it.
   push:
     branches: ["**", "!gh-readonly-queue/**"]
-  # Backstop for born-conflicted PRs no push/label/opened event resolved in time
-  # (see the header note). Runs discover across every open PR and re-dispatches
-  # like the push scan. Every 5 minutes (GitHub's minimum cron granularity) — discover is a
-  # cheap, deterministic scan (a few gh API calls, ~30s) that only fans out to the
-  # paid resolve when it actually finds a conflicting PR, so a tight cadence just
-  # shortens the born-conflicted wait without incurring LLM cost on empty scans.
-  #
-  # CADENCE IS ADOPTER-TUNABLE: this cron is the knob — a low-PR-volume repo can
-  # slow it (e.g. "*/30 * * * *" or hourly). A repo that wants no scheduled
-  # backstop at all sets the repository variable AUTO_RESOLVE_SCHEDULE_DISABLED=true
-  # (the discover job's `if:` gates the schedule path on it) without editing YAML.
+  # A cheap scan: it calls a model only on a conflict.
   schedule:
     - cron: "*/5 * * * *"
-  # The push/schedule scan's resolve vehicle (see the header note); discover
-  # re-scans every open PR, so that dispatch carries no inputs. `pr` narrows
-  # a dispatch to one PR, which is how the resolver's own two self-dispatches
-  # address a branch: the partial-resolution carry and the push-race retry.
-  # `catch-up` drops both spend filters (the commit-age window and the per-head
-  # attempt mark) for that one run — a human uses it over a stranded backlog, and
-  # the carry uses it to clear the handoff mark its own last round wrote.
+  # `catch-up` drops both spend filters for one run.
   workflow_dispatch:
     inputs:
       pr:
@@ -104,23 +38,12 @@ on:
 
 permissions: {}
 
-# WHERE THE RESOLVER COMES FROM. `discover` stages it below through
-# .github/scripts/resolver-dir.sh, which reads .github/scripts/resolver-ref.py
-# beside it. An adopter copies BOTH scripts with this file, or every scan stops
-# at that step. `resolve` repeats the repository in its `with:`, because a
-# `with:` value may not reference `env`.
 env:
   RESOLVER_REPOSITORY: AlexanderMattTurner/agent-resolve-merge-conflicts
 
 jobs:
   discover:
     name: Discover PRs to auto-resolve
-    # The master switch and the scheduled backstop are both opt-out via a
-    # repository variable (cadence knob lives on the cron above), so an adopting
-    # repo turns the resolver off without editing this file and having the next
-    # template sync hand the edit back. On a `labeled` event, only the
-    # merge-conflict label is relevant; every other event enters and the
-    # discover script decides eligibility per PR.
     if: >-
       vars.AUTO_RESOLVE_DISABLED != 'true' &&
       (github.event_name != 'schedule' || vars.AUTO_RESOLVE_SCHEDULE_DISABLED != 'true') &&
@@ -133,18 +56,12 @@ jobs:
       contents: read
       pull-requests: read
       statuses: read # the per-head attempt mark is a commit status
-      # EVERY step in this job runs under this scope, discover.py included, and
-      # that script reads pull request metadata. So the scope's blast radius is
-      # the whole job, not the one step that spends it; what keeps it out of a
-      # pull request author's reach is the `ref:` on the checkout below.
+      # The checkout `ref:` keeps PR code out of this scope.
       actions: write # the dispatch step below re-fires this workflow
     outputs:
       prs: ${{ steps.discover.outputs.prs }}
     steps:
-      # The DEFAULT BRANCH, never the merge ref a `pull_request` event checks out
-      # by default. That ref is the pull request author's copy of every script
-      # below, and this job holds `actions: write`. resolver-dir.sh then clones
-      # the resolver at the sha the `resolve` job's `uses:` names.
+      # DEFAULT BRANCH: the merge ref is the PR author's copy of the scripts.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
@@ -152,7 +69,6 @@ jobs:
       - name: Check out the resolver from its own repository
         id: resolver
         env:
-          # The one resolver path this job's `run:` names.
           RESOLVER_PATHS: auto-resolve/discover.py
         run: bash .github/scripts/resolver-dir.sh
 
@@ -161,33 +77,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          # Present on a pull_request event → the script considers that one PR;
-          # empty on push → it scans every open PR.
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
-          # A human catch-up dispatch drops both spend filters for this one run;
-          # empty values keep the script's own defaults on every other trigger.
           AUTO_RESOLVE_MAX_COMMIT_AGE_HOURS: ${{ inputs.catch-up && '0' || vars.AUTO_RESOLVE_MAX_COMMIT_AGE_HOURS }}
           AUTO_RESOLVE_IGNORE_ATTEMPT_MARK: ${{ inputs.catch-up && 'true' || 'false' }}
-          # Unset repository variables arrive empty, and every script defaults an
-          # empty value — so an adopter tunes these without editing this file.
+          # Unset variables arrive empty, and the script defaults them.
           AUTO_RESOLVE_ATTEMPT_TTL_HOURS: ${{ vars.AUTO_RESOLVE_ATTEMPT_TTL_HOURS }}
           AUTO_RESOLVE_ATTEMPT_FLOOR_MINUTES: ${{ vars.AUTO_RESOLVE_ATTEMPT_FLOOR_MINUTES }}
-          # Passed only so discover REFUSES a repository still setting the retired
-          # name. Dropping it here instead would ignore that variable in silence,
-          # narrowing the operator's bound to the 20-minute default without saying so.
+          # Discover refuses this retired name loudly.
           AUTO_RESOLVE_ATTEMPT_FLOOR_HOURS: ${{ vars.AUTO_RESOLVE_ATTEMPT_FLOOR_HOURS }}
-          # Read as a name rather than expanded into the `run:` body below. A
-          # step's own `env:` outranks the job environment, so a write to
-          # $GITHUB_ENV cannot repoint which tree this step executes.
+          # A step `env:` outranks a write to $GITHUB_ENV.
           RESOLVER_DIR: ${{ steps.resolver.outputs.dir }}
-        # No bootstrap guard: the script comes from the resolver clone above, so an
-        # absent one fails loud instead of quietly reporting an empty set.
         run: python3 "${RESOLVER_DIR}/auto-resolve/discover.py"
 
-      # The push and scheduled scans both run under an event claude-code-action
-      # rejects, so both resolve indirectly by re-dispatching. This gate is what
-      # stops the loop: it admits only push and schedule, so the workflow_dispatch
-      # run it starts reaches this step and does nothing.
+      # Only push and schedule pass, so the dispatched run does not loop.
       - name: Re-dispatch a push or scheduled scan as a workflow_dispatch
         if: >-
           (github.event_name == 'push' || github.event_name == 'schedule') &&
@@ -195,20 +97,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          # The DEFAULT branch, never the branch that was pushed. A dispatch runs
-          # the workflow file the named ref carries, so a base branch that
-          # predates this file dispatches nothing, and one whose copy was edited
-          # would run that copy with this repository's secrets.
+          # DEFAULT branch: a dispatch runs the named ref's workflow file.
           DISPATCH_REF: ${{ github.event.repository.default_branch }}
         run: gh workflow run auto-resolve-conflicts.yaml --ref "${DISPATCH_REF:?DISPATCH_REF required to dispatch this scan}"
 
   report-discovery-failure:
     name: Say on the PR that the scan could not run
     needs: discover
-    # A scan that dies before it reads the pull request publishes no status, no
-    # sticky comment and no refusal, so the workflow is silent from the PR's side
-    # — the shape an exhausted installation budget takes. A sweep names no PR and
-    # has nowhere to comment; its own step summary carries the death instead.
+    # A scan that dies early posts nothing on the PR. This job says so.
     if: >-
       always() && needs.discover.result == 'failure' &&
       (github.event.pull_request.number || inputs.pr) != ''
@@ -222,35 +118,22 @@ jobs:
       GH_REPO: ${{ github.repository }}
       PR: ${{ github.event.pull_request.number || inputs.pr }}
     steps:
-      # The DEFAULT BRANCH, never the merge ref a `pull_request` event checks out
-      # by default, for the reason discover's checkout gives above. This job holds
-      # pull-requests: write, and the merge ref is the pull request author's copy
-      # of every script below.
+      # DEFAULT BRANCH, as in discover.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        # continue-on-error for the same reason as the step below: a checkout
-        # that fails must not take the report with it. The next step then finds
-        # no script and fails too, which is what routes this to the fallback.
+        # A failed checkout must not stop the report.
         continue-on-error: true
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - name: Check out the resolver from its own repository
         id: resolver
-        # continue-on-error, because this job must outlive the tree it prefers: a
-        # discovery scan that died is exactly the run this job exists to report.
-        # The fallback step below says the same thing with no resolver behind it.
+        # This job reports the failed clone, so it must outlive it.
         continue-on-error: true
         env:
-          # The one path this job's `run:` names. Its served tree is a whole
-          # commit, so what status-comment.sh sources resolves inside it.
           RESOLVER_PATHS: auto-resolve/status-comment.sh
         run: bash .github/scripts/resolver-dir.sh
 
-      # Through the resolver's own single-writer comment, never a raw `gh pr
-      # comment`: this failure persists for a whole rate-limit reset window, so a
-      # PR pushed to three times inside it would collect three identical comments
-      # that nothing ever clears. `run_failed` is the state written for exactly
-      # this ending, and it rewrites rather than appends.
+      # The sticky comment rewrites in place, so repeat failures post one comment.
       - name: Say on the PR that the scan could not run
         if: steps.resolver.outcome == 'success'
         env:
@@ -260,10 +143,7 @@ jobs:
         run: bash "${RESOLVER_DIR}/auto-resolve/status-comment.sh"
 
       - name: Say it without the resolver, when even staging it failed
-        # Deliberately NOT the sticky comment: reproducing that protocol here
-        # would be a second copy of it, and this arm runs only when the tree
-        # holding the one copy is unreachable. A plain comment is worse and
-        # still says it.
+        # Not the sticky comment: that would copy its protocol here.
         if: steps.resolver.outcome != 'success'
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -275,90 +155,39 @@ jobs:
   resolve:
     name: Auto-resolve merge conflicts
     needs: discover
-    # push and schedule dispatch instead of resolving (claude-code-action rejects
-    # both); resolve happens on the dispatched workflow_dispatch run (and directly
-    # on a pull_request event).
     if: >-
       github.event_name != 'push' && github.event_name != 'schedule' &&
       needs.discover.outputs.prs != '' && needs.discover.outputs.prs != '[]'
     strategy:
       fail-fast: false
-      # Serialize the fan-out: each PR gets its own push, and the shared LLM/token
-      # budget makes parallel resolves more contention than speed is worth.
+      # Serial: parallel resolves compete for one token budget.
       max-parallel: 1
       matrix:
         pr: ${{ fromJSON(needs.discover.outputs.prs) }}
-    # THE CEILING, NOT THE GRANT. A called workflow may request only what the
-    # calling job already holds, so this block is the union of what `resolve` and
-    # `land` declare over there; each of those jobs still narrows it to its own
-    # set, and the privilege split below is unaffected. Grant less and the whole
-    # run ends in `startup_failure` before any job starts — not a red job.
-    # Copy this block with the `with:`/`secrets:` blocks below.
+    # The union of the called jobs' permissions. Less ends in `startup_failure`.
     permissions:
       actions: write # the called jobs: land
       contents: write # the called jobs: land
       issues: write # the called jobs: resolve, land
       pull-requests: write # the called jobs: resolve, land, report, debug-report
       statuses: write # the called jobs: resolve, land
-    # The resolver itself, its two-job privilege split, its permissions and its
-    # concurrency all live in the reusable workflow — this file only says WHICH
-    # pull requests to hand it and what this repository can do.
-    #
-    # PINNED BY SHA, and that is the security-relevant part: the resolver's code
-    # runs beside every secret below, so which commit it is IS the control. The
-    # `uses:` line is the only place the sha appears: the called workflow reads
-    # it back from `job.workflow_sha`, and resolver-ref.py reads it for
-    # `discover`. A `with:` key the PINNED copy does not declare ends the whole
-    # run in `startup_failure`, so move the pin before passing a new input.
+    # PINNED BY SHA: this code runs beside every secret. Move the pin before a new input.
     uses: AlexanderMattTurner/agent-resolve-merge-conflicts/.github/workflows/auto-resolve.yaml@e27fc19940b08d95527ae8d55a040cc4fa400eee # v1.48.5
     with:
       pr: ${{ matrix.pr.number }}
-      # The literals from this file's `env:` block, repeated because a reusable
-      # workflow's `with:` cannot read `env`. Change both together.
+      # The same literal as `env:`. Change both together.
       resolver-repository: AlexanderMattTurner/agent-resolve-merge-conflicts
-      # No `marked-regions`, `resolver-mjs` or `pre-pass-command`: this
-      # repository declares no derived files. Its lockfiles are `-merge` in
-      # .gitattributes, so a lockfile conflict stops the run before any model
-      # call and a human settles it.
-      #
-      # The one reader that sees the merged tree as a PROGRAM. Every other check
-      # the resolve job runs reads one path at a time, so a merge that keeps both
-      # parents' definition of one name — or drops a name another module imports —
-      # raises no conflict and passes them all. pytest COLLECTION is this
-      # repository's whole-tree import: it imports every test module, and those
-      # `load_script` the resolver's own modules and the scripts under
-      # `.github/scripts/`, so a tree that no longer imports exits 2 here.
-      #
-      # `--collect-only` runs no test body, which is what keeps it inside the
-      # check's wall-clock budget, where the suite itself needs CI's shards. `--frozen` is what makes it a READER —
-      # without it `uv run` may rewrite `uv.lock`, and a check that writes has its
-      # write reverted and a warning published. `-qq` prints one line per file
-      # instead of one per test, so a failure's report is the collection error
-      # rather than thousands of node IDs.
+      # Lockfiles are `-merge`, so a human resolves them. pytest collection imports the
+      # whole tree, so it catches a broken import. `--frozen` keeps `uv.lock` unchanged.
       post-merge-check-command: uv run --quiet --frozen --extra dev pytest --collect-only -qq -p no:cacheprovider
-      #
-      # `log-redactor` is unset, which publishes NO fan-out logs. That is
-      # the fail-closed default: an agent transcript carries whatever the merge
-      # exposed it to, so a repository with no redactor uploads nothing.
-      #
-      # A repository VARIABLE with this file's own default behind it. An adopter
-      # widens the flagged set without editing a synced file, which template-sync
-      # would hand straight back on the next run.
+      # No `log-redactor`, so no fan-out logs publish (fail-closed).
+      # A variable widens the protected set with no edit to this synced file.
       protected-paths-regex: ${{ vars.AUTO_RESOLVE_PROTECTED_RE || '^(\.github/|\.claude/|\.hooks/)' }}
-      # A run that dies before the resolver is cloned publishes nothing at all,
-      # so the repository variable is the only way to turn diagnostics on without
-      # a dispatch — an adopter debugging a silent resolver sets it and waits for
-      # the next scan. `inputs.debug` is null on every trigger but the dispatch.
       debug: ${{ inputs.debug || vars.AUTO_RESOLVE_DEBUG == 'true' }}
-      # Both reach the RESOLVE job, not only discover. The claim check re-reads
-      # the per-head attempt mark, so a catch-up that stops at discover stands
-      # down there; and AFTER_RACE is what stops a race retry from dispatching
-      # its own retry, one paid model run per push.
+      # `after-race` stops a retry from starting its own retry.
       catch-up: ${{ inputs.catch-up || false }}
       after-race: ${{ inputs.after-race || false }}
-    # Named rather than `secrets: inherit`, so this call passes only what the
-    # resolver declares and a consumer repository can copy the block verbatim.
-    # An unset secret arrives empty, which drops that ladder rung.
+    # Named secrets, not `inherit`.
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN_FALLBACK: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK }}
       CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_2: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_2 }}
@@ -367,11 +196,7 @@ jobs:
       CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_5: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_5 }}
       CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_6: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_6 }}
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-      # This repository may hold its workflow-capable PAT as the org secret or as
-      # the repository secret TEMPLATE_SYNC_TOKEN, and that PAT can also push an
-      # ordinary merge. Every candidate is an identity the owner controls, so
-      # the fallback changes which secret name is read, never which account
-      # pushes. An empty value makes `land` label the PR auto-resolve-blocked.
+      # One owner's PAT under each name. With none, `land` labels the PR auto-resolve-blocked.
       # token-fallback-ok: one PAT under the names this repository uses.
       AUTOFIX_TOKEN_ORG: ${{ secrets.AUTOFIX_TOKEN_ORG || secrets.TEMPLATE_SYNC_TOKEN_ORG || secrets.TEMPLATE_SYNC_TOKEN }}
       TEMPLATE_SYNC_TOKEN_ORG: ${{ secrets.TEMPLATE_SYNC_TOKEN_ORG || secrets.TEMPLATE_SYNC_TOKEN }}

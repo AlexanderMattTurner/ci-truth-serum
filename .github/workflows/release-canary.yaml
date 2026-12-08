@@ -1,10 +1,8 @@
 name: Release canary
 
-# Daily cross-check: the max npm version, the latest v* tag and the top dated CHANGELOG.md
-# heading must name the same release. On a mismatch the run fails, and the ntfy and
-# "CI failure notify" listeners send the alert. release-canary.sh exits 0 with "disable me"
-# guidance for a "private": true package, or for a package that was never published and
-# declares no "publishConfig".
+# Daily: npm, the latest v* tag and CHANGELOG.md must name the same release.
+# A mismatch fails the run, and the failure listeners send the alert.
+# An unpublished package passes with a "disable me" note.
 
 on:
   schedule:
@@ -12,8 +10,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # Serialize canary runs, and never cancel: a dropped run is a dropped alert. The static
-  # group is safe, because with no pull_request trigger this never backs a required check.
+  # Never cancel: a dropped run is a dropped alert.
   group: release-canary
   cancel-in-progress: false
   # static-concurrency-ok: not a required check (schedule/dispatch only)
@@ -29,19 +26,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Full history so every v* tag is present for the tag-side check.
           fetch-depth: 0
-          # A private copy can refuse the lazy blob fetch, so it gets no filter.
           filter: "${{ !github.event.repository.private && 'blob:none' || '' }}"
           persist-credentials: false
 
-      # Sets up Node and runs `pnpm install`, so npm-max-stable.mjs can resolve `semver`.
+      # npm-max-stable.mjs needs `semver`.
       - name: Setup base environment
         uses: ./.github/actions/setup-base-env
         with:
           node-version: 22
 
-      # The canary is a `uv run` console script, so the job must install uv.
       - name: Install uv
         uses: ./.github/actions/setup-uv
         with:

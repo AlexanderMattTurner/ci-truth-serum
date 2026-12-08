@@ -1,9 +1,7 @@
 name: Tag release (post-merge)
 
-# After a push to the default branch, push a vX.Y.Z tag when package.json's version
-# advanced and the tag is missing. Then publish the GitHub Release with that version's
-# CHANGELOG section as notes. release-prep.yaml brings the pre-merge bump. A tag and a
-# release are not commits, so main's visible head stays the real merge commit.
+# When package.json's version advanced, push the vX.Y.Z tag and publish the GitHub Release.
+# release-prep.yaml makes the bump before the merge.
 
 on:
   push:
@@ -23,13 +21,11 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout
-        # Credentials stay persisted: tag-release.sh pushes the tag with them.
+        # tag-release.sh pushes the tag with these credentials.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
         with:
-          # Need HEAD~1 to detect a version change in this push.
           fetch-depth: 2
-          # An org PAT can push past tag protection, and it belongs to an account with write
-          # access here. A user PAT for another account gets a 403. GITHUB_TOKEN is the fallback.
+          # The org PAT can push past tag protection. A PAT of another account gets a 403.
           token: ${{ secrets.TEMPLATE_SYNC_TOKEN_ORG || github.token }}
 
       - name: Set up Node.js
@@ -39,8 +35,6 @@ jobs:
 
       - name: Tag and publish the release if the version advanced
         env:
-          # gh needs a token for `release view` and `release create`. It takes the same org
-          # PAT fallback as the checkout, so the tag push and the release see the same rules.
           GH_TOKEN: ${{ secrets.TEMPLATE_SYNC_TOKEN_ORG || github.token }}
         run: bash .github/scripts/tag-release.sh
 
@@ -49,9 +43,7 @@ jobs:
         with:
           install-python: "true"
 
-      # The release verifier this package ships, on the release path it describes. It runs
-      # AFTER tagging, because it compares the `v*` tag with the top dated changelog heading.
-      # It lives in THIS job, because build-publish-notify.yaml watches this workflow by name
-      # and grades it priority 5. Nobody watched the canary's earlier workflow.
+      # It runs after the tag, because it compares the tag with the changelog.
+      # build-publish-notify.yaml watches this workflow by name.
       - name: Verify the release version markers agree
         run: bash .github/scripts/release-canary.sh

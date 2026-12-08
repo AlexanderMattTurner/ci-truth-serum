@@ -21,8 +21,8 @@ jobs:
       actions: read # its memo shadow lists this workflow's past runs (needed in a private fork)
     uses: ./.github/workflows/decide-reusable.yaml
     with:
-      # The tests under tests/ run in ci.yaml on every pull request, so this gate
-      # opens only for what validate-config.sh reads and the setup it runs on.
+      # ci.yaml runs tests/ on every pull request. This gate opens only for the
+      # files that validate-config.sh reads and for its setup.
       # POSIX ERE, read by `grep -E` — no PCRE escapes (\d, \w, (?:…)).
       paths-regex: '^(\.claude/|\.github/actions/setup-base-env/|\.github/actions/setup-uv/|\.github/scripts/validate-config\.sh$|\.github/workflows/|pyproject\.toml$|uv\.lock$)'
 
