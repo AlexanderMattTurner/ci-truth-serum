@@ -1,19 +1,12 @@
 #!/usr/bin/env bash
 # Post-release verification: assert this repo's version markers agree.
 #
-# Runs `release-canary` (this package's own console script) on the default
-# branch after tag-release.sh has tagged and published, which is the first
-# moment the comparison is meaningful: the `v*` tag and the changelog's top
-# dated heading only line up once the release is cut, so a pre-merge gate could
-# only ever check the state the release is about to leave behind. Verifying here
-# catches the half-finished release — a tag push that 403'd, a changelog
-# promotion that never ran — on the push that caused it.
+# Runs `release-canary` on the default branch after tag-release.sh publishes.
+# The `v*` tag and the top changelog heading agree only after the release.
+# So this run finds a half-finished release, such as a 403 tag push.
 #
-# The canary reads the `v*` tags from the local repo, and the release job
-# checks out shallow (fetch-depth 2, no tags), so fetch them first. A fetch
-# that fails is a hard error: without the tag set the canary would read the git
-# marker as absent and report a `missing marker` failure that blames the
-# release rather than the fetch.
+# The release job checks out no tags, so fetch them. A failed fetch is an error,
+# or the canary would blame the release for a `missing marker`.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/retry.bash disable=SC1091
@@ -24,8 +17,6 @@ if ! retry_cmd 4 2 timeout --kill-after=15 60 git fetch --tags --quiet origin; t
   exit 1
 fi
 
-# `uv run` resolves the console script from pyproject.toml's [project.scripts],
-# so this exercises the exact entry point the README tells consumers to install.
-# Its exit status is this script's: a mismatch or a missing marker fails the
-# job, and the job's failure is what reaches a human.
+# `uv run` runs the entry point that the README tells consumers to install.
+# A mismatch or a missing marker fails the job.
 uv run --frozen release-canary "$@"

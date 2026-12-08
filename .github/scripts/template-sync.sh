@@ -1,34 +1,28 @@
 #!/usr/bin/env bash
 # kcov-exclude: a behavioral suite runs it as `bash <script>`, so no run is traced.
-# Sync template files into the current repo, producing outputs consumed by
-# .github/workflows/template-sync.yaml.
+# Sync template files into this repo and write the outputs that
+# .github/workflows/template-sync.yaml reads.
 #
 # Inputs (env):
 #   SYNC_PATHS        Space-separated paths to sync from the template (no spaces in a path name)
-#   EXCLUDE_PATHS     Space-separated paths to exclude. An entry names one file
-#                     or one directory, which covers every file under it.
+#   EXCLUDE_PATHS     Space-separated paths to exclude. A directory entry covers
+#                     every file under it.
 #   OPT_IN_PATHS      Space-separated paths the template only UPDATES, never INTRODUCES:
 #                     absent here they are skipped, present they sync normally.
 #   GITHUB_OUTPUT     Path to GitHub Actions output file
 #
-# Assumes a sibling `_template/` directory holding a checkout of the template repository at the
-# desired ref. Reads `.template-version` for the previously synced SHA and overwrites it.
+# Needs a sibling `_template/` checkout of the template repo at the target ref. Reads and
+# overwrites `.template-version`, the last synced SHA. Writes files in this repo, report files
+# under WORK_DIR, and key=value lines to $GITHUB_OUTPUT.
 #
-# Side effects: creates/updates files in this repo, writes the report files main() names under
-# WORK_DIR, and appends key=value lines to $GITHUB_OUTPUT.
-#
-# SELF-MODIFICATION SAFETY: this script lives under a synced path, so a run rewrites the very file
-# bash is executing, and bash re-reads a script between top-level commands. Two things prevent the
-# syntax error that would follow: every executable statement lives inside main(), so bash parses
-# main()'s whole body from the original bytes before the call rewrites the file; and main() exits
-# the shell FROM WITHIN.
+# SELF-MODIFICATION SAFETY: a run rewrites this file while bash executes it, and bash re-reads a
+# script between top-level commands. So every statement lives inside main(), which bash parses in
+# full before the call, and main() exits the shell FROM WITHIN.
 
 set -euo pipefail
 
-# INVARIANT — an EXCLUDE_PATHS directory entry must cover every file under it, so the `/`* arm is
-# required beside the equality test. The sync tests one file path at a time, so a directory entry
-# never equals the path of a file inside it, and an equality-only test would sync every file the
-# entry was written to keep out.
+# INVARIANT: a directory entry covers every file under it. The sync tests one file path at a
+# time, so an equality-only test would sync every file the entry was written to keep out.
 is_excluded() {
   local candidate="$1" exclude
   for exclude in "${EXCLUDE_PATHS[@]}"; do
@@ -37,8 +31,7 @@ is_excluded() {
   return 1
 }
 
-# An OPT_IN_PATHS directory entry covers every file under it, as in is_excluded. A template
-# feature such as the release workflow is correct only in a repo with no equivalent of its own.
+# An opt-in feature, such as the release workflow, fits only a repo with no equivalent of its own.
 is_opt_in() {
   local candidate="$1" opt_in
   for opt_in in "${OPT_IN_PATHS[@]}"; do
@@ -47,26 +40,23 @@ is_opt_in() {
   return 1
 }
 
-# A template file that this repo deleted would come back on the next sync. This refusal makes
-# the deletion hold. The evidence is this repo's own deletion commit, because the template tree
-# at PREV_SHA holds every file that this repo never adopted. A path with no deletion commit is
-# new and still arrives. A shallow checkout finds no deletion, so the sync uses `fetch-depth: 0`.
+# Refuse a template file that this repo deleted, so the deletion holds. The evidence is this
+# repo's deletion commit: the template tree at PREV_SHA also holds files this repo never adopted.
+# A shallow checkout finds no deletion, so the sync uses `fetch-depth: 0`.
 was_deleted_here() {
   [[ "$(git log --diff-filter=D --format=%H -1 -- "$1")" != "" ]]
 }
 
-# Emit the `changed_files` and `changelog` outputs. The changelog maps each file this sync rewrote
-# to the template commit that explains it, so a reviewer reads intent rather than a raw log.
+# Emit `changed_files`, and a `changelog` that maps each rewritten file to the template commit
+# that explains it.
 emit_attributed_changelog() {
   local changed body="" attributed unexplained kept=0 skipped=0
   local -a range
   changed="$WORK_DIR/changed_here.txt"
   attributed="$WORK_DIR/attributed.txt"
-  # `sed`, not `grep -v`: an all-filtered list makes grep exit 1 and `set -e`
-  # would kill the run. main() rewrites `.template-version` before it calls this
-  # and the template ships none, so no commit can ever explain it; `_template` is
-  # this script's own untracked checkout, which `--others` reports and main()
-  # removes next. Both would land in the unexplained list on every single sync.
+  # `sed`, not `grep -v`: grep exits 1 on an all-filtered list, and `set -e` kills the run.
+  # No template commit explains `.template-version` (main() writes it) or `_template` (this
+  # script's untracked checkout), so both would be "unexplained" on every sync.
   {
     git diff --name-only
     git ls-files --others --exclude-standard
@@ -74,8 +64,8 @@ emit_attributed_changelog() {
   [[ -s "$changed" ]] || return 0
   local changed_list
   changed_list="$(tr '\n' ' ' <"$changed")"
-  # changed_count is emitted UNCAPPED beside the capped list, because the body leads with "Syncs N
-  # file(s)" and counting the truncated list would report the cap's size as the sync's size.
+  # changed_count is UNCAPPED: the body leads with "Syncs N file(s)", and a count of the capped
+  # list would report the cap's size.
   echo "changed_count=$(wc -l <"$changed" | tr -d ' ')" >>"$GITHUB_OUTPUT"
   local capped_changed
   capped_changed="$(cap_body_field "$changed_list" \
@@ -96,9 +86,7 @@ emit_attributed_changelog() {
   local sha subject touched f
   while IFS=$'\t' read -r sha subject; do
     [[ -n "$sha" ]] || continue
-    # Files this commit touched that this sync also rewrote here. `comm -12`
-    # over two sorted lists, so a commit touching only unsynced paths yields
-    # nothing and is skipped.
+    # Files this commit touched that this sync rewrote; an empty result skips the commit.
     touched=$(comm -12 \
       <(git -C _template show --pretty=format: --name-only "$sha" | sed '/^$/d' | sort -u) \
       "$changed")
@@ -113,9 +101,8 @@ emit_attributed_changelog() {
       body+="  - \`${f}\`"$'\n'
       echo "$f" >>"$attributed"
     done <<<"$touched"
-    # --no-merges: `git show --name-only` prints nothing for a merge commit, so
-    # a merge would count as "touched nothing here" while being exactly the
-    # commit that carried the files. Its branch commits are already in range.
+    # --no-merges: `git show --name-only` prints nothing for a merge, which would then count as
+    # "touched nothing". Its branch commits are in range.
   done < <(git -C _template log --no-merges --format='%h%x09%s' "${range[@]}")
 
   unexplained=$(comm -23 "$changed" <(sort -u "$attributed"))
@@ -132,10 +119,8 @@ emit_attributed_changelog() {
   [[ "$kept" -eq 0 && -z "$unexplained" ]] || emit_multiline_output "changelog" "$body"
 }
 
-# A configuration entry that is accepted and matches nothing fails silently: the entry sits in the
-# list, the sync copies the file anyway, and the list reads as though it covers the file. The
-# warning is what makes a misspelled or stale entry visible. Read the template tree before the run
-# deletes it.
+# Warn on an entry that matches nothing, so a misspelled or stale entry is visible. Run this
+# before main() deletes the template tree.
 report_inert_entries() {
   local entry
   for entry in "${EXCLUDE_PATHS[@]}" "${OPT_IN_PATHS[@]}"; do
@@ -145,9 +130,9 @@ report_inert_entries() {
   done
 }
 
-# A "clean" 3-way merge can drop adopter content: PREV_SHA is STALE for a file first synced at
-# another template SHA. Counts the non-blank lines that the result lost against the pre-sync
-# local, sorted, so a moved line does not count. `grep -c` exits 1 with "0" on no match.
+# A "clean" 3-way merge can drop adopter content when PREV_SHA is stale for a file first synced
+# at another template SHA. Count the non-blank lines the result lost against the pre-sync local,
+# sorted, so a moved line does not count. `grep -c` exits 1 with "0" on no match.
 count_dropped_lines() {
   local local_f="$1" result_f="$2" n
   n=$(comm -23 <(sort "$local_f") <(sort "$result_f") |
@@ -155,11 +140,8 @@ count_dropped_lines() {
   printf '%s' "${n:-0}"
 }
 
-# A conflict marker committed into a file CI itself loads off the branch. GitHub reads every
-# workflow file to decide what to run, so markers there leave it unparseable: the run GitHub starts
-# has ZERO jobs, a `failure` conclusion, and a display name that falls back to the file path — a red
-# naming no cause, replacing every check the workflow was to report. A conflict in one of these
-# paths keeps the LOCAL file instead, which is what keeps the branch's workflows parseable.
+# Markers in a file that CI loads off the branch break CI. A workflow file with markers runs with
+# ZERO jobs and a `failure` that names no cause. So a conflict in these paths keeps the LOCAL file.
 is_ci_loaded() {
   case "$1" in
   .github/workflows/* | .github/actions/* | .github/scripts/*) return 0 ;;
@@ -167,9 +149,8 @@ is_ci_loaded() {
   esac
 }
 
-# One conflict-report entry: the path, EXPLANATION, and the local→template diff.
-# The diff must be taken before any caller overwrites the local file. This writes the REPORT only;
-# each caller decides whether the path also joins CONFLICT_FILES or MARKERLESS_FILES.
+# One conflict-report entry: the path, EXPLANATION, and the local→template diff. Take the diff
+# before a caller overwrites the local file. Each caller decides which file list the path joins.
 record_diff_conflict() {
   local rel_path="$1" template_file="$2" explanation="$3" report="${4:-$CONFLICT_REPORT}" diff_rc=0
   {
@@ -181,10 +162,8 @@ record_diff_conflict() {
     echo "<summary>Diff (local → template)</summary>"
     echo ""
     echo '```diff'
-    # `awk`, not `head -500`: head stops reading at its limit, so a still-writing diff takes SIGPIPE
-    # and the pipeline exits 141 under `set -o pipefail`. diff exits 1 when the files differ, which
-    # is every call here; anything above that is a real fault and must not reach the report as an
-    # empty diff block.
+    # `awk`, not `head -500`: head stops early, so the diff takes SIGPIPE and pipefail reports
+    # 141. diff exits 1 on every call here; a higher code is a real fault, not an empty diff.
     diff -u "$rel_path" "$template_file" | awk 'NR <= 500' || diff_rc=$?
     if ((diff_rc > 1)); then
       echo "::error::template-sync: the diff of $rel_path failed (exit $diff_rc)." >&2
@@ -196,11 +175,10 @@ record_diff_conflict() {
   } >>"$report"
 }
 
-# A conflict in a file that CI loads writes no markers, and joins MARKERLESS_FILES, which the PR
-# body prints first. The report is its ONLY record, with the template's version as a diff.
+# A conflict in a file that CI loads writes no markers, so the report is its ONLY record.
 # INVARIANT: a markerless path never joins CONFLICT_FILES, the resolver's input. mergiraf returns
 # a marker-free file unchanged, and the resolver would score it DETERMINISTIC and arm auto-merge.
-# The entry goes in its OWN report file, which goes FIRST, ahead of the report's byte cap.
+# Its OWN report file goes FIRST, ahead of the report's byte cap.
 record_markerless_conflict() {
   local rel_path="$1" template_file="$2" explanation="$3"
   echo "$rel_path" >>"$MARKERLESS_FILES"
@@ -217,8 +195,6 @@ GitHub then reports a failure that names no cause. The sync keeps the local file
 Port the template's change by hand."
 }
 
-# Random sentinel suffix: prefer /proc uuid, fall back to uuidgen/$RANDOM for
-# stripped-down environments.
 random_token() {
   if [[ -r /proc/sys/kernel/random/uuid ]]; then
     cat /proc/sys/kernel/random/uuid
@@ -229,10 +205,9 @@ random_token() {
   fi
 }
 
-# Cap every field of the PR body, so the body stays under Linux's 128 KiB MAX_ARG_STRLEN.
-# peter-evans/create-pull-request gets `body:` as the INPUT_BODY env string, and one over the
-# limit makes execve fail with E2BIG. The cut lands on an entry boundary by byte count. It
-# never splits a UTF-8 sequence, a fence or a path, and it appends a pointer to the branch.
+# Cap every PR body field under Linux's 128 KiB MAX_ARG_STRLEN: create-pull-request gets `body:`
+# as one env string, and execve fails with E2BIG over the limit. The cut lands on an entry
+# boundary, never inside a UTF-8 sequence, a fence or a path. It appends a pointer to the branch.
 cap_body_field() {
   local content="$1" max="$2" note="$3" bytes cut
   bytes=$(printf '%s' "$content" | wc -c)
@@ -241,10 +216,8 @@ cap_body_field() {
     return
   fi
   cut=$(head -c "$max" <<<"$content")
-  # Trim back to the last separator, newline THEN space: the report and the changelog are
-  # newline-separated, while the path lists are ONE space-joined line, where a newline-only trim
-  # matches nothing and the tail becomes a fragment that still reads like a real path
-  # (`.github/workflows/c`). With no separator at all not one entry fits, so the note goes alone.
+  # Trim to the last newline, else the last space. A path list is ONE space-joined line, so a
+  # newline trim leaves a fragment that reads like a path. With no separator, only the note.
   if [[ "$cut" == *$'\n'* ]]; then
     cut="${cut%$'\n'*}"
   elif [[ "$cut" == *' '* ]]; then
@@ -255,8 +228,7 @@ cap_body_field() {
   printf '%s\n\n%s' "$cut" "$note"
 }
 
-# Random-suffixed sentinel so user-controlled content can't terminate the
-# GITHUB_OUTPUT block early.
+# A random sentinel stops user content from ending the GITHUB_OUTPUT block early.
 emit_multiline_output() {
   local key="$1" content="$2" sentinel
   sentinel="EOF_$(random_token)"
@@ -268,9 +240,9 @@ emit_multiline_output() {
 }
 
 # merge_file_clean RESULT BASE OTHER: 3-way merge RESULT in place; true on a clean merge.
-# git merge-file exits with the CONFLICT COUNT, and with 255 on a real failure, which kills
-# the sync. --diff3 writes the `||||||| base` section that mergiraf needs. Without it, each
-# conflict falls through to the paid model tier, and no sync auto-merges, with no red anywhere.
+# git merge-file exits with the conflict count, or 255 on a real failure, which kills the sync.
+# --diff3 writes the `||||||| base` section that mergiraf needs. Without it, every conflict goes
+# to the paid model tier and no sync auto-merges.
 merge_file_clean() {
   local rc=0
   git merge-file --diff3 -L "local" -L "base" -L "template" "$1" "$2" "$3" >/dev/null 2>&1 || rc=$?
@@ -281,9 +253,8 @@ merge_file_clean() {
   ((rc == 0))
 }
 
-# Resolve one file's sync outcome with a 3-way merge of the file at PREV_SHA (base), the
-# local file, and the template's HEAD. With no merge base, the file gets conflict markers
-# with both sides. A clean merge writes the result; a conflict writes markers.
+# Resolve one file with a 3-way merge of base (PREV_SHA), local, and template HEAD. A clean merge
+# writes the result; a conflict, or no merge base, writes markers.
 process_file() {
   local rel_path="$1"
   local template_file="_template/$rel_path"
@@ -291,11 +262,9 @@ process_file() {
   local parent_dir
   parent_dir=$(dirname "$rel_path")
 
-  # A path the child made a symlink, or one under a symlinked ancestor, is never written; checked
-  # before the mkdir below. The child may have made one deliberately — a dotfiles repo pointing
-  # `.claude/settings.json` at another repo it clones at runtime — and writing it goes wrong three
-  # ways: `cp` through a dangling link errors out, through a live one it escapes into the link
-  # target, and `mkdir -p` on a symlinked directory fails outright.
+  # Never write a path that is a symlink or sits under one (a dotfiles repo can link
+  # `.claude/settings.json` on purpose). `cp` errors through a dangling link or escapes through a
+  # live one, and `mkdir -p` fails on a symlinked directory. Check before the mkdir below.
   if [[ -L "$rel_path" ]]; then
     echo "Skipping symlink: $rel_path (local structure preserved)"
     return
@@ -418,11 +387,9 @@ process_file() {
   rm -f "$base_file" "$merge_result"
 }
 
-# With no common ancestor the merge runs against an EMPTY base, so a template file with no ancestor
-# can never silently replace the local one. The case is not exotic: a file developed here and later
-# ported upstream has no ancestor at the previously-synced template SHA, so copying the template
-# over it would delete every local change made since the port, with nothing in the diff to show a
-# merge was ever skipped.
+# With no common ancestor, merge against an EMPTY base, so a template file never silently replaces
+# the local one. A file made here and later ported upstream has no ancestor at PREV_SHA. A copy
+# would delete every local change, with nothing in the diff to show it.
 record_no_base_conflict() {
   local rel_path="$1" template_file="$2"
   if is_ci_loaded "$rel_path"; then
@@ -433,8 +400,8 @@ record_no_base_conflict() {
   : >"$empty_base"
   cp "$rel_path" "$merge_result"
   if merge_file_clean "$merge_result" "$empty_base" "$template_file"; then
-    # One side matches the empty base — an empty local file, or an empty template file — so the
-    # merge is clean and writes no markers. Taking the result would replace the local file unseen.
+    # One side is empty, so the merge is clean and writes no markers. Taking the result would
+    # replace the local file unseen.
     rm -f "$empty_base" "$merge_result"
     echo "CONFLICT (no base, local kept, no markers possible): $rel_path"
     record_markerless_conflict "$rel_path" "$template_file" \
@@ -453,18 +420,16 @@ Resolve them: keep local customizations, adopt template improvements."
   rm -f "$empty_base" "$merge_result"
 }
 
-# All file-mutating logic lives here so main()'s body is fully parsed before the call rewrites this
-# file — see SELF-MODIFICATION SAFETY in the header. Letting main() return and fall off the end is
-# NOT safe: bash reads the next line off disk and hits the rewritten bytes. `main "$@"; exit` on one
-# line would work too, but shfmt splits it back onto two, reintroducing the unsafe trailing read.
+# All file-mutating logic lives in main(); see SELF-MODIFICATION SAFETY in the header. A return
+# from main() is NOT safe, because bash reads the next line off disk. shfmt splits
+# `main "$@"; exit` onto two lines, so main() exits by itself.
 main() {
-  # Read space-separated env strings into arrays so loop sites can use "${arr[@]}".
   read -ra SYNC_PATHS <<<"${SYNC_PATHS:-}"
   read -ra EXCLUDE_PATHS <<<"${EXCLUDE_PATHS:-}"
   read -ra OPT_IN_PATHS <<<"${OPT_IN_PATHS:-}"
   : "${GITHUB_OUTPUT:?GITHUB_OUTPUT must be set}"
 
-  # Allow tests to point at alternative temp dirs.
+  # Tests set another work dir.
   WORK_DIR="${TEMPLATE_SYNC_WORK_DIR:-/tmp}"
   CONFLICT_FILES="$WORK_DIR/conflict_files.txt"
   CONFLICT_REPORT="$WORK_DIR/conflict_report.md"
@@ -488,13 +453,8 @@ main() {
   : >"$INERT_ENTRIES"
   : >"$DOWNGRADE_FILES"
   : >"$DOWNGRADE_REPORT"
-  # WORK_DIR persists between runs, so a stale list from an earlier run would
-  # otherwise feed the deleted-in-template scan below.
+  # WORK_DIR persists between runs, so clear the list the deleted-in-template scan reads.
   : >"$PREV_TEMPLATE_FILES"
-
-  #############################################
-  # Version tracking
-  #############################################
 
   TEMPLATE_SHA=$(git -C _template rev-parse HEAD)
   TEMPLATE_SHA_SHORT="${TEMPLATE_SHA:0:7}"
@@ -514,12 +474,8 @@ main() {
 
   echo "$TEMPLATE_SHA" >.template-version
 
-  #############################################
-  # Detect deleted files + process sync paths
-  #############################################
-
-  # A path counts as deleted only if it existed at PREV_SHA but not at template
-  # HEAD — avoids flagging project-specific files that were never in the template.
+  # Deleted means present at PREV_SHA and absent at template HEAD, so the scan skips a file that
+  # was never in the template.
   if [[ "$PREV_SHA" != "" ]]; then
     if ! git -C _template ls-tree -r --name-only "$PREV_SHA" 2>/dev/null >"$PREV_TEMPLATE_FILES"; then
       : >"$PREV_TEMPLATE_FILES" # PREV_SHA not in template history; treat as no prior files
@@ -560,12 +516,7 @@ main() {
   emit_attributed_changelog
   rm -rf _template
 
-  #############################################
-  # Set outputs
-  #############################################
-
-  # Capped per the cap_body_field invariant. Every path list the PR body prints takes the cap,
-  # because the body reaches create-pull-request as ONE environment string against one execve limit.
+  # Capped per the cap_body_field invariant: the whole PR body is ONE env string.
   if [[ -s "$AUTO_MERGED_FILES" ]]; then
     auto_merged=$(tr '\n' ' ' <"$AUTO_MERGED_FILES")
     capped_auto_merged="$(cap_body_field "$auto_merged" \
@@ -583,9 +534,8 @@ main() {
     emit_multiline_output "inert_entries" "$capped_inert"
   fi
 
-  # The loud counterpart to a silent downgrade: the PR body names these files so a
-  # reviewer reads them instead of trusting "auto-merged". Capped per the
-  # cap_body_field invariant; has_downgrades stays a single-line flag.
+  # The PR body names these files, so a reviewer reads them instead of trusting "auto-merged".
+  # Capped per the cap_body_field invariant; has_downgrades stays a single-line flag.
   if [[ -s "$DOWNGRADE_FILES" ]]; then
     downgrade=$(tr '\n' ' ' <"$DOWNGRADE_FILES")
     capped_downgrade="$(cap_body_field "$downgrade" \
@@ -612,10 +562,8 @@ main() {
 
   if [[ -s "$CONFLICT_FILES" || -s "$MARKERLESS_FILES" ]]; then
     echo "has_conflicts=true" >>"$GITHUB_OUTPUT"
-    # UNCAPPED, unlike every list above: conflict_files never reaches the PR body, so no execve
-    # limit applies to it. It is the resolver's input, and cap_body_field both drops paths and
-    # appends an English note — whose words template-sync-resolve.sh would split as paths and
-    # template-sync-push.sh would hand to `git add`.
+    # UNCAPPED: conflict_files is the resolver's input, not PR body text. The cap drops paths and
+    # appends an English note, whose words the resolve and push scripts would read as paths.
     if [[ -s "$CONFLICT_FILES" ]]; then
       conflicts=$(tr '\n' ' ' <"$CONFLICT_FILES")
       emit_multiline_output "conflict_files" "$conflicts"
@@ -627,8 +575,8 @@ main() {
         "… list truncated; see the report below.")"
       emit_multiline_output "markerless_files" "$capped_markerless"
     fi
-    # The kept-local entries take the cap first and the marker-bearing ones get what is left,
-    # so a cut never drops a kept-local entry while a marker-bearing one survives.
+    # Kept-local entries take the cap first, so a cut never drops one while a marker-bearing
+    # entry survives.
     report_cap="${CONFLICT_REPORT_MAX_BYTES:-40000}"
     kept_local_report="$(cat "$MARKERLESS_REPORT")"
     marked_report="$(cat "$CONFLICT_REPORT")"
@@ -648,8 +596,7 @@ main() {
   else
     echo "has_conflicts=false" >>"$GITHUB_OUTPUT"
   fi
-  # The retired .template-sync-conflicts sidecar: an earlier sync committed it into adopters that
-  # conflicted, and nothing writes or removes it any more. The branch's own markers are the record.
+  # Nothing writes .template-sync-conflicts; remove a copy that an adopter can still hold.
   rm -f .template-sync-conflicts
 
   # Capped per the cap_body_field invariant; has_deletions stays a single-line flag.

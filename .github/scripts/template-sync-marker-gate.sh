@@ -1,25 +1,12 @@
 #!/usr/bin/env bash
-# Refuse a template-sync branch that still carries conflict markers.
-#
-# PROBLEM CLASS — raw diff3 markers committed as if they were a resolution.
-# template-sync.sh writes `<<<<<<< local` … `>>>>>>> template` into the tree on
-# purpose: those markers are what the two resolver tiers read. But
-# create-pull-request commits that tree BEFORE either tier runs, so a file
-# neither tier settles reaches the branch with its markers intact. Nothing then
-# failed — template-sync-resolve.sh only warns about its `unresolved` set — so
-# the run stayed green while a marked bash library sat on the branch and the
-# consumer's own CI died on `<<<` as a syntax error.
-#
-# This gate restores every still-marked path to its pre-sync content and pushes
-# that, so the branch head carries no marker whatever the tiers managed. It then
-# exits 1, which reds the run. The marker text stays in the pull request body's
-# conflict report, which is where a human resolves it from.
+# Refuse a template-sync branch that still carries conflict markers. create-pull-request
+# commits BEFORE the resolver tiers run, so an unsettled file reaches the branch with its
+# markers. This gate restores each marked path to its pre-sync content, pushes, and exits 1.
 #
 # Env: BASE_SHA (the commit the sync branched from), GITHUB_TOKEN.
 set -euo pipefail
 
-# Read before the sources below, which need `jq` on PATH: a missing tool must
-# not stand in for a missing variable in the failure this script reports.
+# Before the sources: a missing `jq` must not hide a missing variable.
 : "${BASE_SHA:?BASE_SHA required}"
 : "${GITHUB_TOKEN:?GITHUB_TOKEN required}"
 
@@ -32,9 +19,7 @@ source "${LIB_DIR}/git-auth.bash"
 
 BRANCH="template-sync"
 
-# BASE_SHA decides what each marked file goes back to, and a path it cannot
-# resolve is DELETED below. An unreadable base would restore nothing and delete
-# everything, so refuse it here rather than acting on it.
+# A path that BASE_SHA lacks is DELETED below, so a bad base would delete every path.
 git rev-parse --verify --quiet "${BASE_SHA}^{commit}" >/dev/null || {
   echo "::error::template-sync-marker-gate: BASE_SHA ${BASE_SHA} is not a commit in this checkout."
   exit 1
@@ -44,14 +29,11 @@ git_auth_header "$GITHUB_TOKEN"
 git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-# The branch, not the workspace, is what a consumer checks out, so judge and
-# repair the branch. `-f` drops the edits the resolve step chose not to push.
+# Repair the branch that consumers check out; `-f` drops unpushed edits.
 timeout --kill-after=30 300 git fetch --no-tags origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
 git checkout -q -f -B "$BRANCH" "origin/${BRANCH}"
 
-# Command substitution, never `< <(…)`: a process substitution runs in a subshell whose exit
-# status the reading loop cannot see, so a scan that died would deliver an empty list and read
-# as a clean branch. Capturing the status is what makes a failed scan a failure.
+# Command substitution, not `< <(…)`: the loop cannot see a process substitution's exit status.
 scan_rc=0
 scan="$(committed_marker_paths "$BASE_SHA")" || scan_rc=$?
 [[ "$scan_rc" -eq 0 ]] || {
@@ -72,10 +54,7 @@ fi
 echo "Conflict markers committed on ${BRANCH}:"
 git grep -nE "$CONFLICT_MARKER_RE" -- "${marked[@]}"
 
-# A marked path always existed locally before the sync, because template-sync.sh
-# writes markers only where it found a local file. So the base copy is the state
-# the adopter had. A path the base lacks can only be one a resolver tier created,
-# and there is no earlier content to go back to.
+# A path that the base lacks came from a resolver tier and has no earlier content.
 for path in "${marked[@]}"; do
   if git cat-file -e "${BASE_SHA}:${path}" 2>/dev/null; then
     git checkout "$BASE_SHA" -- "$path"

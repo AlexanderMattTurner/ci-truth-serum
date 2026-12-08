@@ -1,22 +1,17 @@
 #!/usr/bin/env bash
-# Prove `merge=mergiraf` is LIVE in this checkout: that `git merge` really calls
-# the driver, not merely that the binary is installed somewhere.
+# Prove `merge=mergiraf` is LIVE in this checkout: `git merge` really calls the
+# driver, not only that the binary is installed.
 #
-# PROBLEM CLASS — an attribute naming a merge driver that nothing registered.
-# Git reports nothing when `merge.<name>.driver` is unset: it falls back to its
-# built-in line merge, so every pattern in .gitattributes can go inert without a
-# single red. install-mergiraf.sh's own probe runs `mergiraf solve` directly and
-# stays green through exactly that failure, and so does any test that installs
-# mergiraf itself before merging.
+# PROBLEM CLASS — an attribute names a merge driver that nothing registered. Git
+# then uses its line merge with no error, so .gitattributes goes inert. A probe
+# that runs `mergiraf solve` directly stays green through that failure.
 #
-# So: one conflicting fixture merged twice, in two scratch repositories that
-# differ only in the wiring. The control carries no .gitattributes and must
-# CONFLICT; the live one carries THIS repository's .gitattributes and the driver
-# this checkout registered, and must merge. A probe that passes both ways proves
-# nothing.
+# So one conflicting fixture is merged in two scratch repositories. The control has
+# no .gitattributes and must CONFLICT. The live one has THIS repository's
+# .gitattributes and registered driver, and must merge.
 #
-# .claude/hooks/session-setup.sh is what registers the driver in a session
-# checkout; .github/scripts/run-hook-lifecycle.sh runs this straight after it.
+# .claude/hooks/session-setup.sh registers the driver;
+# .github/scripts/run-hook-lifecycle.sh runs this probe after it.
 set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -41,11 +36,9 @@ driver="$(git -C "$repo_root" config --get merge.mergiraf.driver)" || driver=""
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-# An ADD/ADD conflict in one JSON object: each side inserts a different key at the same
-# point. The git line merge writes a conflict, and a syntax-aware merge keeps both keys.
-# `-b` names the initial branch, so init.defaultBranch does not matter. $1 is the scratch
-# directory, and $2 an optional .gitattributes to commit with the fixture. The fixture
-# stays on `ours`, so the caller merges `theirs`.
+# An ADD/ADD conflict: each side inserts a different key at the same point of one
+# JSON object. $1 is the scratch directory, $2 an optional .gitattributes to commit.
+# The fixture stays on `ours`, so the caller merges `theirs`.
 build_fixture() {
   local dir="$1" attributes_file="${2:-}"
   mkdir -p "$dir" # bare-mkdir-ok: the post-condition is checked on the next line
@@ -76,9 +69,7 @@ build_fixture() {
   git commit -q -a -m "ours adds a key"
 }
 
-# The control. No attributes, no driver — plain git, which must fail on this
-# fixture. A fixture git merges by itself would leave the live leg asserting
-# nothing, so a clean merge here is a red that says "pick a new fixture".
+# The control: plain git must conflict, or the live leg proves nothing.
 build_fixture "${work}/control"
 if git merge --no-edit theirs >/dev/null 2>&1; then
   echo "merge-driver-probe: plain git merged the fixture cleanly, so a pass below would" >&2
@@ -92,9 +83,8 @@ grep -q '^<<<<<<<' conflict.json || {
   exit 1
 }
 
-# The live leg. THIS repository's attributes file, not a fixture: a probe that
-# writes its own `*.json merge=mergiraf` line keeps passing after someone deletes
-# that line upstream.
+# The live leg uses THIS repository's attributes file, so a deleted
+# `*.json merge=mergiraf` line makes it fail.
 build_fixture "${work}/live" "$attributes"
 git config merge.mergiraf.name "mergiraf structured merge"
 git config merge.mergiraf.driver "$driver"
@@ -107,8 +97,7 @@ if ! git merge --no-edit theirs >/dev/null 2>&1; then
   exit 1
 fi
 
-# Resolved is not the same as merged: a driver that dropped one side exits 0 and
-# leaves no markers behind either.
+# A driver that dropped one side also exits 0 with no markers.
 merged="$(cat conflict.json)"
 [[ "$merged" != *'<<<<<<<'* &&
   "$merged" == *'"from_ours": 1'* &&

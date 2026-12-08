@@ -1,30 +1,11 @@
 #!/usr/bin/env bash
-# Resolve the reviewer threads Haiku judged addressed. Resolving ONLY — the
-# approval that clears the reviewer's hold once every thread is resolved lives in
-# approve-if-reviewer-hold-clear.sh, run as a separate always-on step so it fires
-# no matter WHO resolved the last thread (this run, a human, or a prior race).
+# Resolve the reviewer threads that Haiku judged addressed. A separate step,
+# approve-if-reviewer-hold-clear.sh, clears the hold whoever resolved the last thread.
 #
-# Flow:
-#   1. select-resolvable-threads.mjs turns (threads.json, verdicts.json) into
-#      resolve-list.jsonl: the {id, path, line, reason} of each thread to close.
-#   2. For each, RESOLVE the thread first and confirm it actually took, THEN post
-#      the short in-thread reply that records WHY it was auto-resolved — resolve
-#      before reply so a failed resolve never leaves a lying "Auto-resolved"
-#      comment on a still-open thread.
-#
-# Two tokens, on purpose:
-#   * The Actions GITHUB_TOKEN can REPLY to a review thread but NOT resolve one —
-#     resolveReviewThread returns "Resource not accessible by integration" for the
-#     app installation token even with pull-requests:write, so a resolve needs a
-#     PAT acting as a user (GH_RESOLVE_TOKEN).
-#   * The audit reply is posted with the ambient GH_TOKEN (the GITHUB_TOKEN) so it
-#     keeps the github-actions[bot] identity the rest of the reviewer machinery
-#     keys on.
-#
-# Env: GH_TOKEN (reply, GITHUB_TOKEN), GH_RESOLVE_TOKEN (resolve, a PAT with
-# pull-request write), PR_INPUT_DIR. (select-resolvable-threads.mjs reads the
-# threads/verdicts under PR_INPUT_DIR; the reply+resolve mutations act on thread
-# ids alone, so no owner/name/PR number is needed here.)
+# GH_RESOLVE_TOKEN (a PAT with pull-request write) resolves, because the Actions
+# GITHUB_TOKEN cannot. GH_TOKEN posts the reply as github-actions[bot], the identity
+# that the reviewer machinery keys on.
+# Env: GH_TOKEN, GH_RESOLVE_TOKEN, PR_INPUT_DIR (threads.json, verdicts.json).
 set -euo pipefail
 
 : "${PR_INPUT_DIR:?PR_INPUT_DIR required}"
@@ -41,8 +22,7 @@ if [[ "$count" -eq 0 ]]; then
   exit 0
 fi
 
-# SC2016: the `$id`/`$body` are GraphQL variables the query passes to `gh api`,
-# NOT shell expansions — single quotes keep them literal on purpose.
+# SC2016: `$id` and `$body` are GraphQL variables.
 # shellcheck disable=SC2016
 reply_mutation='mutation($id: ID!, $body: String!) {
   addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $id, body: $body}) { comment { id } }
@@ -59,16 +39,13 @@ while IFS= read -r line; do
   where="$(jq -r 'if .path then .path + (if .line then ":" + (.line|tostring) else "" end) else "(general)" end' <<<"$line")"
   reason="$(jq -r '.reason // ""' <<<"$line")"
 
-  # Resolve FIRST (via the PAT) and prove the post-condition — that the thread is
-  # actually resolved — before anything claims it was. Trusting the command's exit
-  # status alone is not enough: a 200 that failed to resolve (or a swallowed
-  # error) would otherwise read as success, so assert isResolved on the response.
+  # Resolve FIRST and assert isResolved, so a 200 that did not resolve fails. The reply
+  # comes after, so a failed resolve never leaves a false "Auto-resolved" comment.
   resp="$(GH_TOKEN="$GH_RESOLVE_TOKEN" gh api graphql -f query="$resolve_mutation" -f id="$id")" ||
     die "resolveReviewThread failed for ${where} (thread ${id}); the Actions GITHUB_TOKEN cannot resolve threads — set TEMPLATE_SYNC_TOKEN to a PAT with pull-request write"
   jq -e '.data.resolveReviewThread.thread.isResolved == true' <<<"$resp" >/dev/null ||
     die "resolveReviewThread returned without resolving ${where} (thread ${id}); response: ${resp}"
 
-  # Only now — the thread is provably resolved — post the audit reply that says so.
   body="✅ Auto-resolved: a later commit appears to address this. ${reason}
 
 <sub>Resolved by the automated review-thread resolver (Claude Haiku judged \`${where}\` addressed). Re-open the thread if this is wrong.</sub>"
