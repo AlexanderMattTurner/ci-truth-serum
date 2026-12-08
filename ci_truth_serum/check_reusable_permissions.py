@@ -3,9 +3,7 @@
 
 A job that runs `uses: ./.github/workflows/x.yaml` hands its `GITHUB_TOKEN` to
 the callee, which can lower the grant but never raise it. When a callee job
-declares a scope the caller does not hold, GitHub refuses to start the call, and
-the run fails. The error names the callee, so it points away from the file that
-must change.
+declares a scope the caller does not hold, GitHub refuses to start the call.
 
   - The requirement is the union of the callee's scopes: each job's own
     `permissions:` block, or the workflow-level block it inherits. A `uses:` job
@@ -102,10 +100,7 @@ def union(first: Grant, second: Grant) -> Grant:
 
 
 def _load(path: Path) -> object:
-    """A workflow's parsed document, or None when it cannot be read or parsed.
-
-    `main` scans a local callee too, and reports its parse failure there.
-    """
+    """A workflow's parsed document, or None when it cannot be read or parsed."""
     try:
         return yaml.load(path.read_text(encoding="utf-8"), Loader=_LineLoader)
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
@@ -150,9 +145,7 @@ def requirements(path: Path, seen: set[str] | None = None) -> Grant:
 
 def suppression(block: str) -> tuple[str | None, str | None]:
     """(reason, error) for the `# reusable-permissions-ok:` comment on a job BLOCK.
-
-    Both are None when the job carries no marker. A placeholder reason yields an
-    error. Only real comments on the key and direct-child lines count.
+    A placeholder reason yields an error.
     """
     details = []
     for line in _classification_text(block).splitlines():

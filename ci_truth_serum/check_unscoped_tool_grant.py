@@ -3,8 +3,7 @@
 
 - BARE TOOL NAME: a rule with no path is a whole-tool grant. It overrides the
   per-path check, so `--add-dir` confines nothing. A bare `Read` reads
-  `/proc/self/environ`, and a bare `Write` can rewrite a script that a later,
-  credentialed step runs.
+  `/proc/self/environ`.
 - INERT PATH RULE: path rules key only under `Read(<path>)` (for Read, Grep and
   Glob) and `Edit(<path>)` (for Edit, Write, MultiEdit and NotebookEdit). A
   rule such as `Write(<path>)` is never consulted, and the tool call is denied.

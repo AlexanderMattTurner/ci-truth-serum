@@ -5,10 +5,8 @@ With no concurrency block, each push to a PR starts a second full run and does
 not cancel the old one. A busy branch then stacks runs on a capped runner pool.
 `check_concurrency` judges a block only when one is present.
 
-The block may sit at the workflow level or on a job. A required-check workflow
-needs the job level, because a static workflow-level lock hangs the check (see
-check_static_concurrency). The check flags only the total absence of a block.
-A push, schedule or workflow_call workflow is exempt.
+The block may sit at the workflow level or on a job. The check flags only the
+total absence of a block. A push, schedule or workflow_call workflow is exempt.
 
 Opt out with "# concurrency-not-required" for a PR workflow that must queue
 and not cancel.

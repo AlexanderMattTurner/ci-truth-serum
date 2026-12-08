@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Flag a test-side shell function that SHADOWS a production PURE PREDICATE.
 
-A test may stub a function that has a side effect, such as `as_root`. A pure predicate has no side effect, so a test that redefines one tests
-its own copy. A `valid_host_port` stub with `^[0-9]+$` accepts the ports that
-the shipped `^[1-9][0-9]{0,4}$` rejects. Source the real definition instead.
+A pure predicate has no side effect, so a test that redefines one tests its own
+copy. A `valid_host_port` stub with `^[0-9]+$` accepts the ports that the
+shipped `^[1-9][0-9]{0,4}$` rejects. Source the real definition instead.
 
 - A TEST shell file is a tracked shell file that `is_test_path` accepts. Any
   other tracked shell file is PRODUCTION.

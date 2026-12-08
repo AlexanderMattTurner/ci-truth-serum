@@ -14,8 +14,9 @@ the event facts, so only a DEFINITELY-false verdict fires.
 
 GitHub requires the same checks of a queue batch as of a pull request. So when
 the repo uses a merge queue, a marked job that runs on a pull request must also
-run on ``merge_group``. The repo uses one when another workflow fires on both. Mergify sends no ``merge_group`` event, so this rule
-judges only the marked jobs.
+run on ``merge_group``. The repo uses one when another workflow fires on both.
+Mergify sends no ``merge_group`` event, so this rule judges only the marked
+jobs.
 
 Opt out per job with ``# event-scoped-ok: <reason>`` on or above the job.
 """
