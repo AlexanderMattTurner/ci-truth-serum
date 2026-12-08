@@ -1,10 +1,9 @@
 """The one place that says which checks this pack ships, and what each one is about.
 
-Every aggregated check has three pieces of metadata here: the tier that says how
+Every aggregated check has three pieces of metadata here. Its tier says how
 opinionated it is (``1`` honesty + identity, ``2`` opinionated, ``extras``
-off-theme), the file class it reads, and its TAGS — the defect it is about, such
-as ``security`` or ``concurrency``. A check carries as many tags as apply, so
-``check_token_fallback`` answers to both ``secrets`` and ``security``.
+off-theme). Its kind is the file class it reads. Its TAGS name the defects it is
+about, so ``check_token_fallback`` carries both ``secrets`` and ``security``.
 
 Tiers and tags are different axes on purpose. The tier says how much of your CI
 architecture the check assumes, so it decides whether the check can run at all.
@@ -17,9 +16,8 @@ row in the README table, which the tests pin.
 
 from typing import NamedTuple
 
-# Selector kinds: WORKFLOW takes no file arguments and finds its own input
-# (`.github/*`, a settings file, or `.pre-commit-config.yaml`);
-# the rest name the committed-file class a content lint should receive.
+# Selector kinds. WORKFLOW takes no file arguments and finds its own input, such
+# as `.github/*`. Each other kind names the file class that a content lint gets.
 WORKFLOW = "workflow"
 SHELL = "shell"
 PYTHON = "python"
@@ -29,28 +27,24 @@ SHELL_OR_WORKFLOW_YAML = "shell_or_workflow_yaml"
 MARKDOWN = "markdown"
 COMMENTED_CODE = "commented_code"
 PROSE_OR_COMMENTED_CODE = "prose_or_commented_code"
-# check_workflow_refs reads narration wherever it lives, and a workflow's own
-# `#` comments are one of the densest sources of sibling-workflow citations —
-# hence prose + commented code + YAML.
+# check_workflow_refs reads narration in prose, in code comments and in YAML,
+# because a workflow's own comments often cite a sibling workflow.
 REFERENCING_TEXT = "referencing_text"
-# check_drift_guards dispatches by extension: `.py` → AST marker pass, else → a
-# phrase pass. Its file class is therefore Python plus the JS/TS/shell suites that
-# carry copies-agree tests but no @pytest.mark.
+# check_drift_guards reads `.py` for markers and other suffixes for phrases. So it
+# reads Python and the JS/TS/shell suites that hold copies-agree tests.
 DRIFT = "drift"
 # check_replacement_expansion reads a call's argument list in two languages, so it
 # takes the source files of both: JS/TS (including JSX/TSX) and Python.
 JS_OR_PYTHON = "js_or_python"
-# check_relative_imports resolves a specifier the way Node's ESM loader does, so it
-# reads JS/TS and nothing else — a Python file has no relative module specifier.
+# check_relative_imports resolves a specifier as Node's ESM loader does, so it
+# reads only JS/TS.
 JS = "js"
-# check_conclusion_coverage asks one question of three surfaces, because the
-# defect is three copies of one answer drifting apart: a workflow expression, a
-# shell test, and a Python comparison.
+# check_conclusion_coverage asks one question of three surfaces: a workflow
+# expression, a shell test, and a Python comparison.
 SHELL_PYTHON_OR_WORKFLOW_YAML = "shell_python_or_workflow_yaml"
 
-# The closed tag vocabulary. Each value names the defect a check is about, never
-# the file it reads — the file class is the `kind` field, and a `shell` tag would
-# only restate it.
+# The closed tag vocabulary. Each value names the defect a check is about. The
+# `kind` field already names the file class it reads.
 HONESTY = "honesty"
 SUPPLY_CHAIN = "supply-chain"
 SECURITY = "security"

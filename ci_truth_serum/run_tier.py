@@ -2,43 +2,24 @@
 """
 Run every check in a ci-truth-serum tier under a single hook id.
 
-Consumers enable one aggregate — ``check-tier1`` / ``check-tier2`` /
-``check-extras`` — instead of listing each lint, so a check added to that tier
-later is picked up with no change to the consumer's ``.pre-commit-config.yaml``.
+A consumer enables one aggregate, such as ``check-tier1``, so a check added to the tier
+later runs with no change to the consumer's ``.pre-commit-config.yaml``.
 
-Each member runs exactly as its standalone hook would: the workflow lints
-self-discover ``.github/{workflows,actions}`` (the passed file list is ignored),
-and the content lints receive only the committed files of their kind (shell /
-python / Dockerfile), classified with ``identify`` — the same library pre-commit
-uses for its own ``types:`` filtering.
+Each member runs as its standalone hook does. A workflow lint finds its own input and
+ignores the file list. A content lint gets only the files of its kind, by ``identify``.
+A content lint with no file of its kind cannot run. The run names it on stderr, so a
+partial run does not read as a clean tier.
 
-A content lint with no file of its kind cannot run, and the run says so on
-stderr, naming each one. Pre-commit always passes the changed files, so this
-reports on a commit that touches only one language. It also catches the hand
-run: ``run_tier 1`` with no arguments still runs every workflow lint and exits
-0, which without the note reads as a clean tier rather than a partial one.
+A member gets its flags from ``.ci-truth-serum.toml`` and from ``--check-arg
+<check>=<flag>``. Repeat ``--check-arg`` to pass several flags, one token each.
 
-A member that takes flags gets them from ``.ci-truth-serum.toml`` (see
-``_cts_config``) and from ``--check-arg <check>=<flag>``, so a parameterised check
-stays inside its tier instead of being skipped and re-listed as its own hook.
-Repeat the flag to pass several; ``--wrapper=retry_cmd`` is one token, so a flag
-and its value need one ``--check-arg``.
+Five hooks are not aggregated, so a consumer enables each one on its own:
+  - ``check-stale-opt-out`` runs the covered checks again, so a tier would run them twice.
+  - ``check-absolute-symlinks`` is a shell hook, not a Python module.
+  - ``check-lockstep-pins`` and ``check-env-symmetry`` compare values that each repo sets.
+  - ``check-bash32-portability`` needs a ``files:`` that names the scripts for macOS.
 
-Five hooks are not aggregated. A consumer enables each one on its own:
-  * ``check-stale-opt-out`` runs the covered checks again, once for each file
-    that holds an opt-out, so an aggregate that held it would run them twice.
-  * ``check-absolute-symlinks`` is a ``language: script`` shell hook, not a
-    Python module, so it cannot run inside this Python aggregate.
-  * ``check-lockstep-pins`` and ``check-env-symmetry`` scan the whole tree and
-    take no file list. Every value they compare is per-repo, so a tier that
-    carried them would carry one repo's configuration for every consumer.
-  * ``check-bash32-portability`` judges every file it gets, so it needs the
-    consumer's own ``files:`` naming the scripts that run on macOS. The contract test in
-``tests/cts/test_run_tier.py`` asserts the registry stays in sync with
-``.pre-commit-hooks.yaml`` so a newly added hook can't silently escape its tier.
-
-The registry itself is ``ci_truth_serum/_cts_registry.py``, which also carries each
-check's tags. ``run_selection`` runs a selection over those tags.
+``tests/cts/test_run_tier.py`` keeps the registry in step with ``.pre-commit-hooks.yaml``.
 """
 
 import contextlib
@@ -85,9 +66,8 @@ from _cts_registry import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
 _COMMENT_TAGS = frozenset({"shell", "python", "javascript", "ts"})
 _PROSE_TAGS = frozenset({"markdown", "rst"})
 
-# check_conclusion_coverage's repository override. It is not a consumer, but a
-# commit that widens the declared set changes no consumer at all, so the check
-# has to SEE the file to know it must re-verify the tree.
+# check_conclusion_coverage's repository override. A commit can change only this
+# file, so the check must see it to know that it must verify the tree again.
 _CONCLUSION_CONFIG = re.compile(r"(?:^|/)\.github/conclusion-coverage\.ya?ml$")
 
 
@@ -130,12 +110,9 @@ def matches(path: str, kind: str) -> bool:
 def selected_files(kind: str, files: list[str]) -> list[str] | None:
     """The file arguments a KIND member receives, or None when it cannot run.
 
-    A workflow lint finds its own input (`.github/*`, a settings file, or the
-    pre-commit config) and ignores FILES, so it always runs and takes no
-    arguments. A content lint reads only what it is given, so with no committed
-    file of its kind it has nothing to scan. The caller must be able to tell that
-    case from a pass — they are the same exit code, and a run that reports one
-    as the other is the false green this pack exists to refuse.
+    A workflow lint finds its own input, so it always runs and takes no arguments.
+    None tells the caller that a content lint had nothing to scan. That case and a
+    pass have the same exit code.
     """
     if kind == WORKFLOW:
         return []
@@ -170,12 +147,8 @@ class TierRun(NamedTuple):
 def run_check(module: str, argv: list[str]) -> CheckRun:
     """Run one member as its own subprocess; return its exit code and output.
 
-    The output is captured rather than inherited because several members run at
-    once (see `run_whole_list`), and a member writes its findings as
-    `path:line: message` lines. Inherited streams would interleave those lines
-    between members, so a reader could not tell which check refused what.
-    Captured, the caller prints each member's output whole and in registry
-    order — the order a serial run produced.
+    Several members run at once, so the output is captured. The caller then
+    prints each member's output whole, in registry order.
     """
     done = subprocess.run(
         [sys.executable, "-m", f"ci_truth_serum.{module}", *argv],
@@ -188,10 +161,8 @@ def run_check(module: str, argv: list[str]) -> CheckRun:
 def workers() -> int:
     """How many members may run at once.
 
-    Each one is a subprocess, so the parent thread only waits on it. The bound
-    is the machine's cores: the consumer that hit its job's cap runs this on a
-    2-core runner, and one worker per core is what that machine can overlap. The
-    ceiling keeps a large build machine from starting ninety interpreters.
+    The bound is one worker per core. The ceiling stops a large machine from
+    starting ninety interpreters.
     """
     return max(1, min(os.cpu_count() or 1, 8))
 
@@ -202,10 +173,7 @@ def run_whole_list(
 ) -> int:
     """Run each whole-list MEMBER over the files of its kind, several at once.
 
-    These members are already isolated processes, so running them together
-    changes nothing about what any of them reads or reports. It is where the
-    remaining time is: 41 of the 90 checks self-discover `.github/` and take no
-    file list, so each one parses that tree again in its own interpreter.
+    Each member is its own process, so a parallel run changes no verdict.
     """
     if not members:
         return 0
@@ -219,11 +187,8 @@ def run_whole_list(
 
     rc = 0
     with ThreadPoolExecutor(max_workers=workers()) as pool:
-        # `map` yields in submission order, so what prints here is the registry
-        # order a serial run printed, whatever order the members finished in.
-        # Printed as each one yields rather than after the last: Actions cancels
-        # this job at its cap, and holding the output to the end would lose
-        # every finding already in hand — the case this runner exists for.
+        # `map` yields in registry order. Each run prints as it yields, so a job
+        # that Actions cancels at its cap keeps the findings already in hand.
         for run in pool.map(one, members):
             sys.stdout.buffer.write(run.stdout)
             sys.stderr.buffer.write(run.stderr)
@@ -237,22 +202,11 @@ def run_whole_list(
 def run_in_process(module: str, argv: list[str]) -> int:
     """Run one member inside THIS interpreter; return its exit code.
 
-    This is what makes a shared parse possible. `run_check` gives each member
-    its own interpreter, so nothing a member parsed can reach the next one. The
-    per-file pass below calls every member of a file in one process, where
-    `_cts_py_ast.parse_whole` and `_cts_bash_ast.parse` hand the second member
-    the tree the first one paid for.
-
-    The subprocess also gave failure isolation for free: a member that raised
-    printed its traceback and left the others to run. Keeping that is the one
-    recovery this except clause performs, and it re-raises nothing only because
-    the caller turns the status into a failed run. The traceback still prints,
-    so a raising member is as loud as it was.
+    In one process, the members of a file share one parse tree. A member that
+    raises prints its traceback and fails, and the other members still run.
     """
     try:
-        # Imported inside the boundary, not above it: a member whose module
-        # fails to import would otherwise escape and end the whole tier, where
-        # the subprocess it replaced recorded it as failed and let the rest run.
+        # The import is inside the boundary, so an import error fails only this member.
         check = importlib.import_module(f"ci_truth_serum.{module}")
         return check.main(argv)
     except SystemExit as stop:
@@ -262,19 +216,15 @@ def run_in_process(module: str, argv: list[str]) -> int:
         return 1
 
 
-# Below this many files the per-file pass stays in this process. A worker is a
-# fresh interpreter that imports the members before its first file, so on a
-# commit that touches a handful of files the start-up costs more than it saves.
+# Below this many files, the per-file pass stays in this process. A worker's
+# start-up costs more than it saves on a small commit.
 PARALLEL_MIN_FILES = 64
 
 
 class _Recorder(io.TextIOBase):
-    """A stand-in for `sys.stdout` or `sys.stderr` that logs every write, tagged
-    with the stream it was meant for, into one list shared by both streams.
-
-    One list, not two buffers: a member that writes to both streams wrote them in
-    an order, and a caller that merges the streams (pre-commit does) would see
-    that order change if the two were replayed one after the other."""
+    """A stand-in for `sys.stdout` or `sys.stderr` that logs each write, tagged
+    with its stream. Both streams share one list, so a caller that merges them
+    sees the original order."""
 
     def __init__(self, log: list[tuple[str, str]], stream: str, real: TextIO) -> None:
         super().__init__()
@@ -286,10 +236,8 @@ class _Recorder(io.TextIOBase):
         return True
 
     def write(self, text: str) -> int:
-        # The real stream would refuse text its encoding cannot carry, inside
-        # the member's own `print`, where `run_in_process` marks that member
-        # failed. Refusing here keeps that; the parent's replay must not be the
-        # first to find out, because there it would end the whole tier.
+        # Refuse text the real stream cannot encode here, in the member's own
+        # `print`. In the parent's replay, the error would end the whole tier.
         text.encode(self._real.encoding, self._real.errors or "strict")
         self._log.append((self._stream, text))
         return len(text)
@@ -311,10 +259,7 @@ def _run_files(
 ) -> int:
     """The per-file loop itself, in this process: every member of each file in
     turn. See `run_per_file` for why it is file-outer."""
-    # Each member's files were classified once already, in `run_members`. This
-    # tests membership against that answer rather than asking `matches` again
-    # per (file, member) — a second classification sweep is the duplicate work
-    # this runner exists to remove.
+    # `run_members` already classified each member's files, so reuse that answer.
     mine = {module: set(argv) for module, argv in members}
     rc = 0
     for path in files:
@@ -363,30 +308,17 @@ def run_per_file(
 ) -> int:
     """Run each per-file MEMBER over FILES, one FILE at a time; return the status.
 
-    The loop is file-outer on purpose. Member-outer, a member finishes the whole
-    tree before the next one starts, so a cache would have to hold every file's
-    tree at once — 1292 MB of them on a consumer with 2516 Python files. File-
-    outer, every member sees one file while it is the current one, so a cache of
-    a single entry is enough and the memory stays flat.
-
-    The files are cut into contiguous slices and each slice runs in a worker
-    process, `workers()` at a time. This loop is pure Python, so threads would
-    share one core; a process each is what uses the others. A slice keeps the
-    file-outer order inside it, and the parent replays each slice's output in
-    slice order, so both streams read exactly as one serial pass wrote them. A
-    worker that dies (a segfault in a parser) breaks the pool, and the exception
-    ends the tier: a member that did not finish never reads as a pass.
-
-    Only a member the registry marks `per_file` may come through here. See
-    `Check.per_file`.
+    The loop is file-outer, so a one-entry parse cache serves every member. Worker
+    processes run contiguous slices, and the parent replays each slice in order. A
+    worker that dies ends the tier, so no unfinished member reads as a pass. Only a
+    member that the registry marks `per_file` may come here.
     """
     wanted = {path for _module, argv in members for path in argv}
     files = [path for path in files if path in wanted]
     if len(files) < PARALLEL_MIN_FILES or workers() == 1:
         return _run_files(members, files, extra, seconds)
-    # More slices than workers, so a slice of large files does not leave the
-    # other workers idle at the end of the pass. Each slice carries only its own
-    # files in each member's list, so what a worker is sent stays slice-sized.
+    # More slices than workers, so one slice of large files does not leave the
+    # other workers idle at the end.
     chunks = _chunks(files, workers() * 4)
     shares = []
     for chunk in chunks:
@@ -402,10 +334,8 @@ def run_per_file(
         return _run_files(members, files, extra, seconds)
     with pool:
         runs = pool.map(_run_chunk, shares, chunks, [extra] * len(chunks), chunksize=1)
-        # `map` yields in submission order, so each slice prints as it lands and
-        # the slices print in file order. Each write replays as the same call on
-        # the same stream, and nothing here flushes, so a caller that merges the
-        # two streams sees them interleave as one serial pass left them.
+        # `map` yields in file order. Each write replays on its own stream with no
+        # flush, so merged streams interleave as one serial pass left them.
         for run in runs:
             for stream, text in run.writes:
                 (sys.stdout if stream == "stdout" else sys.stderr).write(text)
@@ -437,20 +367,12 @@ def run_members(
     files: list[str],
     extra: dict[str, list[str]] | None = None,
 ) -> TierRun:
-    """Run each (module, kind) member over FILES; return the exit code, the
-    members that had no file of their kind to scan, and each member's seconds.
+    """Run each (module, kind) member over FILES. Return the exit code, the
+    members with no file of their kind, and each member's seconds.
 
-    EXTRA maps a module to its flags (see `configured_flags`). They precede the
-    file arguments, which is where argparse wants them.
-
-    The second value is what separates a member that passed from one that never
-    ran: both leave exit code 0, and a caller that reports one as the other is
-    the false green this pack exists to refuse.
-
-    The third value is what names the member to cut. This runner is the whole
-    cost of the job that runs it, and that job is capped, so a reader who cannot
-    attribute the seconds re-measures them by hand against a consumer tree.
-    `report_seconds` prints them.
+    EXTRA maps a module to its flags, which go before the file arguments. The
+    second value tells a member that never ran from one that passed. The third
+    value names the slow member in a capped job.
     """
     extra = extra or {}
     rc = 0
@@ -458,11 +380,7 @@ def run_members(
     seconds: dict[str, float] = {}
     in_actions = os.environ.get("GITHUB_ACTIONS") == "true"
 
-    # A member with no file of its kind is unscanned whichever pass would have
-    # run it, so the two passes are split only after that question is answered.
-    # The classification is kept, not recomputed: `selected_files` answers both
-    # "can this member run at all" and "over which files", and both passes below
-    # take the second answer from here.
+    # Classify once, before the split. Both passes take their files from here.
     scannable: list[tuple[str, list[str]]] = []
     for module, kind in members:
         argv = selected_files(kind, files)
@@ -475,9 +393,8 @@ def run_members(
     whole_list = [(m, a) for m, a in scannable if m not in PER_FILE]
 
     if whole_list:
-        # Actions cancels the job at its cap mid-run, and a cancelled run reaches
-        # no line below. This marker is what names the members in flight when it
-        # died; several run at once, so it names the set rather than one member.
+        # A job that Actions cancels reaches no line below, so this marker names
+        # the members in flight.
         if in_actions:
             names = ", ".join(module for module, _ in whole_list)
             print(
@@ -506,12 +423,8 @@ def run_members(
 def report_seconds(seconds: dict[str, float], subject: str) -> None:
     """Name each member's seconds, slowest first, on stderr.
 
-    A whole-list member's figure is its own wall clock. A per-file member's is
-    the sum of its calls, over every worker the pass ran in, so it measures the
-    cores that member used and can exceed the tier's own wall clock.
-
-    Only under Actions, where the job log is where this is read. A hand run
-    reads its own wall clock.
+    A per-file member's figure sums its calls over every worker, so it can exceed
+    the tier's wall clock. The report prints only under Actions.
     """
     if not seconds or os.environ.get("GITHUB_ACTIONS") != "true":
         return
@@ -525,11 +438,8 @@ def report_unscanned(
 ) -> None:
     """Name the members that had no file of their kind, on stderr.
 
-    A member that never ran and a member that passed leave the same exit code,
-    so a run with no file arguments reads as clean while every content lint sat
-    out. SUBJECT names the set ("tier 1 checks"), RERUN is the command that
-    scans the whole tree — the remedy only an empty file list has, because a
-    caller who DID pass files has already scanned what they hold.
+    SUBJECT names the set ("tier 1 checks"). RERUN is the command that scans the
+    whole tree, which the note offers only for an empty file list.
     """
     if not unscanned:
         return
@@ -581,9 +491,8 @@ def main(argv: list[str] | None = None) -> None:
             extra.setdefault(module, []).append(flag)
             i += 2
         elif rest[i].startswith("--"):
-            # A misspelled flag must not become a filename. `--skp <name>` would
-            # otherwise pass two paths no member matches, and the tier would run
-            # with the check the caller meant to drop still in it.
+            # A misspelled flag such as `--skp <name>` must not become two paths,
+            # or the tier runs the check that the caller meant to drop.
             print(f"error: unknown option {rest[i]!r}", file=sys.stderr)
             raise SystemExit(2)
         else:

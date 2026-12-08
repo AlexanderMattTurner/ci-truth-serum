@@ -1,18 +1,12 @@
 #!/usr/bin/env python3
 """Sync a repo's branch-protection ruleset required checks to the workflows.
 
-`check-required-reporter` (the ci-truth-serum pre-commit hook) forces every
-`if: always()` reporter on a PR-triggered workflow to declare, in a greppable
-comment, whether it must be a required status check. This script is the apply
-half of that pair: it reads those annotations — the single source of truth —
-across EVERY job (cheap always-run linters carry the marker too, not just the
-reporters the hook polices), expands each one's `name:` over its own
-`strategy.matrix` into concrete check contexts (via the shared
-`_marked_jobs`, so the lint and the apply step can never read a different
-verdict from the same YAML), keeps only workflows that run on a pull request,
-names each reusable-workflow job `<caller> / <callee>` as GitHub does, and
-rewrites the repository ruleset's `required_status_checks` rule to exactly that set — creating that rule if the
-branch ruleset doesn't have one yet.
+`check-required-reporter` makes each `if: always()` reporter declare in a comment
+whether it is a required check. This script is the apply half. It reads those
+markers on every job of each workflow that runs on a pull request. It expands
+each `name:` over its `strategy.matrix`, and it names a reusable-workflow job
+`<caller> / <callee>`, as GitHub does. It then sets the ruleset's
+`required_status_checks` rule to exactly that set, and adds the rule if needed.
 
 Modes:
   --check   compute the desired set, diff it against the live ruleset, and exit
@@ -20,8 +14,8 @@ Modes:
   (default) PUT the ruleset so its required checks equal the desired set.
 
 The mutation path needs a token (`GH_TOKEN` / `GITHUB_TOKEN`) with
-`administration: write` on the repo; it fails loud if the token is missing or no
-single writable branch ruleset can be located.
+`administration: write` on the repo. It fails loud when the token is missing.
+It also fails loud when it finds no single writable branch ruleset.
 """
 
 import argparse
@@ -52,11 +46,8 @@ def github_request(method: str, url: str, token: str, body: dict | None = None) 
     """One authenticated GitHub REST call; returns the parsed JSON body ({} on 204).
 
     An HTTP error exits with the method, the endpoint, the status and GitHub's
-    own message, because the bare `HTTPError` traceback names none of them.
-    A WRITE that answers 403 or 404 also names the missing grant: GitHub hides
-    an admin endpoint the token may not write behind 404 rather than 403, so a
-    404 on the ruleset PUT that follows a successful GET of that same ruleset
-    is an under-scoped token, not a ruleset that went missing.
+    message. A WRITE that answers 403 or 404 also names the missing grant.
+    GitHub answers 404 for an admin endpoint that the token can read but not write.
     """
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method)
@@ -90,28 +81,16 @@ def find_branch_ruleset(
 ) -> int:
     """The id of the one branch ruleset to act on, or fail loud naming why not.
 
-    A repo can be covered by more than one branch ruleset targeting `main` — its
-    own repo-level ruleset plus an org-level ruleset inherited from the owning
-    organization. Both list under `GET /repos/{repo}/rulesets` with
-    `target == "branch"`, and both READ through `/repos/{repo}/rulesets/{id}`.
-    Only the repo-owned one WRITES there; an org ruleset lives on a different
-    endpoint and answers 404, which reads as a missing ruleset or an
-    under-scoped token. So `need_write` picks the pool: a caller that only
-    reads (a `--check` drift gate) may use an org-owned ruleset, and a caller
-    that writes may not. A listing that omits `source_type` is treated as
-    repo-owned, which is what a repository-only listing returns. Then
-    `_governing_default_branch` drops each candidate that guards another branch
-    and, among several, prefers the one that carries `rule_type`: the rule the
-    caller reads and writes.
+    The repository endpoint reads an org-level ruleset, but a write answers 404.
+    So a writer takes only a repo-owned ruleset, and a missing `source_type` means
+    repo-owned. A reader takes an org ruleset only when no repo-owned one exists.
     """
     rulesets = github_request("GET", f"{API_ROOT}/repos/{repo}/rulesets", token)
     branch = [r for r in rulesets if r.get("target") == "branch"]
     repo_owned = [
         r for r in branch if r.get("source_type", "Repository") == "Repository"
     ]
-    # A repo-owned ruleset is the right target for a read too: it is the one an
-    # apply run would write, so --check must gate the same ruleset. The wider
-    # branch list is a fallback for a read with nothing repo-owned to pick.
+    # --check reads the ruleset that an apply run would write.
     candidates = repo_owned if (need_write or repo_owned) else branch
     counts = (
         f"found {len(branch)} branch ruleset(s), {len(repo_owned)} of them "
@@ -157,16 +136,10 @@ def _governing_default_branch(
 ) -> list[dict]:
     """Narrow branch rulesets to the ones that can govern the default branch.
 
-    A repo can own several branch rulesets that guard different branches: one
-    protects `main`, and another locks a release or install branch. The rule a
-    caller syncs belongs to the one on the default branch, and writing it onto
-    the other leaves `main` ungated with no error. GitHub's rules-for-a-branch
-    endpoint names the ruleset behind each rule in force, so it answers which
-    candidates govern that branch. It lists ACTIVE rules only, so a candidate
-    that is not enforced is kept: GitHub cannot say which branch it targets,
-    and the caller reports its enforcement. When several remain, the one that
-    carries the caller's `rule_type` is the one it acts on. An empty result
-    stays empty, so the caller fails loud rather than guess.
+    A write to a ruleset on another branch would leave `main` ungated with no
+    error. GitHub's rules-for-a-branch endpoint names the ruleset of each ACTIVE
+    rule, so a candidate that is not enforced stays. Among several, the one that
+    carries `rule_type` wins. An empty result stays empty, so the caller fails loud.
     """
     default = github_request("GET", f"{API_ROOT}/repos/{repo}", token)["default_branch"]
     rules = _rules_in_force(repo, token, default)
@@ -184,10 +157,8 @@ def _governing_default_branch(
 def _find_checks_rule(ruleset: dict) -> dict | None:
     """The ruleset's required_status_checks rule, or None if it has none.
 
-    A branch ruleset can exist with no required_status_checks rule at all (the
-    repo protects the branch but requires no checks yet). That is not an error:
-    the apply path bootstraps the rule (see `apply_contexts`), and the read/diff
-    path treats a missing rule as an empty required set.
+    A missing rule is no error. The apply path adds the rule, and the diff path
+    reads an empty required set.
     """
     for rule in ruleset.get("rules", []):
         if rule.get("type") == "required_status_checks":
@@ -196,10 +167,9 @@ def _find_checks_rule(ruleset: dict) -> dict | None:
 
 
 def _new_checks_rule() -> dict:
-    """A fresh, empty required_status_checks rule to append when the ruleset has
-    none. `strict_required_status_checks_policy` is a required parameter for the
-    rule type; false = don't force the branch up to date before merging.
-    apply_contexts fills in the contexts before the PUT."""
+    """A fresh, empty required_status_checks rule for a ruleset that has none.
+    GitHub requires `strict_required_status_checks_policy`. False lets a branch
+    merge when it is behind."""
     return {
         "type": "required_status_checks",
         "parameters": {

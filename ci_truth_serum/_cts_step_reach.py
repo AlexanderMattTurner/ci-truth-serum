@@ -1,10 +1,9 @@
 """The shell a CI step really runs: its own `run:` body and the repo files it reaches.
 
-A lint that reads only the `run:` text misses everything a step does through a
-repository script. `run: bash .github/scripts/scan.sh` is one command on the
-page, and the download it causes can sit two files away. This module follows
-those edges on the bash grammar (`_cts_bash_ast`) and hands a caller every
-command that runs, each with the file it is written in.
+A lint that reads only the `run:` text misses what a step does through a script.
+`run: bash .github/scripts/scan.sh` is one command on the page. The download
+that it causes can sit two files away. This module follows those edges on the
+bash grammar. It gives a caller each command that runs, with its file.
 
 A NAMESPACE is one shell process: an entry script plus every file it sources.
 Functions and variables are shared across it. Three edges are followed:
@@ -62,10 +61,9 @@ from check_shell_source_declarations import (  # pylint: disable=wrong-import-po
 )
 from check_soft_timeout import _TIMEOUT_NAMES, _read_bound  # pylint: disable=wrong-import-position
 
-# The wrapper options that move the program to another directory before it
-# starts (`env -C sub`, `sudo -D sub`, and `sudo -i`, whose login shell starts
-# in the target user's home), so a relative script path names a file under
-# that directory, not under the one the walk knows.
+# The wrapper options that start the program in another directory, such as
+# `env -C sub`. `sudo -i` starts in the target user's home. A relative script
+# path then names a file under that directory.
 _CHANGES_DIRECTORY = {
     "env": frozenset({"-C", "--chdir"}),
     "sudo": frozenset({"-D", "--chdir", "-i", "--login"}),
@@ -105,9 +103,8 @@ _UV_VALUE_OPTIONS = frozenset(
 )
 
 
-# The commands that move the shell, and the nodes that run their own shell,
-# whose `cd` moves nothing outside them: bash runs each pipeline member in a
-# subshell.
+# The commands that move the shell, and the nodes that run their own shell. A
+# `cd` in such a node moves nothing outside it. Each pipeline member is a subshell.
 _DIRECTORY_CHANGERS = frozenset({"cd", "pushd", "popd"})
 _OWN_SHELL = frozenset(
     {"subshell", "command_substitution", "process_substitution", "pipeline"}
@@ -273,9 +270,9 @@ class Namespace:
             self.arrays.setdefault(name, []).append((command, unit))
 
     def _walk(self) -> None:
-        """Walk to a fixed point. A function a later-sourced file defines may be
-        called by a command walked before that file was read, so the words of
-        every executed command stay in MENTIONED until a definition appears."""
+        """Walk to a fixed point. A command can call a function that a file
+        sourced later defines. So each executed command's words stay in
+        MENTIONED until a definition appears."""
         pending = deque([(self.units[0].root, self.units[0])])
         mentioned: set[str] = set()
         walked: set[str] = set()
@@ -371,10 +368,9 @@ class Namespace:
         """NODE's value after expansion when the text fixes it, else None.
 
         The text fixes a literal, `${BASH_SOURCE[0]%/*}`, `$(dirname "$0")`,
-        `$(cd X && pwd)`, `$(git rev-parse --show-toplevel)`,
-        `$GITHUB_WORKSPACE`, `$GITHUB_ACTION_PATH`, a variable with one
-        assignment of those forms, and the default of `${X:-default}` when no
-        file assigns X and the step environment does not set it."""
+        `$(cd X && pwd)`, `$(git rev-parse --show-toplevel)`, `$GITHUB_WORKSPACE`
+        and `$GITHUB_ACTION_PATH`. It fixes a variable with one such assignment.
+        It fixes `${X:-default}` when no file and no step environment sets X."""
         key = (unit.path, node.id)
         if key not in self._values:
             self._values[key] = self._value(node, unit)
@@ -404,9 +400,8 @@ class Namespace:
         return None if None in values else "".join(values)  # type: ignore[arg-type]
 
     def _string(self, node: Node, unit: Unit) -> str | None:
-        """A `"…"` string. The grammar leaves a newline and a lone `$` out of
-        every child, so the literal text is read from the gaps between the
-        expansions, as `_cts_bash_ast._string_removed` reads it."""
+        """A `"…"` string. As in `_cts_bash_ast._string_removed`, the literal
+        text comes from the gaps between the expansions."""
         raw = node.text or b""
         base = node.start_byte
         pieces: list[str] = []
@@ -510,8 +505,7 @@ class Namespace:
 
     def array_items(self, name: str) -> list[str] | None:
         """The words the array NAME holds, when the text binds NAME once and
-        fixes each word: `NAME=(a b)`, or `read -a NAME <<<WORD`, which
-        splits WORD at blanks."""
+        fixes each word. `NAME=(a b)` binds it, and so does `read -a NAME <<<WORD`."""
         bindings = self.assignments.get(name, []) + self.arrays.get(name, [])
         if len(bindings) != 1:
             return None
@@ -529,8 +523,8 @@ class Namespace:
         return text.split() if text is not None else None
 
     def loop_items(self, name: str, node: Node) -> list[str] | None:
-        """The words `for NAME in WORDS` gives NAME at NODE, when NODE can see
-        one loop that binds NAME, nothing else sets it, and the text fixes each
+        """The words `for NAME in WORDS` gives NAME at NODE. NODE must see one
+        loop that binds NAME, nothing else may set it, and the text must fix each
         word. `"${ARRAY[@]}"` reads as the words of ARRAY."""
         # A loop in a function that declares NAME `local` binds nothing
         # outside that function's calls, and this walk does not follow calls.
@@ -578,12 +572,11 @@ class Namespace:
         return self._bodies[name]
 
     def directory_at(self, command: Node, unit: Unit) -> Path | None:
-        """The directory COMMAND in UNIT runs in: the step's, or the target of
-        the last `cd` before it when the text fixes that target. None when the
-        text does not fix it: a `cd` to a computed path, a `pushd` or `popd`,
-        a `cd` in a loop or in a branch that does not hold COMMAND, a `cd` in
-        a function body, calls of COMMAND's function that disagree, or a file
-        sourced at two lines."""
+        """The directory COMMAND in UNIT runs in: the step's, or the fixed target
+        of the last `cd` before it. The result is None for:
+        - a computed `cd`, a `pushd` or a `popd`;
+        - a `cd` in a loop, a function or another branch;
+        - calls that disagree, or a file sourced at two lines."""
         key = (unit.path, command.id)
         if key not in self._directories:
             self._directories[key] = self._directory_at(command, unit)
@@ -621,10 +614,9 @@ class Namespace:
 
     def _called_directory(self, links: list[tuple[Node, Unit]]) -> Path | None:
         """The directory a command in a function body runs in: the one every
-        call of that function runs in. None when the calls disagree, a word
-        other than a command name names the function (`trap f EXIT`, `retry
-        f`), the calls form a cycle, or a file on the way is sourced at two
-        lines."""
+        call of that function runs in. None when the calls disagree or form a
+        cycle, or when a file on the way is sourced at two lines. None also when
+        a word other than a command name names the function (`trap f EXIT`)."""
         if self._anchors.get(links[-1][1].path, ()) is None:
             return None
         name = next(
@@ -654,9 +646,9 @@ class Namespace:
         return found.pop() if len(found) == 1 else None
 
     def _links(self, node: Node, unit: Unit) -> list[tuple[Node, Unit]]:
-        """NODE in UNIT, then the `source` command that read UNIT, and so on
-        up to the file the namespace starts from, or to a file sourced at two
-        lines. A sourced file's commands run where that `source` runs."""
+        """NODE in UNIT, then the `source` command that read UNIT, and so on up
+        to the entry file or a file sourced at two lines. A sourced file's
+        commands run where that `source` runs."""
         links = [(node, unit)]
         while (anchor := self._anchors.get(unit.path)) is not None:
             node, unit = anchor
@@ -664,9 +656,8 @@ class Namespace:
         return links
 
     def _chain(self, links: list[tuple[Node, Unit]]) -> list[tuple[Node, Unit]] | None:
-        """LINKS, a command's `_links`, when they fix the line it runs at.
-        None when a link sits in a function body, which runs where it is
-        called, or a file on the way is sourced at two lines."""
+        """LINKS, a command's `_links`, when they fix the line it runs at. None
+        when a link sits in a function body or in a file sourced at two lines."""
         if self._anchors.get(links[-1][1].path, ()) is None:
             return None
         if any(_in_function(n, u.root) for n, u in links):
@@ -755,9 +746,9 @@ def _unordered(
 
 
 def _apart(scope: Node, below: Node, inside: Node | None) -> bool:
-    """True when SCOPE can run its child BELOW and skip INSIDE: two arms of an
-    `if` or a `case`, the right side of `&&` or `||` without INSIDE, or the
-    left side of `||` with INSIDE on its right."""
+    """True when SCOPE can run its child BELOW and skip INSIDE. That holds for two
+    arms of an `if` or a `case`, and for the right side of `&&` or `||` without
+    INSIDE. It holds for the left side of `||` with INSIDE on its right."""
     if scope.type == "list":
         operator, right = scope.children[1], scope.children[-1]
         if below == right:
@@ -808,8 +799,8 @@ def _precedes(first: list[tuple[Node, Unit]], second: list[tuple[Node, Unit]]) -
 
 
 class _Pending(NamedTuple):
-    """A unit the walk still has to read: HOPS from the `run:` body, in the
-    working directory CWD (None when the text does not fix it)."""
+    """A unit the walk still has to read, HOPS from the `run:` body. CWD is its
+    working directory, or None when the text does not fix it."""
 
     unit: Unit
     hops: int
@@ -877,9 +868,9 @@ def _uv_run_target(rest: list[str | None]) -> str | None:
 
 def _read_option(word: str, takes_value: frozenset[str]) -> tuple[set[str], bool]:
     """The options WORD spells, and whether the value of the last one is the
-    next word. A short cluster ends at the first letter that TAKES_VALUE
-    names, as getopt reads it: `-iu root` is `-i` and `-u root`, and in
-    `-uadmin` the letters after `-u` are its value."""
+    next word. As in getopt, a short cluster ends at the first letter that
+    TAKES_VALUE names. So `-iu root` is `-i` and `-u root`, and `-uadmin` is
+    `-u admin`."""
     if word.startswith("--"):
         name, joined, _ = word.partition("=")
         return {name}, not joined and name in takes_value
@@ -892,10 +883,9 @@ def _read_option(word: str, takes_value: frozenset[str]) -> tuple[set[str], bool
 
 
 def _launched(words: list[str | None]) -> list[str | None]:
-    """The words of the program WORDS run, after each wrapper in front of it:
-    `timeout --kill-after=30 900 bash x.sh` and `sudo -E bash x.sh` both run
-    `bash x.sh`. Each wrapper's own options go too, with the value of an option
-    that takes one. The result is [] when WORDS run nothing (`command -v`)."""
+    """The words of the program WORDS run, past each wrapper and its options.
+    `timeout --kill-after=30 900 bash x.sh` runs `bash x.sh`. The result is []
+    when WORDS run nothing (`command -v`)."""
     rest = list(words)
     while rest and rest[0] is not None:
         name = program_name(rest[0])
@@ -928,9 +918,8 @@ def _launched(words: list[str | None]) -> list[str | None]:
 
 
 def _shell_target(words: list[str | None]) -> str | None:
-    """The shell script WORDS run: the command word itself (`./x.sh`), or the
-    first script a shell is handed (`bash -e x.sh`), after any wrapper in front
-    of either. A `-c` hands the shell a string, so nothing after it is a file."""
+    """The shell script WORDS run, past any wrapper: the command word (`./x.sh`),
+    or the first script a shell gets (`bash -e x.sh`). Nothing after `-c` is a file."""
     words = _launched(words)
     if not words or words[0] is None:
         return None
@@ -990,7 +979,7 @@ _ONE_WORD = frozenset({"word", "string", "raw_string"})
 
 class _Bindings(NamedTuple):
     """What one parse tree binds. LOOPS holds (name, loop) for each
-    `for NAME in …`, ARRAYS holds (name, command) for each `read -a NAME`, and
+    `for NAME in …`. ARRAYS holds (name, command) for each `read -a NAME`.
     DEFAULTED holds each name read with a default (`${NAME:-d}`)."""
 
     loops: list[tuple[str, Node]]
@@ -1068,14 +1057,10 @@ def reach(
 ) -> Reach:
     """Every namespace and Python file the `run:` body SCRIPT reaches.
 
-    ACTION_DIR is the composite action the step comes from, so its
-    `$GITHUB_ACTION_PATH` and `${{ github.action_path }}` resolve.
-    WORKING_DIRECTORY is the step's `working-directory`, relative to the repo
-    root; None means the text does not fix it, so a relative path resolves to
-    nothing. ENVIRONMENT holds the names the step's `env:` sets, which every
-    process the step starts inherits. Only a name the walk reads with a
-    default (`${NAME:-default}`) changes a value, so the steps whose
-    environment sets none of those share one walk."""
+    ACTION_DIR is the step's composite action, for `$GITHUB_ACTION_PATH`.
+    WORKING_DIRECTORY is relative to the repo root, and None leaves a relative
+    path unresolved. ENVIRONMENT holds the names the step's `env:` sets. Only a
+    name read with a default changes a value, so steps that set none share a walk."""
     shared = _reach(script, repo_root, action_dir, working_directory, frozenset())
     relevant = environment & frozenset().union(
         *(namespace.defaulted for namespace in shared.namespaces)

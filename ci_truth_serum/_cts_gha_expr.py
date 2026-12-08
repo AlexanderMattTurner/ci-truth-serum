@@ -1,12 +1,11 @@
 """A parser for the GitHub Actions expression language — the text inside `${{ }}`.
 
-GitHub's grammar has literals (a single-quoted string with `''` as its escape,
-a number, `true`, `false`, `null`), property access (`a.b`, `a['b']`, `a.*`),
-function calls, parentheses, and the operators `!`, `<`, `<=`, `>`, `>=`, `==`,
-`!=`, `&&` and `||`. This module parses everything except the operators into a
-tree. An operator computes its value by GitHub's own coercion rules, which a
-lint must not re-implement, so `parse` raises `Unsupported` for an expression
-that holds one. A caller then treats that expression as a value it cannot know.
+GitHub's grammar has literals, such as a `'…'` string with `''` as its escape.
+It has property access (`a.b`, `a['b']`, `a.*`), function calls, parentheses, and
+the operators `!`, `<`, `<=`, `>`, `>=`, `==`, `!=`, `&&` and `||`. This module
+parses everything except the operators into a tree. An operator applies GitHub's
+own coercion rules, so `parse` raises `Unsupported` for an expression that
+holds one. A caller then treats that expression as a value it cannot know.
 Property access reads only from a name, so `fromJSON(x).version` raises too.
 
 Identifiers may hold `-` (`steps.pnpm-store.outputs.cache-primary-key`), which

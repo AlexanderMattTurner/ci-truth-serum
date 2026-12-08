@@ -1,9 +1,8 @@
 """The per-check flags a consumer writes once, in `.ci-truth-serum.toml`.
 
-A tier aggregate runs many checks under one hook id, so the hook's own `args:` cannot
-say which flag belongs to which check. ``--check-arg <check>=<flag>`` can, but a long
-list of them in `.pre-commit-config.yaml` is hard to read, and ``run_selection``
-takes no ``--check-arg`` at all. This file is the one place for those flags:
+A tier aggregate runs many checks under one hook id, so the hook's `args:` cannot
+say which flag belongs to which check. ``run_selection`` takes no ``--check-arg``.
+This file is the one place for those flags:
 
     [checks.check-flag-arity]
     args = ["--wrapper=retry_cmd"]
@@ -12,10 +11,9 @@ Each table under ``checks`` names one aggregated check, by its hook id or its mo
 name. Its ``args`` are the tokens the check receives before its file arguments, one
 token per item, in the order written. ``--check-arg`` flags follow them.
 
-The file is read from the directory the hook runs in, which pre-commit sets to the
-repository root. A missing file means no flags. Anything else that does not match
-this shape is an error: a misspelled check name or key would otherwise configure
-nothing, and the run would look configured.
+The file is read from the hook's directory, which pre-commit sets to the repository
+root. A missing file means no flags. Any other shape is an error, so a misspelled
+check name or key fails loud and is never ignored.
 """
 
 import sys

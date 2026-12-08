@@ -1,17 +1,12 @@
 """What a Python entry point imports, resolved the way `python3 script.py` does.
 
-PROBLEM CLASS — "which files on disk does this Python entry point need". A
-script run through the plain interpreter (no package, no virtualenv) reaches a
-sibling module through its own directory, and reaches any other module only
-through a directory it puts on `sys.path` itself. A caller that resolves
-imports against the repo root instead (the way `pytest` does) reads
-`from _lockfiles import x` as a third-party name and drops the file — the
-false negative `check_sparse_checkout_closure` exists to close.
+A script run by the plain interpreter reaches a sibling module through its own
+directory. It reaches any other module only through a directory that it puts on
+`sys.path`. A resolver from the repo root, as `pytest` uses, reads such a module
+as third-party and drops its file.
 
-The walk counts every import, including one inside a function body: the file
-must exist on disk whenever that code path runs. Nothing here imports or
-executes what it reads — parsing is enough, so a caller may run this against a
-tree with no dependencies installed.
+The walk counts every import, also one inside a function body. It only parses,
+so it runs on a tree with no dependencies installed.
 """
 
 import ast
@@ -29,14 +24,10 @@ _PY_INTERPRETER = re.compile(r"python[0-9.]*")
 def interpreter_scripts(words: Sequence[str | None]) -> list[str]:
     """The `.py` paths a command's WORDS hand to a Python interpreter.
 
-    The script is the first `.py` word AFTER the interpreter word, not the
-    next word: `python3 -I x.py` puts an option between the two. A `-m`
-    before it names a MODULE to run, so the `.py` that follows is that
-    module's own argument rather than a file the interpreter imports
-    (`python3 -m pytest tests/x.py` runs pytest). A `-c` ends the search the
-    same way: the interpreter runs the string after it, and a later `.py` word
-    is only an item in `sys.argv`. A word an expansion decides reads as None
-    and ends the search, since the text names no real file.
+    The script is the first `.py` word after the interpreter, as in
+    `python3 -I x.py`. A `-m` or a `-c` ends the search, because a later `.py`
+    is only an argument. A word that an expansion decides is None, and it also
+    ends the search.
     """
     found = []
     for index, word in enumerate(words):
@@ -71,9 +62,8 @@ def _fold_path(node: ast.expr, env: dict[str, Path], importer: Path) -> Path | N
             if isinstance(node.value, ast.Attribute) and node.value.attr == "parents"
             else None
         )
-        # Bounded at both ends by the folded directory's own depth: `parents`
-        # raises past it, so an index this cannot place drops the directory
-        # like any other expression it cannot read.
+        # `parents` raises past the directory's depth, so an index out of range
+        # drops the directory.
         if base and isinstance(index, ast.Constant) and type(index.value) is int:
             if 0 <= index.value < len(base.parents):
                 return base.parents[index.value]
@@ -128,11 +118,7 @@ def _is_sys_path_call(node: ast.expr) -> bool:
 def sys_path_roots(importer: Path) -> tuple[Path, ...]:
     """The directories IMPORTER itself puts on `sys.path`, in source order.
 
-    A plain-interpreter script reaches a module outside its own directory by
-    inserting that directory first, so a resolver that knows only the
-    siblings reads such a module as a third-party distribution and demands a
-    pin nobody can add. Pure in its argument (it reads only IMPORTER), which
-    is what makes the cache sound.
+    The function reads only IMPORTER, so the cache is sound.
     """
     tree = ast.parse(importer.read_text(encoding="utf-8"), filename=str(importer))
     env = path_bindings(tree, importer)
@@ -157,9 +143,7 @@ def path_bindings(tree: ast.Module, importer: Path) -> dict[str, Path]:
         if not isinstance(target, ast.Name):
             continue
         folded = _fold_path(statement.value, env, importer)
-        # A rebinding this cannot read CLEARS the name — leaving the earlier
-        # binding standing would resolve a later insert against a directory
-        # the current expression never named.
+        # An unreadable rebinding clears the name, so no stale directory stays.
         env.pop(target.id, None)
         if folded:
             env[target.id] = folded
@@ -169,9 +153,8 @@ def path_bindings(tree: ast.Module, importer: Path) -> dict[str, Path]:
 def local_files(name: str, search: tuple[Path, ...]) -> list[Path]:
     """NAME's files when the walk can reach it without installing a distribution.
 
-    SEARCH is the directory list to look in, nearest first. A package
-    resolves to every module under it, not just its `__init__.py`: an
-    importer reaching one submodule reaches whatever that submodule imports.
+    SEARCH is the directory list, nearest first. A package resolves to every
+    module under it, because one submodule can import any of them.
     """
     for parent in search:
         if (parent / f"{name}.py").is_file():
@@ -182,8 +165,7 @@ def local_files(name: str, search: tuple[Path, ...]) -> list[Path]:
 
 
 def _imported_names(path: Path) -> list[str]:
-    """The top-level module names PATH imports, including one inside a
-    function body — the interpreter must satisfy it whenever that path runs."""
+    """The top-level module names PATH imports, also inside a function body."""
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     names = []
     for node in ast.walk(tree):
@@ -200,13 +182,9 @@ def _imported_names(path: Path) -> list[str]:
 def walk_imports(roots: list[Path]) -> tuple[set[str], set[Path]]:
     """The non-stdlib top-level modules ROOTS import, and every file the walk read.
 
-    `sys.path` is one list per PROCESS, not one per module: whatever the
-    entry point inserts stays in effect for everything it imports, so the
-    search path accumulates as the walk runs rather than resetting per file.
-    A name unresolved early is retried once the path stops growing; what is
-    still unresolved then is a real third-party name — the walk's second
-    return value is what lets a caller confirm the walk followed a local
-    import rather than merely stopping.
+    `sys.path` is one list per PROCESS, so the search path grows as the walk
+    runs. The walk retries an unresolved name after the path stops growing. A
+    caller uses the set of files read to prove the walk followed a local import.
     """
     seen: set[Path] = set()
     search: list[Path] = []
