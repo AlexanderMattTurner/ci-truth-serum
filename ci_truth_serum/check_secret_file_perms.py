@@ -1,43 +1,16 @@
 #!/usr/bin/env python3
 """Flag a secret file created world-readable and only ``chmod``'d private AFTERWARD.
 
-A credential/secret file created with the process umask (typically 0644 —
-world-readable) and only tightened to 0600/0400 on a LATER line leaves a window
-between the create and the ``chmod`` in which a co-tenant on the host can read
-the secret. The correct idiom creates the file private from the start —
-``(umask 077; …)``, ``install -m 600 …``, an ``O_EXCL`` mode-0600 open, or a
-``printf … >file`` run under a standing ``umask 077`` — so no readable window
-exists.
+Between the create (usually 0644) and the ``chmod``, another user can read the
+secret. Create it private: ``(umask 077; …)`` or ``install -m 600``. The check
+flags a create when:
 
-The script is parsed with the real bash grammar (``_cts_bash_ast``). This lint's whole
-question is about ORDER and SCOPE — does a chmod follow this create, and does a
-``umask`` cover it? — and the grammar answers both as structure rather than as a
-line-distance proxy: "the next few statements" is the create's statement plus its
-siblings, and "this ``umask`` guards this create" is the two sharing a statement
-(the ``(umask 077; … >file)`` subshell) or the umask standing at file scope. A
-redirect's target is the ``file_redirect``'s destination, so nothing has to
-reconstruct which ``>`` opens a file and which is part of a ``2>&1``, and a
-create written inside a printed message or a heredoc body is not a command at all.
+- it writes a path that ``_SECRET_RE`` matches, through ``>``, ``>>``,
+  ``touch``, ``tee`` or ``install``;
+- no ``umask 0?77`` at file scope or in its own statement guards it;
+- a ``chmod 0?[46]00`` on that path follows within ``_LOOKAHEAD`` statements.
 
-The heuristic, kept deliberately narrow so the false-positive rate is ~zero:
-  * A CREATE writes a file at a SECRET-NAMED path — the target's text matches a
-    case-insensitive secret keyword (token, secret, cred, key, passwd, password,
-    npmrc, auth, pem, refresh, cookie, id_rsa) — via a ``>``/``>>`` redirect,
-    ``touch``, ``tee``, or ``install`` WITHOUT a private ``-m 0?[46]00`` mode.
-  * The create is UNGUARDED: no ``umask 0?77`` stands at file scope before it and
-    none shares its statement, and it is not an ``install -m 0?[46]00``.
-  * A VIOLATION is such an unguarded secret create FOLLOWED, within its own
-    statement or the next ``_LOOKAHEAD``, by a ``chmod 0?[46]00`` on the SAME
-    target path. The later-chmod is the strong signal that the author knew the
-    file must be private but created it readable first; requiring the
-    create+chmod PAIR on a secret-named path is what keeps this near
-    zero-false-positive. A create with no nearby chmod is NOT flagged — an
-    unguarded secret create that is never tightened is a different, non-decidable
-    class this lint does not attempt.
-  * EXEMPT: a create carrying ``# secret-perms-ok: <reason>`` (reason required)
-    on one of its own lines.
-
-Invoked by pre-commit with the changed shell files as arguments.
+Opt out with ``# secret-perms-ok: <reason>`` on the create's lines.
 """
 
 import re
@@ -69,9 +42,7 @@ MESSAGE = (
     f"O_EXCL 0600 open), or annotate `# {OPT_OUT}: <reason>`"
 )
 
-# A path token is secret-named when its text contains one of these (case-insensitive).
-# Substrings on purpose: `.credentials.json` matches `cred`, `gateway-key.pem`
-# matches both `key` and `pem`, `refresh-token` matches `refresh` and `token`.
+# Substrings on purpose: `.credentials.json` matches `cred`.
 _SECRET_RE = re.compile(
     r"token|secret|cred|key|passwd|password|npmrc|auth|pem|refresh|cookie|id_rsa",
     re.IGNORECASE,
@@ -91,8 +62,7 @@ _WRAPPERS = frozenset({"sudo", "doas", "command", "env", "exec", "nice", "time"}
 # Flags that consume the following token as their value, so it is not a path.
 _VALUE_FLAGS = frozenset({"-m", "--mode", "-o", "--owner", "-g", "--group", "-t"})
 
-# Redirect operators that OPEN a file: `>` truncates, `>>` appends, `&>`/`&>>`
-# send both streams to it. `>&` is a descriptor dup (`2>&1`) and opens nothing.
+# Redirect operators that OPEN a file. `>&` (`2>&1`) opens nothing.
 _WRITE_OPERATORS = frozenset({">", ">>", "&>", "&>>"})
 
 
@@ -145,9 +115,7 @@ def _redirect_target(redirect) -> str | None:
 
 
 def _install_targets(words: list[str]) -> list[str]:
-    """Path args of an ``install`` that is NOT a private create: a directory
-    install (``-d``) and one already setting a private ``-m 0?[46]00`` mode both
-    create nothing world-readable."""
+    """Path args of an ``install`` that is NOT ``-d`` or a private ``-m``."""
     mode = _mode_flag(words)
     directory = any(
         word.startswith("--directory") or (re.match(r"^-[a-zA-Z]*d", word))
@@ -160,12 +128,8 @@ def _install_targets(words: list[str]) -> list[str]:
 
 
 def _creates(root) -> list[tuple[object, list[str]]]:
-    """(node, secret-named paths it creates) for every create in ROOT.
-
-    Redirects are walked as themselves rather than through the command they
-    decorate, because a redirect can belong to a whole group
-    (``{ printf x; } > tokenfile``) where no single command owns it. Guarding
-    (umask, private install mode) is decided by the caller."""
+    """(node, secret-named paths it creates) for every create in ROOT. A
+    redirect is walked alone, as it can belong to a group (``{ …; } > f``)."""
     found: list[tuple[object, list[str]]] = []
     for redirect in iter_nodes(root, "file_redirect"):
         target = _redirect_target(redirect)
@@ -209,17 +173,15 @@ def _is_private_umask(command) -> bool:
 
 
 def _statement(node):
-    """The top-level statement NODE belongs to — the ancestor that is a direct
-    child of the program. This is the unit "the next few statements" counts."""
+    """The top-level statement NODE belongs to."""
     while node.parent is not None and node.parent.type != "program":
         node = node.parent
     return node
 
 
 def _guarded(create, umasks: list) -> bool:
-    """True when a ``umask 0?77`` covers CREATE: one standing at file scope
-    earlier in the script, or one sharing CREATE's statement — the
-    ``(umask 077; … >file)`` subshell, whose umask applies only inside it."""
+    """True when an earlier ``umask 0?77`` covers CREATE, at file scope or in
+    CREATE's own statement."""
     statement = _statement(create).id
     return any(
         umask.start_byte < create.start_byte
@@ -229,9 +191,8 @@ def _guarded(create, umasks: list) -> bool:
 
 
 def _window(create, statements: list) -> list:
-    """CREATE's own statement and the next ``_LOOKAHEAD`` — where a chmod is
-    close enough to read as tightening THIS create rather than as unrelated
-    later work."""
+    """CREATE's own statement and the next ``_LOOKAHEAD``, where a chmod
+    tightens THIS create."""
     statement = _statement(create).id
     index = next((i for i, node in enumerate(statements) if node.id == statement), None)
     return [] if index is None else statements[index : index + 1 + _LOOKAHEAD]
@@ -260,8 +221,7 @@ def violations(text: str) -> list[int]:
         if not tightened & set(targets):
             continue
         start = create.start_point[0] + 1
-        # The create's own lines carry the opt-out; a redirect can push its end
-        # past the command word's, so the span covers the whole statement.
+        # The span covers the whole statement, as a redirect can end it later.
         end = _statement(create).end_point[0] + 1
         if not annotated_near(lines, start, OPT_OUT, span_end=end, comments=said):
             hits.add(start)

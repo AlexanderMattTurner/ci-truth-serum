@@ -1,50 +1,23 @@
 #!/usr/bin/env python3
-"""
-Make every job a required check depends on run on every event that check gates.
+"""Make every job a required check depends on run on every event that check gates.
 
-GitHub counts a ``skipped`` check run as a satisfied required check. A job in a
-required check's ``needs`` closure whose ``if:`` shuts it off on some trigger
-event therefore lets the check report green on that event with none of its work
-done. The shape has two live instances: a required job whose own ``if:``
-excludes activity types its workflow fires on, and a ``decide`` job that skips
-in the merge queue while its ``always()`` reporter still reports there — the
-reporter reads the empty gate outputs as "nothing relevant changed" and passes
-the batch unexamined.
+GitHub counts a ``skipped`` check run as a satisfied required check. An ``if:``
+can shut off a job in a required check's ``needs`` closure on some event. The
+check then goes green there with none of its work done.
 
-For each job that carries ``# required-check: true`` (the same marker
-``check_required_reporter`` demands and ``sync_required_checks`` applies), this
-lint walks the job's transitive ``needs`` and evaluates each closure job's
-``if:`` against every (event, activity type) the workflow declares. Only the
-three events GitHub consults when it gates a merge are checked —
-``pull_request``, ``pull_request_target``, ``merge_group`` — because a
-``push``/``schedule``/``workflow_dispatch`` run's conclusion satisfies no
-required check, so a skip there cannot fail open.
+For each job marked ``# required-check: true``, or named in a ``.mergify.yml``
+``check-success=<name>``, the check walks the transitive ``needs``. It evaluates
+each ``if:`` on every (event, activity type) of ``pull_request``,
+``pull_request_target`` and ``merge_group`` that the workflow declares. Other
+events satisfy no required check. The evaluation is three-valued and binds only
+the event facts, so only a DEFINITELY-false verdict fires.
 
-Evaluation is three-valued. The ``if:`` expression is parsed with a
-recursive-descent parser over GitHub's documented expression grammar (no
-published Python parser exists for it). Only the event facts are bound:
-``github.event_name``, ``github.event.action``, and the ABSENT
-``github.event.pull_request`` of a merge-queue run, which GitHub reads as null.
-Every other context is unknown. Only a DEFINITELY-false verdict fires: a fork
-guard, a ``needs.decide.outputs.*`` gate, or a title-keyword condition
-evaluates to unknown and passes, which is what keeps the false-positive rate at
-zero on real trees.
+GitHub requires the same checks of a queue batch as of a pull request. So when
+the repo uses a merge queue, a marked job that runs on a pull request must also
+run on ``merge_group``. The repo uses one when another workflow fires on both. Mergify sends no ``merge_group`` event, so this rule
+judges only the marked jobs.
 
-A second rule covers a check that never runs in the merge queue at all. GitHub
-requires the same checks of a queue batch as of a pull request. So a marked job
-in a workflow that fires on a pull request but not on ``merge_group`` leaves the
-queue waiting for a context that never arrives. A lint cannot read the ruleset,
-so it reads the queue from the tree. The repo uses one when another workflow
-fires on both a pull request event and ``merge_group``. A workflow that fires on
-``merge_group`` alone can be a leg written before the queue is turned on, so it
-proves nothing.
-
-A job whose check a ``.mergify.yml`` queue rule names in ``check-success=<name>``
-is also a root of the closure. Mergify sends no ``merge_group`` event, so the
-second rule judges only the marked jobs.
-
-Opt out per job with ``# event-scoped-ok: <reason>`` on or above the job when
-the skip is deliberate and the reporter below it is honest about it.
+Opt out per job with ``# event-scoped-ok: <reason>`` on or above the job.
 """
 
 import json
@@ -77,10 +50,8 @@ REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
 
-# The events whose runs GitHub consults when it gates a merge. A skip on any
-# other event cannot satisfy (or fail) a required check, so exclusion there is
-# not a defect. workflow_call is unanalyzable per-file besides: its event_name
-# is the calling workflow's.
+# The events whose runs GitHub consults when it gates a merge. A workflow_call
+# run takes its event_name from the caller.
 GATING_EVENTS = ("pull_request", "pull_request_target", "merge_group")
 PR_EVENTS = frozenset({"pull_request", "pull_request_target"})
 
@@ -90,10 +61,8 @@ DEFAULT_TYPES = {
     "pull_request_target": ("opened", "synchronize", "reopened"),
 }
 
-# One token of GitHub's expression grammar. A path segment admits `.` parts,
-# `*` object filters, and `[...]` index steps so real contexts
-# (`github.event.commits[0].message`, `needs.*.result`) tokenize instead of
-# failing the whole expression.
+# One token of GitHub's expression grammar. A path admits `.`, `*` and `[...]`
+# steps (`github.event.commits[0].message`, `needs.*.result`).
 _TOKEN = re.compile(
     r"\s*(?:(?P<str>'(?:[^']|'')*')"
     r"|(?P<num>-?\d+(?:\.\d+)?)"
@@ -338,10 +307,8 @@ def _string_call(name: str, args: list, env: dict) -> object:
 def truth_of(node: tuple, env: dict) -> object:
     """True / False / _UNKNOWN for NODE as a job condition under ENV.
 
-    Unknown is contagious except where logic decides without it: False wins an
-    ``and``, True wins an ``or``. Status functions (always()/success()/…) and
-    every context ENV does not bind are unknown, so only an exclusion PROVABLE
-    from the event facts alone ever reaches a False verdict.
+    Unknown spreads, except that False wins an ``and`` and True wins an ``or``.
+    Status functions and every context ENV does not bind are unknown.
     """
     if node[0] == "or":
         left, right = truth_of(node[1], env), truth_of(node[2], env)
@@ -463,15 +430,8 @@ def check_file(
     """Return (line, message) for every closure job provably skipped on a
     gating event, and for every required job the merge queue never runs.
 
-    MERGE_QUEUE says whether the repo uses a merge queue. None reads it from
-    the workflow files beside PATH. MERGIFY holds the check names a Mergify
-    config gates on.
-
-    A file that cannot be parsed as YAML is itself reported as a violation
-    (line ``None``) rather than silently passed as clean — matching the sibling
-    workflow lints (check_required_reporter &c.). An ``if:`` this parser cannot
-    read is reported the same way: an unreadable condition on a required check's
-    dependency could hide exactly the exclusion this lint exists to see.
+    MERGE_QUEUE None reads the queue from the workflows beside PATH. MERGIFY
+    holds Mergify's gating check names. An unreadable file or ``if:`` is a finding.
     """
     text = path.read_text(encoding="utf-8")
     try:

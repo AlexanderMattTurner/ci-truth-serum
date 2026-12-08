@@ -1,73 +1,24 @@
 #!/usr/bin/env python3
 """A script run from a secondary checkout must not import a package nobody installed.
 
-PROBLEM CLASS — a job checks out a second tree beside its own with
-`actions/checkout` + `with.path:` (a pinned copy of the CI scripts, a tools
-repo), then runs a Node script out of it. That tree carries no `node_modules`:
-the job's install step, when it has one, ran against the main workspace, and a
-job with no install step has none at all. A bare import in that script
-(`import { parse } from "smol-toml"`) is then `ERR_MODULE_NOT_FOUND` the
-moment Node loads it. Nothing static sees it coming — the same file passes
-every lint and every test when it runs from the main tree, where the packages
-are installed.
+A job can check out a second tree with `actions/checkout` and `with.path:`, then
+run a Node script from it. That tree has no `node_modules`. So a bare import
+(`import { parse } from "smol-toml"`) fails with `ERR_MODULE_NOT_FOUND`, and it
+fails only on the runner.
 
-One worked case. A changelog gate ran
-`bash _ci_scripts/.github/scripts/pr/changelog-gate.sh`, a shell script whose
-last line is `exec node "$SCRIPTS/checks/changelog-fragment.mjs"`. The script
-imported `smol-toml`. The job checked out `_ci_scripts` from the default
-branch, set up `uv`, and installed nothing for Node. The required check went
-red on every pull request, and the log named a module nobody had removed.
+The check reads a job that checks out a tree with a literal `with.path:` and
+installs no Node dependencies. Each JavaScript or TypeScript file that the job
+runs from that tree must import only what the runtime resolves alone. That is a
+path, a `node:` builtin, a `#subpath`, deno's `npm:`, `jsr:` and URLs, or bun's
+`bun:`. The check follows:
 
-The rule. For each job that checks out a tree with a literal `with.path:` and
-INSTALLS NO NODE DEPENDENCIES anywhere in the job, every JavaScript or
-TypeScript file the job executes out of that tree is read through the
-ECMAScript grammar, and each static specifier the runtime cannot resolve on its
-own is a violation. A relative path, an absolute path, a `node:` builtin and a
-`#subpath` always resolve. The runner decides the rest: deno resolves `npm:`,
-`jsr:` and a URL through its own cache, and bun resolves `bun:`. A `require()`
-argument counts, and a TypeScript type-only import does not — the runtime
-erases it. Both conditions must hold: a job that runs `npm ci`, `pnpm install`,
-`yarn`, `bun install`, or uses `actions/setup-node`, `pnpm/action-setup` or
-`oven-sh/setup-bun`, has decided its own dependencies and is out of scope. A
-step with `if: false` never runs, so it neither executes a file nor installs.
+- `node`, `bun` or `tsx` on a file, or the file run directly;
+- one shell hop (`bash`, `sh`, `source`, `.`), which it parses in turn;
+- the tracked siblings that each file relative-imports, one level down.
 
-What counts as executing a file out of the tree, all read from the `run:`
-body's bash grammar rather than its text:
-
-  * `node <dir>/x.mjs`, `bun <dir>/x.ts`, `tsx <dir>/x.ts`, and the file run
-    directly (`<dir>/x.mjs`, `./<dir>/x.mjs`), through `exec`, `command`,
-    `env` or `corepack` in front.
-  * One shell hop: `bash <dir>/x.sh`, `sh`, `source`, `.`, or the script run
-    directly. That script is parsed in turn, and each `node`/`bun`/`tsx`
-    command in it names the JavaScript file. Its operand is usually built from
-    a variable (`"$SCRIPTS/checks/x.mjs"`), so the literal trailing path
-    segments are resolved against the shell script's own directory and its
-    ancestors, then against every tracked file by suffix. A second hop is not
-    followed. A shell script the bash grammar cannot read is reported, never
-    passed.
-  * The tracked siblings each of those files relative-imports, one level down.
-    The runtime loads a sibling while it loads the entrypoint.
-
-A step's `working-directory`, and the `defaults.run.working-directory` of its
-job or of the workflow, move where a relative operand starts.
-
-Blind spots, each deliberate:
-
-  * A `with.path:` or a script path that carries a `${{ }}` expression or a
-    shell expansion is decided at a level this cannot model, and is skipped.
-  * A checkout of ANOTHER repository (`with.repository:`) serves files this
-    tree does not hold, and is skipped. `repository: ${{ github.repository }}`
-    names this repository, so it is read.
-  * A dynamic `import(name)` with a computed argument has no static target.
-  * A `node_modules` directory committed into the tree would make the import
-    work; this check does not look for one.
-
-Opt out per step with `# allow-secondary-checkout-import: <reason>` on or
-above the step that runs the script, or on or above the checkout step whose
-tree it runs from. The reason is mandatory.
-
-Globs every workflow (a `path:` checkout lives only on a job's own
-`actions/checkout` step); the passed file list is ignored.
+It skips an expansion in a path, a checkout of another repository, and a step
+with `if: false`. Opt out with `# allow-secondary-checkout-import: <reason>` on
+or above the step or its checkout step. The check ignores the passed file list.
 """
 
 import argparse
@@ -188,10 +139,9 @@ _RUNNER_PREFIXES = {
 
 @dataclass(frozen=True)
 class Execution:
-    """One file a job runs out of a secondary checkout: the JOB, the checkout's
-    `with.path:` DIRECTORY, the tree-relative PATH of the file, the RUNNER that
-    runs it, the 1-based LINE of the step that runs it, and the CHECKOUT_LINE of
-    the checkout step."""
+    """One file a job runs out of a secondary checkout. DIRECTORY is the
+    checkout's `with.path:`, and PATH is relative to that tree. LINE is the
+    step's 1-based line, and CHECKOUT_LINE is the checkout step's."""
 
     job: str
     directory: str
@@ -212,13 +162,8 @@ def is_bare(specifier: str, runner: str = _DEFAULT_JS_RUNNER) -> bool:
 
 
 def _plain_words(command) -> list[str]:
-    """COMMAND's words with quotes and wrapper programs stripped, so the head is
-    the program that runs.
-
-    Each wrapper's own options go too, with the value of an option that takes
-    one: `command -p node x.mjs` and `nice -n 5 node x.mjs` both run node. An
-    empty list means the command runs no program at all.
-    """
+    """COMMAND's words without quotes, wrappers and wrapper options, so the head
+    is the program that runs. An empty list means it runs no program."""
     words = [unquote(word) for word in command_words(command)]
     while words and words[0].rsplit("/", 1)[-1] in _WRAPPERS:
         wrapper = words.pop(0).rsplit("/", 1)[-1]
@@ -348,10 +293,9 @@ def _at(word: str, working_directory: str) -> str:
 def _executed(
     run: str, directory: str, working_directory: str = ""
 ) -> list[tuple[str, str]]:
-    """Each (tree-relative path, runner) RUN executes out of DIRECTORY: a
-    JavaScript file handed to a runner or run directly, and a shell script handed
-    to a shell or run directly. The caller follows the shell script one hop. The
-    step runs in WORKING_DIRECTORY, so a relative operand starts there."""
+    """Each (tree-relative path, runner) RUN executes out of DIRECTORY, as a
+    JavaScript file or a shell script. A relative operand starts at
+    WORKING_DIRECTORY."""
     found: list[tuple[str, str]] = []
     for command in iter_nodes(parse_bash(run), "command"):
         words = _plain_words(command)
@@ -396,9 +340,8 @@ def _working_directory(
 
 def executions(text: str, workflow: Path) -> list[Execution] | None:
     """Every file a job in WORKFLOW's TEXT runs out of a secondary checkout
-    while installing no Node dependencies. None means the text is not readable
-    as YAML, which the caller reports: an empty list would be a clean pass over
-    a file this check never read."""
+    while it installs no Node dependencies. None means PyYAML cannot read the
+    text, and the caller reports it."""
     try:
         doc = yaml.load(text, Loader=LineLoader)
     except yaml.YAMLError:
@@ -447,11 +390,8 @@ def _literal_tail(word: str) -> str:
 
 
 def _resolve_tail(tail: str, script: str, files: frozenset[str]) -> str | None:
-    """The tracked file TAIL names when SCRIPT runs it: tried against SCRIPT's
-    own directory and each ancestor up to the root, then by suffix across the
-    whole tree. Each candidate is normalized, so a `..` segment walks up a
-    directory rather than becoming a path `git ls-files` never emits. A tail
-    that names several tracked files is ambiguous and resolves to none."""
+    """The tracked file TAIL names when SCRIPT runs it, or None. The lookup tries
+    SCRIPT's directory and each ancestor, then a unique suffix match."""
     if not tail:
         return None
     directory = script.rsplit("/", 1)[0] if "/" in script else ""
@@ -470,13 +410,7 @@ def scripts_run_by_shell(
     text: str, script: str, files: frozenset[str]
 ) -> list[tuple[str, str]]:
     """Each (tracked JavaScript file, runner) the shell SCRIPT with TEXT hands to
-    a runner.
-
-    Reads the bash grammar. A file the grammar cannot read raises
-    `UnparseableShellError`: tree-sitter recovers from an unparsed construct by
-    dropping later nodes, so an empty result would be a clean pass over a script
-    this never inspected.
-    """
+    a runner. An unreadable script raises `UnparseableShellError`."""
     assert_parseable(text)
     found: list[tuple[str, str]] = []
     for command in iter_nodes(parse_bash(text), "command"):
@@ -529,9 +463,8 @@ def _relative_closure(
 def javascript_files(
     execution: Execution, root: Path, files: frozenset[str]
 ) -> list[tuple[str, str]]:
-    """Each (tracked JavaScript file, runner) EXECUTION reaches: the file itself,
-    or the ones a shell script hands to a runner one hop down, plus the tracked
-    siblings each of those relative-imports."""
+    """Each (tracked JavaScript file, runner) EXECUTION reaches, with the
+    siblings that each one relative-imports."""
     path = execution.path
     if path not in files:
         return []
@@ -547,12 +480,8 @@ def bare_imports(
     source: str, path: str, runner: str = _DEFAULT_JS_RUNNER
 ) -> list[tuple[int, str]]:
     """Every (1-based line, specifier) in SOURCE that needs a package RUNNER
-    cannot resolve by itself.
-
-    A TypeScript type-only import is erased before the runtime resolves
-    anything, so it is out. A `require()` argument is in: CommonJS resolves it
-    through `node_modules` the same way an `import` does.
-    """
+    cannot resolve by itself. A `require()` counts, and a type-only import
+    does not."""
     imported = runtime_specifiers(source, path) + require_specifiers(source, path)
     return sorted((line, spec) for line, spec in imported if is_bare(spec, runner))
 
@@ -601,9 +530,7 @@ def main(argv: list[str] | None = None) -> int:
         for execution in found:
             if _excused(lines, said, execution):
                 continue
-            # The shell hop parses a tracked script with the same grammar. One
-            # past its size bound, and one the grammar cannot read, each fail
-            # loudly rather than reading as clean.
+            # A script that the grammar refuses on the shell hop is a finding.
             try:
                 scripts = javascript_files(execution, root, files)
             except (PathologicalInputError, UnparseableShellError) as err:

@@ -1,44 +1,22 @@
 #!/usr/bin/env python3
 """Ban an assembled string in a replacement position.
 
-``String.prototype.replace``/``replaceAll`` and ``re.sub``/``re.subn`` do not
-insert their replacement argument literally. Each one re-parses it for
-substitution patterns first: JavaScript expands ``$$``, ``$&``, ``$'``, "$`" and
-``$1``; Python expands ``\\1``, ``\\g<name>`` and the other backslash escapes. A
-replacement written as a literal at the call site is deliberate. A replacement
-ASSEMBLED from other values is not: whatever those values hold reaches the
-pattern parser, and one of these characters silently rewrites the output.
+``String.prototype.replace``/``replaceAll`` and ``re.sub``/``re.subn`` parse
+their replacement for patterns: JavaScript expands ``$$``, ``$&``, ``$'``, "$`"
+and ``$1``, and Python expands ``\\1`` and ``\\g<name>``. When the
+replacement is ASSEMBLED from other values, one of these characters in a value
+silently rewrites the output. A changelog fragment that quoted ``$'…'`` once
+copied the rest of CHANGELOG.md into a release section.
 
-The concrete failure this pack was built from: ``assemble-changelog.mjs`` inserted
-a release section with ``changelog.replace(MARKER, `${MARKER}\\n\\n${body}`)``. One
-changelog fragment quoted a shell ``$'…'`` string. In a replacement, ``$'`` means
-"the text after the match", so the assembler copied the rest of CHANGELOG.md into
-the middle of the new section. The release PR that carried it could not pass any
-markdown lint, and the release stopped.
+Fix it with a FUNCTION replacer, which inserts its return value verbatim:
+``replace(marker, () => insert)`` or ``re.sub(pattern, lambda _: insert, text)``.
 
-The fix is a FUNCTION replacer, which inserts its return value verbatim:
-``replace(marker, () => insert)`` in JavaScript, ``re.sub(pattern, lambda _:
-insert, text)`` in Python.
-
-Scope is deliberately NARROW, so a finding is always a real one:
-
-- The replacement must be a string this file builds — a template literal with an
-  interpolation, an f-string, or a concatenation with a string literal in it.
-- A name counts when the same file binds it to one of those. A name bound
-  somewhere this file cannot see stays clean: in both languages a replacement may
-  legitimately BE a function, and nothing here can tell the two apart.
-- A plain literal is never reported. The author can read every character of it.
-
-A call that must pass an assembled string (the replacement is known to hold no
-pattern character, or the expansion is the point) opts out with a same-line or
-immediately-preceding-line ``allow-replacement-expansion: <reason>`` comment.
-
-Structure is read with each language's own grammar — ``_cts_js_ast`` (tree-sitter)
-and ``_cts_py_ast`` (stdlib ``ast``) — never with a text scan, per
-``.claude/rules/shell-lint-parsing.md``. "Is this argument the replacement?" and
-"does this template interpolate?" are questions about the tree.
-
-Invoked by pre-commit with the staged JavaScript/TypeScript/Python files.
+The check flags a template literal with an interpolation, an f-string, a
+``%``/``format``/``join`` result, or a concatenation with a string literal. It
+also flags a name that the same file binds to one of those. A plain literal
+passes, and so does a name bound elsewhere, because it may be a function.
+Opt out with ``allow-replacement-expansion: <reason>`` on the line or the line
+above.
 """
 
 import ast
@@ -46,8 +24,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-# `iter_nodes` walks any tree-sitter tree, whichever grammar built it — the same
-# reason `_cts_comments` reaches into `_cts_bash_ast` for it.
+# `iter_nodes` walks any tree-sitter tree, whichever grammar built it.
 from _cts_bash_ast import iter_nodes  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_js_ast import is_js_source, parse  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import (
@@ -70,9 +47,8 @@ MESSAGE = (
 
 # The JavaScript methods whose SECOND argument is the replacement.
 _JS_METHODS = frozenset({"replace", "replaceAll"})
-# The `re` substitution functions, and where the replacement sits in a positional
-# call: `re.sub(pattern, repl, string)` holds it second, a compiled pattern's
-# `pattern.sub(repl, string)` first. Both spellings reach the same code in CPython.
+# The `re` substitution functions. `re.sub(pattern, repl, string)` holds the
+# replacement second, and `pattern.sub(repl, string)` holds it first.
 _RE_FUNCS = frozenset({"sub", "subn"})
 _MODULE_POSITION = 1
 _METHOD_POSITION = 0
@@ -82,11 +58,8 @@ _METHOD_POSITION = 0
 def _js_assembled(node) -> bool:
     """True when NODE builds a string out of other values.
 
-    A template literal qualifies only when it INTERPOLATES: `` `plain` `` is a
-    literal the author reads in full, `` `a${b}` `` carries whatever `b` holds
-    into the pattern parser. A `+` chain qualifies when a string literal or a
-    template sits anywhere in it, which is what makes the result a string rather
-    than a number."""
+    A template literal qualifies when it INTERPOLATES. A `+` chain qualifies
+    when a string literal or a template sits anywhere in it."""
     if node.type == "template_string":
         return any(iter_nodes(node, "template_substitution"))
     if node.type == "binary_expression":
@@ -102,10 +75,8 @@ def _js_assembled(node) -> bool:
 def _js_literal_only(node) -> bool:
     """True when NODE is a literal string, or a `+` chain of nothing else.
 
-    `"a" + "b"` is one literal the author split over two tokens. The walk
-    RECURSES, because a chain nests to the left: in `("a" + b) + "c"` the outer
-    node's own children are a group and a literal, and only the inner one carries
-    the name that makes the whole expression an assembly."""
+    The walk RECURSES, because in `("a" + b) + "c"` only the inner node holds
+    the name."""
     if node.type == "string":
         return True
     if node.type == "template_string":
@@ -118,10 +89,8 @@ def _js_literal_only(node) -> bool:
 def _js_assembled_names(root) -> set[str]:
     """Every identifier this file binds to an assembled string.
 
-    Both binding forms: a declaration (`const insert = `…${x}`;`) and a plain
-    assignment (`insert = …`). One level only — a name bound to another name is
-    not followed, because the second hop is where a function reference becomes
-    indistinguishable from a string."""
+    It reads a declaration and a plain assignment, one hop only. A second hop
+    cannot tell a function reference from a string."""
     names = set()
     for node in iter_nodes(root, "variable_declarator", "assignment_expression"):
         target = node.child_by_field_name("name") or node.child_by_field_name("left")
@@ -175,8 +144,7 @@ def _py_assembled(node: ast.expr) -> bool:
 
 
 def _py_has_str_leaf(node: ast.expr) -> bool:
-    """True when a `+`/`%` chain has a string somewhere in it, which is what makes
-    the whole expression a string rather than a number."""
+    """True when a `+`/`%` chain has a string somewhere in it."""
     if isinstance(node, ast.JoinedStr):
         return True
     if isinstance(node, ast.Constant):
@@ -187,10 +155,7 @@ def _py_has_str_leaf(node: ast.expr) -> bool:
 
 
 def _py_literal_only(node: ast.expr) -> bool:
-    """True when NODE is a constant, or a `+`/`%` chain of nothing else — the
-    author reads every character of it. The walk RECURSES for the reason
-    ``_js_literal_only`` gives: the chain nests, and only an inner node carries
-    the name that makes the whole expression an assembly."""
+    """True when NODE is a constant, or a `+`/`%` chain of nothing else."""
     if isinstance(node, ast.Constant):
         return True
     if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
@@ -199,8 +164,7 @@ def _py_literal_only(node: ast.expr) -> bool:
 
 
 def _py_assembled_names(tree: ast.Module) -> set[str]:
-    """Every plain name this module binds to an assembled string (see
-    ``_js_assembled_names`` for why the walk stops at one hop)."""
+    """Every plain name this module binds to an assembled string, one hop only."""
     names = set()
     for node in walk(tree):
         if isinstance(node, ast.Assign):
@@ -240,13 +204,8 @@ def _repl_argument(
     compiled: set[str],
 ) -> ast.expr | None:
     """The replacement argument of a substitution call, or None when NODE is not
-    one.
-
-    Three spellings, all the same call: the module function however it is imported
-    (``re.sub``, an aliased ``x.sub``, a bare ``sub`` from ``from re import sub``),
-    and a compiled pattern's method. MODULES/FUNCTIONS come from ``re_bindings``;
-    COMPILED names the module's own ``re.compile`` results, which is what tells
-    ``PATTERN.sub`` apart from any other object's ``.sub``."""
+    one. MODULES/FUNCTIONS come from ``re_bindings``, and COMPILED names the
+    module's own ``re.compile`` results."""
     dotted = (name_of(node.func) or "").split(".")
     if re_call_target(node.func, modules, functions, _RE_FUNCS) is not None:
         position = _MODULE_POSITION
@@ -284,11 +243,8 @@ def violations(text: str, path: str) -> list[int]:
     """1-based lines in TEXT that pass an assembled replacement, without an
     opt-out. PATH picks the grammar; a path of neither language has none.
 
-    Each language brings its own line enumeration, because each parser counts
-    line endings its own way. ``trees`` normalizes CR and CRLF first and reports
-    against that, which is what ``lines`` reproduces. tree-sitter parses the raw
-    bytes and breaks on ``\\n`` alone. Enumerating either one with the other's
-    rule slides the annotation lookup onto the wrong line.
+    ``source_lines`` counts lines the way PATH's parser does, so the opt-out
+    lookup lands on the right line.
     """
     if is_js_source(path):
         hits = _js_violations(text, path)

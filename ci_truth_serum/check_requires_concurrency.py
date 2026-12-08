@@ -1,36 +1,17 @@
 #!/usr/bin/env python3
-"""
-Require a concurrency block on every pull_request(_target)-triggered workflow.
+"""Require a concurrency block on every pull_request(_target)-triggered workflow.
 
-The sibling `check_concurrency` lint validates a concurrency block *if one is
-present* (it must set cancel-in-progress); it never fires when the block is
-absent entirely. That is the exact gap that lets a PR workflow ship with no
-concurrency control at all: every new push to the PR then starts a *second*
-full run instead of cancelling the superseded one, so a busy branch stacks runs
-and starves a shared, capped runner pool. This lint closes that gap — a
-PR-triggered workflow must declare concurrency *somewhere*.
+With no concurrency block, each push to a PR starts a second full run and does
+not cancel the old one. A busy branch then stacks runs on a capped runner pool.
+`check_concurrency` judges a block only when one is present.
 
-"Somewhere" is deliberate: the concurrency block may sit at the workflow level
-(the common `group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}`
-house block) OR on a job. Job-level is not a loophole — it is the doctrine-
-mandated shape for a required-check workflow that needs serialization, because a
-*static* workflow-level lock on a required check hangs it at "Expected —
-Waiting" (see check_static_concurrency). So both placements satisfy this rule.
+The block may sit at the workflow level or on a job. A required-check workflow
+needs the job level, because a static workflow-level lock hangs the check (see
+check_static_concurrency). The check flags only the total absence of a block.
+A push, schedule or workflow_call workflow is exempt.
 
-Scope and non-goals:
-  - Only pull_request / pull_request_target triggers are required to have it —
-    those are the ones that fan out per-push-per-PR and drive the starvation.
-    A push-only / schedule-only / workflow_call workflow is exempt (a reusable
-    workflow inherits its caller's concurrency; a scheduled one does not stack
-    per PR).
-  - This catches the *total absence* of concurrency, not partial coverage: a
-    workflow with a block on one job but an uncontrolled matrix on another still
-    passes. Requiring per-job coverage would false-positive on the routine
-    decide/reporter jobs that the workflow-level block already covers.
-
-Opt out with a "# concurrency-not-required" comment for a PR workflow that
-deliberately wants queue-don't-cancel (rare — that is the starvation behavior).
-This lint is opinionated (Tier 2).
+Opt out with "# concurrency-not-required" for a PR workflow that must queue
+and not cancel.
 """
 
 import re
@@ -50,11 +31,8 @@ WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 
 
 def _is_pr_triggered(triggers: object) -> bool:
-    """True if a workflow's parsed `on:` value declares a pull_request trigger.
-
-    Handles every `on:` spelling: a scalar (`on: pull_request`), a list
-    (`on: [pull_request, push]`), and a mapping (`on:\n  pull_request:`).
-    """
+    """True if a workflow's parsed `on:` value, as a scalar, a list or a mapping,
+    declares a pull_request trigger."""
     if isinstance(triggers, str):
         return triggers in PR_TRIGGERS
     if isinstance(triggers, list):
@@ -91,10 +69,7 @@ def _trigger_line(text: str) -> int:
 
 def check_file(path: Path) -> tuple[int | None, str] | None:
     """Return (line, message) if a PR-triggered workflow declares no concurrency.
-
-    A file that cannot be parsed as YAML is itself reported as a violation
-    (line ``None``) rather than silently passed as clean — matching the sibling
-    workflow lints (check_workflow_pipefail &c.)."""
+    A file that PyYAML cannot parse is a finding at line ``None``."""
     text = path.read_text(encoding="utf-8")
     try:
         doc = safe_load(text)

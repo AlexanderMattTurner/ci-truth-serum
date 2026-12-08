@@ -1,37 +1,20 @@
 #!/usr/bin/env python3
-"""
-Make a draft-gated workflow fire again when the pull request leaves draft.
+"""Make a draft-gated workflow fire again when the pull request leaves draft.
 
-PROBLEM CLASS — work a pipeline defers is work the pipeline must fire again to
-do.
+GitHub delivers "the pull request left draft" as the ``ready_for_review``
+activity type, which the default set does not hold. A workflow that skips its
+jobs on a draft and omits that type never fires again. The draft run's
+``skipped`` jobs stand, and GitHub counts a skipped check run as a satisfied
+required check. Two shapes gate on draft:
 
-A workflow that skips its jobs while the pull request is a draft has deferred
-them. GitHub delivers "the pull request left draft" as the ``pull_request``
-activity type ``ready_for_review``. That type is not in the default set
-(``opened``, ``synchronize``, ``reopened``). So a workflow that gates on the
-draft flag and omits ``ready_for_review`` never fires again. The draft run stays
-the last run. Its gated jobs are ``skipped``, and GitHub counts a skipped check
-run as a satisfied required check. The check then reports green, and it did none
-of its work.
+- the workflow names ``github.event.pull_request.draft`` anywhere;
+- a job calls a reusable workflow with an input whose NAME holds ``draft``
+  (``skip-on-draft: true``), because the gate sits in the callee.
 
-Two shapes gate on draft. This lint judges both:
-
-* the workflow names ``github.event.pull_request.draft`` — in an ``if:``, an
-  ``env:`` value, or a ``with:`` input;
-* a job calls a reusable workflow and passes an input whose NAME carries
-  ``draft`` (``skip-on-draft: true``). The gate sits in the callee, so the
-  payload field never appears in the caller. On a 50-workflow tree this second
-  shape was 10 of the 18 draft-gated workflows.
-
-The fix is one list entry. Add ``ready_for_review`` to that trigger's ``types:``.
-
-The lint stays silent unless two things hold. The workflow declares a
-``pull_request`` or ``pull_request_target`` trigger, and it gates on draft. A
-reusable workflow declares no pull request trigger, so this never judges one.
-
-Opt out with ``# ready-for-review-ok`` when the deferral is deliberate.
-
-Globs every workflow like check_frozen_head_sha; argv is ignored.
+The check judges only a workflow with a ``pull_request`` or
+``pull_request_target`` trigger. Fix it with ``ready_for_review`` in that
+trigger's ``types:``. Opt out with ``# ready-for-review-ok``. The check ignores
+argv and reads every workflow.
 """
 
 import re
@@ -55,8 +38,7 @@ READY = "ready_for_review"
 
 # The payload field a workflow reads to learn the pull request is a draft.
 DRAFT_FIELD = re.compile(r"github\.event\.pull_request\.draft\b")
-# A reusable-call input whose name says the callee gates on draft. The name is
-# the only signal here: the caller passes a boolean and never names the field.
+# A reusable-call input whose name says the callee gates on draft.
 DRAFT_INPUT = re.compile(r"draft", re.IGNORECASE)
 
 _MESSAGE = (
@@ -71,8 +53,7 @@ _MESSAGE = (
 
 def _declared_pr_triggers(doc: dict) -> dict[str, object]:
     """Each pull-request trigger the workflow declares, mapped to its `types:`
-    value (None when the trigger declares none, which means GitHub's default set
-    — and that set excludes `ready_for_review`)."""
+    value, or None for GitHub's default set."""
     triggers = workflow_triggers(doc)
     declared: dict[str, object] = {}
     for name in PR_TRIGGERS:
@@ -99,8 +80,7 @@ def _reads_draft_field(node: object) -> bool:
 
 def _calls_reusable_with_draft_input(doc: dict) -> bool:
     """True when a job calls a reusable workflow and passes an input whose NAME
-    carries `draft` — the gate then lives in the callee, so the payload field
-    never appears in this file."""
+    carries `draft`."""
     jobs = doc.get("jobs")
     if not isinstance(jobs, dict):
         return False
@@ -114,9 +94,7 @@ def _calls_reusable_with_draft_input(doc: dict) -> bool:
 
 
 def _trigger_line(text: str, trigger: str) -> int:
-    """1-based line of TRIGGER's key, where the `types:` edit goes, else 1. The
-    decision above is made on the parsed document; this only anchors the report.
-    """
+    """1-based line of TRIGGER's key, where the `types:` edit goes, else 1."""
     for num, line in enumerate(text.splitlines(), 1):
         if re.match(rf"^\s*{re.escape(trigger)}\s*:", line):
             return num
@@ -125,9 +103,7 @@ def _trigger_line(text: str, trigger: str) -> int:
 
 def find_violations(text: str) -> list[tuple[int | None, str]]:
     """(line, message) when the workflow gates on draft and no declared pull
-    request trigger lists `ready_for_review`. An unparseable workflow is reported
-    as a violation rather than passed as clean — a false green on the file under
-    test."""
+    request trigger lists `ready_for_review`. An unparseable workflow is a finding."""
     try:
         doc = safe_load(text)
     except yaml.YAMLError as err:
@@ -148,9 +124,7 @@ def find_violations(text: str) -> list[tuple[int | None, str]]:
         return []
     if not (_reads_draft_field(doc) or _calls_reusable_with_draft_input(doc)):
         return []
-    # One trigger carrying the type is enough: that run re-fires the whole
-    # workflow, so the gated jobs get their chance whichever trigger delivered it.
-    # `types:` takes a bare scalar as well as a list, and both declare the type.
+    # One trigger with the type fires the whole workflow. `types:` may be a scalar.
     for types in declared.values():
         if types == READY or (isinstance(types, list) and READY in types):
             return []

@@ -1,37 +1,20 @@
 #!/usr/bin/env python3
 """Flag a literal `exit N` that a failed test reaches with nothing printed first.
 
-`[[ -f "$cfg" ]] || exit 2` stops the script with status 2 and says nothing. The
-CI log then holds a red step and no cause, so the reader starts the diagnosis from
-zero. The test knew the reason (the file is missing), and one `echo … >&2` before
-the exit would have kept it.
+`[[ -f "$cfg" ]] || exit 2` stops the script and says nothing, so the CI log
+shows a red step and no cause. One `echo … >&2` before the exit keeps the cause.
 
-The scan runs on the bash grammar (``_cts_bash_ast``). An exit is flagged when all
-of these hold:
+The check reads the bash grammar. It flags an exit when all of these hold:
 
-  * it is a ``command`` named ``exit`` whose argument is a literal non-zero number.
-    A bare ``exit`` or ``exit "$rc"`` passes on a status that came from elsewhere;
-  * it ends the script. An exit inside ``( … )``, ``$( … )``, ``<( … )``, a
-    pipeline or a list run with ``&`` ends only a subshell, and its status reaches
-    a caller who can print the cause;
-  * a probe guards it: it is the right operand of ``||`` after a probe, or it sits in
-    an ``if`` / ``elif`` / ``else`` branch that only probes lead to. A probe is a
-    ``[[ … ]]``, ``[ … ]`` or ``test …`` that asks a unary question (``-f x``,
-    ``-n "$v"``, ``! -L x``), alone, negated, or joined to other probes, and holds
-    no ``$( … )`` or ``<( … )``. A probe prints nothing and looks at the world now. A comparison
-    such as ``[[ $failed -eq 0 ]]`` is not a probe: it reads a verdict the script
-    reached earlier, and the code that reached it usually printed the cause;
-  * every statement before the exit in its branch is an assignment or a
-    declaration with no ``$( … )`` or ``<( … )``. Any other command may print the reason, so the
-    lint trusts it.
+1. Its argument is a literal non-zero number.
+2. It ends the script, not a subshell, a pipeline or a `cmd &` list.
+3. A probe guards it, through `||` or through `if` branches that only probes
+   reach. A probe is a unary `[[ … ]]`, `[ … ]` or `test …` with no `$( … )`.
+   A comparison such as `[[ $failed -eq 0 ]]` reads an earlier verdict.
+4. Only assignments with no `$( … )` come before it in its branch.
 
-A `return N` is not flagged: a caller receives the status and can print the cause.
-An exit inside a message string or a heredoc body is text, and the grammar never
-reads it as a command.
-
-Opt out with ``# allow-silent-exit: <reason>`` on any line from the start of the
-guarding statement to the exit's line, or on the line above that statement. The
-usual reason is a predicate script whose exit status is its whole answer.
+Opt out with ``# allow-silent-exit: <reason>`` from the guarding statement to
+the exit, or on the line above. A predicate script is the usual reason.
 """
 
 import sys
@@ -75,7 +58,7 @@ _SUBSHELLS = frozenset(
 
 
 def _literal_failure_status(exit_command) -> bool:
-    """Whether EXIT_COMMAND (an `exit` command node) names a literal non-zero status."""
+    """Whether EXIT_COMMAND names a literal non-zero status."""
     arguments = code_children(exit_command)[1:]
     if len(arguments) != 1 or arguments[0].type != "number":
         return False
@@ -109,8 +92,7 @@ def _runs_a_command(node) -> bool:
 
 
 def _is_test(node) -> bool:
-    """Whether NODE is a probe: a test that asks a unary question about a file or a
-    string, so it prints nothing and nothing before it has decided the outcome."""
+    """Whether NODE is a probe: a test that asks a unary question."""
     if _runs_a_command(node):
         return False
     if node.type == "test_command":
@@ -132,9 +114,7 @@ def _is_test(node) -> bool:
 
 
 def _exits_the_script(exit_command) -> bool:
-    """Whether EXIT_COMMAND ends the script itself. An exit inside `( … )`, `$( … )`,
-    `<( … )`, a pipeline or a `cmd &` list ends only a subshell, and its status reaches
-    a caller who can print the cause."""
+    """Whether EXIT_COMMAND ends the script itself, not only a subshell."""
     node = exit_command.parent
     while node is not None and node.type not in {"function_definition", "program"}:
         if node.type in _SUBSHELLS:
@@ -148,8 +128,7 @@ def _exits_the_script(exit_command) -> bool:
 
 
 def _body(clause) -> list:
-    """The statements of the branch CLAUSE opens: after `then` for an `if` or
-    `elif`, after `else` for an `else`, up to the next clause or `fi`."""
+    """The statements of the branch CLAUSE opens, up to the next clause or `fi`."""
     opener = "else" if clause.type == "else_clause" else "then"
     statements = []
     inside = False

@@ -1,36 +1,21 @@
 #!/usr/bin/env python3
 """Report an opt-out annotation that no longer suppresses anything.
 
-An opt-out such as `# allow-exit-suppress: <reason>` marks a place where a check
-fired and an author overruled it. The code below it can change, or the check can
-become more exact. Then the check stops firing there, but the annotation stays.
-Nothing removes it, so these annotations accumulate. This check finds them, as
-ruff's RUF100 finds an unused `noqa`. Fix a finding by deleting the annotation.
+An opt-out such as `# allow-exit-suppress: <reason>` overrules one finding.
+When the code or the check changes, the finding can go away while the
+annotation stays. This check finds such an annotation, as ruff's RUF100 finds
+an unused `noqa`. Delete the annotation to fix a finding.
 
-For each file that holds an annotation, this check runs the check that owns the
-token again, inside ``_cts_linecheck.audit_opt_outs``. There the shared helper
-``annotated_near`` records each window line that held the opt-out, and returns
-its real answer. The check therefore takes the path of a normal run, and a
-lookup that only runs after another opt-out cleared a finding is still made. An
-annotation that no lookup found changes no lookup's answer, so it is stale.
+For each file that holds an annotation, the check runs the owning check again
+under ``_cts_linecheck.audit_opt_outs``. That records each line where
+``annotated_near`` found the opt-out. An annotation that no lookup found is
+stale. ``_cts_comments.marker_comments`` finds the annotations, so a token in
+a string or a heredoc body is not judged.
 
-The annotation is read through ``_cts_comments.marker_comments``: the grammar of
-the file's language says where the comments are. A token inside a string, a
-heredoc body, or a quoted YAML value is not an annotation, so it is never judged.
-
-A check is covered when two conditions are true:
-
-  * One file run reports what a whole-list run reports. The registry marks such
-    a check `per_file`. ``_ONE_FILE_EXTRA`` adds the ones that have this property
-    but stay unmarked for a reason that does not apply here.
-  * It reads its opt-out through the shared helpers, so the audit sees the read.
-    A helper that is told no line (``annotated``, ``opted_out``) credits every
-    annotation of its token in the file, so it can hide a stale one but never
-    report a live one.
-
-A token that an uncovered check also names is never judged, because that check
-can clear a finding this audit does not see. A covered check that refuses a file
-makes the run fail, and its tokens in that file are not judged.
+A check is covered when a one-file run reports what a whole-list run reports
+(`per_file`, or ``_ONE_FILE_EXTRA``), and it reads opt-outs through the shared
+helpers. A token that an uncovered check also names is never judged. A covered
+check that refuses a file fails the run.
 """
 
 import argparse
@@ -59,11 +44,8 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
 from _cts_registry import CHECKS, Check  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from run_tier import matches  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
-# `per_file` also requires that `main` does no work at the scale of the tree.
-# This audit needs only the first property. check_argument_exit_swallow has it:
-# its findings for a path come from that path and the files it sources, never
-# from the other paths on argv. It stays unmarked only because its `main` lists
-# the tracked tree on each call.
+# Checks whose findings for a path come only from that path and its sources.
+# They are not `per_file` because `main` lists the tracked tree.
 _ONE_FILE_EXTRA = frozenset({"check_argument_exit_swallow"})
 
 # A check whose finding depends on a file the commit does not hold. Its verdict
@@ -129,13 +111,8 @@ def owners() -> list[Owner]:
 
 
 def _is_annotation(comment: str, token: str, prose: bool) -> bool:
-    """True when COMMENT holds TOKEN as an opt-out.
-
-    A bare token that ends the comment (`# curl-retry-ok`) counts too, because
-    some checks accept it. A token that running text names (`rather than
-    pin-exempt.`) does not, and neither does a `:` with a placeholder reason,
-    which is how a comment explains the syntax. Prose takes no bare form.
-    """
+    """True when COMMENT holds TOKEN as an opt-out. A bare token that ends the
+    comment counts too, except in prose."""
     if annotation_re(token).first(comment):
         return True
     bare = annotation_re(token, require_reason=False).first(comment)
@@ -154,12 +131,8 @@ def _annotations(
 
 
 def _audit(owner: Owner, path: str, flags: list[str]) -> tuple[OptOutAudit, list[str]]:
-    """Run OWNER over PATH under the audit; return the record and the refusals
-    it printed.
-
-    A finding prints as `<path>:<line>: …` and a refusal as `<path>: …`, which is
-    the report format of every check in this pack (``run_message_checks``).
-    """
+    """Run OWNER over PATH under the audit. Return the record and the refusals
+    (`<path>: …` lines) that it printed."""
     out = io.StringIO()
     with audit_opt_outs() as record:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -181,13 +154,8 @@ def _credited(
     owner: Owner, record: OptOutAudit, raw: list[str], found: set[tuple[int, str]]
 ) -> set[tuple[int, str]]:
     """The annotations in FOUND that OWNER's lookups found, as RECORD holds them.
-
-    A read whose comment text is on line N of the file names line N. Otherwise
-    the line counts from some other text, such as a script inside a heredoc.
-    That read credits each annotation of its token on a line that holds the
-    same text, and no other. An annotation it might name is then never called
-    stale, and a comment that only that other text holds is not judged here.
-    """
+    A read on other text, such as a heredoc script, credits each line that holds
+    that text."""
     credited = set(record.scripts)
     for line, token, text in record.reads:
         if token not in owner.declared:
@@ -211,8 +179,7 @@ def judge(path: str, members: list[Owner], extra: dict[str, list[str]]) -> int:
     mine = [o for o in members if o.judged and matches(path, o.check.kind)]
     if not mine:
         return 0
-    # The comment readers err closed on a text they cannot parse, so they find no
-    # annotation in it. Read here, that would be a clean pass over an unread file.
+    # A file that the comment readers cannot parse is a finding.
     reason = unreadable_reason(path, text)
     if reason is None and is_yaml_source(path) and not yaml_scannable(text):
         reason = "PyYAML cannot scan this file, so no comment in it was read."

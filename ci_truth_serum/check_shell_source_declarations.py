@@ -1,39 +1,23 @@
 #!/usr/bin/env python3
 """Demand that every `source`/`.` statement shellcheck can follow, or says why not.
 
-shellcheck follows a `source`/`.` line only when it can tell which file it
-reads. A computed target (`source "$DIR/lib.sh"`) needs a `# shellcheck
-source=<path>` comment on the line above; without one, shellcheck silently
-skips the file and never checks it. This bans two silent failures:
-UNDECLARED (a computed target, no directive, no `disable=SC1090`/`SC1091`)
-and UNRESOLVABLE (a directive, or a literal target, naming a path this tree
-lacks). Either way shellcheck exits 0 having never read the library.
+shellcheck follows a `source`/`.` line only when it knows which file it reads.
+A computed target (`source "$DIR/lib.sh"`) needs a `# shellcheck source=<path>`
+comment above it. Otherwise shellcheck skips the file and still exits 0. The
+check flags two cases:
 
-A directive is read from the bash `comment` nodes directly above the
-statement — climbing through a `list`/`pipeline`/`negated_command`/
-`redirected_statement` parent the statement opens, so `[[ -f "$X" ]] &&` on
-one line and `source "$X"` on the next still see the directive above the
-first line, exactly as shellcheck does. A target is resolved, in order,
-against the sourcing file's own directory, `--repo-root` (default: `git
-rev-parse --show-toplevel`, since this package ships no fixed repo layout to
-hard-code), then each `--search-path DIR` (repeatable, relative to
-`--repo-root` unless already absolute — the consumer's own shellcheck `-P`
-list, which this package cannot guess).
+- UNDECLARED: a computed target with no directive and no `disable=SC1090` or
+  `disable=SC1091`.
+- UNRESOLVABLE: a directive or a literal target that names a path this tree
+  does not hold.
 
-An ABSOLUTE target (`/dev/null` is shellcheck's do-not-follow marker) is
-never a finding. A LITERAL target (no `$`/backtick) needs no directive —
-shellcheck resolves it on its own — but is still checked for resolving
-somewhere in the tree; a directive always takes priority over a statement's
-own literal text when both are present.
+The directive sits above the statement, or above the `&&` or `|` chain that the
+statement is in. A target resolves against the sourcing file's directory, then
+`--repo-root`, then each `--search-path DIR`. An absolute target is never a
+finding, and a directive takes priority over a literal target.
 
-Blind spots: a directive inside a heredoc body resolves where the generated
-script lands, not where the heredoc sits; a `$(dirname
-"${BASH_SOURCE[0]}")`-style self-directory idiom with no directive reads as
-UNDECLARED, even though shellcheck's own SCRIPTDIR default would resolve it.
-No opt-out token of this package's own — shellcheck's `disable=SC1090`/
-`SC1091` already states "this target cannot be known ahead of time".
-
-Invoked by pre-commit with the staged shell files as arguments.
+A `$(dirname "${BASH_SOURCE[0]}")` target with no directive reads as
+UNDECLARED. The opt-out is shellcheck's own `disable=SC1090`.
 """
 
 import argparse
@@ -62,17 +46,13 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
 # The commands that read another file into the current shell.
 _SOURCE_COMMANDS = frozenset({"source", "."})
 
-# `# shellcheck source=<path>`, possibly preceded by other `key=value` flags on
-# the same directive comment (`# shellcheck disable=SC2034 source=lib.sh`).
+# Other `key=value` flags can come first (`disable=SC2034 source=lib.sh`).
 _DIRECTIVE = re.compile(r"^#\s*shellcheck\s+(?:[\w-]+=\S+\s+)*source=(?P<target>\S+)")
-# `# shellcheck disable=SC1090,SC1091` — shellcheck's own "cannot be known
-# ahead of time" marker, checked as a comma-separated code list so a
-# multi-code disable line still counts.
+# `# shellcheck disable=SC1090,SC1091`, read as a comma-separated list.
 _DISABLE = re.compile(r"^#\s*shellcheck\s+(?:[\w-]+=\S+\s+)*disable=(?P<codes>\S+)")
 
-# Parent node types a directive above the whole construct still governs: bash
-# reads `A && source X` and `A | source X` as one logical line, so a directive
-# above `A` governs the `source` wherever it sits in the chain.
+# Parents that bash reads as one logical line, so a directive above `A` governs
+# `A && source X`.
 _ONE_LINE_PARENTS = frozenset(
     {"list", "pipeline", "negated_command", "redirected_statement"}
 )
@@ -90,9 +70,8 @@ def _disables_source_lookup(codes: str) -> bool:
 
 
 def _directive_line(node: Node) -> int:
-    """The 1-based line a directive comment must sit above to govern NODE — the
-    top of the chain of one-line parents NODE opens, so a directive above `A &&`
-    still governs a `source` on the next physical line."""
+    """The 1-based line a directive comment must sit above to govern NODE: the
+    top of the one-line parents that NODE opens."""
     line = node.start_point[0] + 1
     current = node
     while True:
@@ -110,8 +89,7 @@ def _directive_line(node: Node) -> int:
 
 def _comment_block_above(comments: dict[int, str], lineno: int) -> list[str]:
     """The unbroken run of comment lines directly above 1-based LINENO, nearest
-    line first. Stops at the first non-comment line, so it never reaches a
-    prior statement's own code line."""
+    line first."""
     block = []
     line = lineno - 1
     while line in comments:
@@ -130,9 +108,7 @@ class SourceStatement(NamedTuple):
 
 
 def source_statements(root: Node) -> list[SourceStatement]:
-    """Every `source`/`.` command in ROOT, per the bash grammar — never a text
-    match, so a `.` inside an embedded jq program or a `source` printed by
-    `echo` is never read as a statement."""
+    """Every `source`/`.` command in ROOT, per the bash grammar."""
     out = []
     for node in iter_nodes(root, "command"):
         words = command_words(node)
@@ -151,10 +127,8 @@ def source_statements(root: Node) -> list[SourceStatement]:
 def resolve_target(
     directory: Path, target: str, repo_root: Path, search_paths: list[str]
 ) -> Path | None:
-    """The file TARGET names when sourced from a file in DIRECTORY, tried in
-    the order shellcheck itself resolves a directive: the sourcing file's own
-    directory, the repo root, then each SEARCH_PATHS root (repo-root-relative
-    unless already absolute)."""
+    """The file TARGET names when sourced from a file in DIRECTORY, in the order
+    shellcheck uses: DIRECTORY, the repo root, then each SEARCH_PATHS root."""
     candidates = [directory / target, repo_root / target]
     candidates += [
         (Path(root) if Path(root).is_absolute() else repo_root / root) / target

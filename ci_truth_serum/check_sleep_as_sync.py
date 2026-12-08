@@ -1,36 +1,15 @@
 #!/usr/bin/env python3
 """Ban a fixed `sleep` used to synchronise with an event before an assertion.
 
-WHY: a `time.sleep(N)` call before an assertion bets that the event lands
-inside N seconds. It loses SILENTLY — a sleep long enough to hide the bug
-still produces a green run. Poll the CONDITION with a deadline instead of
-guessing a duration.
+`time.sleep(N)` before an assertion bets that the event arrives within N
+seconds. Poll the condition with a deadline instead. The check flags a `sleep`
+statement with a literal or module-level numeric interval. A later statement in
+the same block must assert (`assert`, `pytest.raises`, `assert_*`).
 
-A VIOLATION is a bare `sleep(...)` statement — `time.sleep`, or any bare
-`sleep` — followed LATER IN THE SAME BLOCK by an assertion: `assert`,
-`pytest.raises`, or a call whose name starts with `assert_` (a hand-rolled
-polling helper is exactly this shape). A sleep with no assertion after it is
-pacing, not synchronisation, and is not flagged.
-
-NOT flagged:
-  - a sleep inside a `while` / `for` / `async for` body — the bounded poll
-    this rule steers callers TOWARD;
-  - a sleep whose interval is neither a numeric literal nor a module-level
-    numeric constant (`scale_timeout(2)`, a parameter) — the caller who chose
-    the value is where the question lives, not this call site. A module-level
-    numeric constant (`_SETTLE = 0.6`) IS flagged: it is the same fixed bet
-    under another name;
-  - a fake-timer call (`freeze_time`, `useFakeTimers`, `clock.tick`) — out of
-    scope for this Python-AST-only check.
-
-BLIND SPOT: each module is read as one isolated tree, so a sleep in one
-function and an assertion inside a helper it calls are invisible to this
-check — only a sleep and an assertion in the same literal statement list are
-matched.
-
-Opt out with `# allow-sleep: <reason>` on the sleep's own line, on the line
-above it, or anywhere inside a multi-line sleep call — the reason is
-required.
+It skips a sleep in a loop body, which is the poll itself, and a computed
+interval. It reads one module at a time, so an assertion in a helper is not
+seen. Opt out with `# allow-sleep: <reason>` on the sleep's lines or the line
+above it.
 """
 
 import ast
@@ -59,14 +38,12 @@ MESSAGE = (
     f"`# {OPT_OUT}: <reason>` on the sleep's own line or the line above it."
 )
 
-# Fields that hold a statement list, so each is a BLOCK whose ordering decides
-# whether an assertion comes after a sleep.
+# Fields that hold a statement list.
 _BLOCK_FIELDS = ("body", "orelse", "finalbody")
 
 
 def _numeric_constants(tree: ast.Module) -> set[str]:
-    """Module-level names bound to a number, so `sleep(_SETTLE)` reads as the
-    fixed interval it is rather than as a caller-supplied one."""
+    """Module-level names bound to a number, so `sleep(_SETTLE)` is fixed."""
     names = set()
     for statement in tree.body:
         if not isinstance(statement, ast.Assign) or len(statement.targets) != 1:
@@ -83,11 +60,7 @@ def _is_number(node: ast.expr) -> bool:
 
 
 def _is_sleep_call(node: ast.expr, constants: set[str]) -> bool:
-    """True when NODE is a `sleep(...)` call with a FIXED number of seconds.
-
-    A non-literal interval (`time.sleep(interval)`, `time.sleep(scale_timeout(2))`)
-    belongs to a helper's own parameter or to a runner-scaled bound, and the
-    caller who chose the value is where the question lives."""
+    """True when NODE is a `sleep(...)` call with a FIXED number of seconds."""
     if not isinstance(node, ast.Call) or not node.args:
         return False
     callee = node.func
@@ -105,10 +78,7 @@ def _is_sleep_call(node: ast.expr, constants: set[str]) -> bool:
 
 
 def _asserts(statements: list[ast.stmt]) -> bool:
-    """True when any of STATEMENTS contains an assertion.
-
-    `pytest.raises` and an `assert_*` helper both count: each asserts on the
-    outcome exactly as an `assert` does, and each loses the same race."""
+    """True when any of STATEMENTS contains an assertion, `raises` or `assert_*`."""
     for statement in statements:
         for node in ast.walk(statement):
             if isinstance(node, ast.Assert):
@@ -145,9 +115,7 @@ def violations(text: str) -> list[int]:
     hits: dict[int, int] = {}
 
     for node in walk(tree):
-        # A loop body is the bounded poll, so its sleep is the mechanism
-        # rather than the defect. Skipping the node's own blocks (not its
-        # whole subtree) keeps a sleep in a nested non-loop block reportable.
+        # A loop body is the poll. Only the loop's own blocks are skipped.
         if isinstance(node, (ast.While, ast.For, ast.AsyncFor)):
             continue
         for field in _BLOCK_FIELDS:
