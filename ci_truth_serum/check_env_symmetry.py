@@ -128,7 +128,10 @@ def analyze(sources: dict[str, str], prefix: str) -> list[Imbalance]:
 
 
 def _tracked_sources(root: Path) -> dict[str, str]:
-    """Every tracked text file, keyed by repo-relative path."""
+    """Every tracked text file, keyed by repo-relative path.
+
+    The root CHANGELOG.md is history prose: a past `FOO=1` in it names a variable,
+    and sets nothing, so it never counts as a write."""
     listing = subprocess.run(
         ["git", "ls-files", "-z"],
         cwd=root,
@@ -138,7 +141,7 @@ def _tracked_sources(root: Path) -> dict[str, str]:
     ).stdout
     sources: dict[str, str] = {}
     for rel in listing.split("\0"):
-        if not rel:
+        if not rel or rel == "CHANGELOG.md":
             continue
         text = read_text_or_none(root / rel)
         if text is not None:
