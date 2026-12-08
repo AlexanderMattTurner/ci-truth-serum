@@ -2,26 +2,22 @@
 # Predicate: is package.json script $1 configured (present and not the
 # template's "ERROR: Configure" placeholder)?
 #
-# Exit contract (callers MUST distinguish 1 from >=2 — see
-# script-configured-output.sh, the fail-closed wrapper CI workflows use):
+# Exit codes. Callers MUST tell 1 from >=2; script-configured-output.sh is the
+# fail-closed wrapper that CI uses.
 #   0  - configured
 #   1  - not configured (script missing/placeholder, or no package.json)
-#   2+ - could NOT determine (malformed package.json, jq failure) — loud on
-#        stderr; treating this as "not configured" would green a required
-#        check with zero checks run.
+#   2+ - could NOT determine (malformed package.json, jq failure), on stderr.
+#        Read as "not configured", it passes a required check that ran nothing.
 
 set -euo pipefail
 
 : "${1:?script name required}"
 
-# No package.json at all: nothing is configured — a legitimate skip, not an
-# unreadable one.
 # allow-silent-exit: exit 1 is this predicate's documented "not configured" answer
 [[ -f package.json ]] || exit 1
 
-# Use jq so the script name is never interpolated into an expression string.
-# jq -e exits 1 when the script key is absent (null); any other failure is a
-# parse/system error that must surface, not read as "not configured".
+# --arg keeps the name out of the jq expression. jq -e exits 1 on a missing key;
+# any other failure is an error that must surface.
 rc=0
 val=$(jq -re --arg name "$1" '.scripts[$name]' package.json 2>&1) || rc=$?
 if [[ "$rc" -ge 2 ]]; then

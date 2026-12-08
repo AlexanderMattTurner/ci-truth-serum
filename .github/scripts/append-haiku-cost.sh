@@ -1,14 +1,8 @@
 #!/usr/bin/env bash
-# Fold this Haiku thread-resolution run's cost into the reviewer's original cost
-# footnote — runs on EVERY Haiku pass (whether or not it resolved a thread), so
-# the footnote's running Haiku tally and the "how many PRs fit a Max 20x plan"
-# final line stay current.
-#
-# Finds the reviewer's costed review (authored by REVIEWER_LOGIN, carrying the
-# hidden "review-cost" marker the reviewer writes into the cost footer),
-# rewrites its body via compute-haiku-cost-footer.mjs
-# (which maintains the tally markers), and PUTs it back. No costed reviewer review
-# (e.g. the cost log was missing when it posted) -> nothing to annotate, exit 0.
+# Fold the cost of this Haiku thread-resolution run into the cost footnote of
+# the reviewer, on each Haiku pass. The script finds the costed review of
+# REVIEWER_LOGIN (with the hidden "review-cost" marker), rewrites its body with
+# compute-haiku-cost-footer.mjs, and PUTs it back. No costed review: exit 0.
 #
 # Env: GH_TOKEN, GH_REPO (owner/name), PR, EXECUTION_FILE; REVIEWER_LOGIN optional.
 set -euo pipefail
@@ -16,14 +10,12 @@ set -euo pipefail
 : "${GH_REPO:?GH_REPO required}"
 : "${PR:?PR number required}"
 
-# Brings REVIEWER_JQ, so `is_reviewer` names the same reviewer, in either API
-# spelling of its login, as every other script that reads the reviews.
+# REVIEWER_JQ makes `is_reviewer` match both API spellings of the login.
 # shellcheck source=.github/scripts/lib/reviewer-identity.bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib/reviewer-identity.bash"
 
-# The reviewer's most recent costed review. Paginated so a PR with >100 reviews
-# still finds the newest match: the per-page --jq emits each matching review as
-# NDJSON, the slurp picks the last (newest — the API returns reviews oldest-first).
+# Paginate so that a PR with >100 reviews finds the newest match. The API
+# returns reviews oldest-first, so the slurp keeps the last one.
 target="$(gh api --paginate "repos/${GH_REPO}/pulls/${PR}/reviews" \
   --jq "$REVIEWER_JQ"'.[] | select(is_reviewer and ((.body // "") | test("<!-- review-cost usd="))) | {id, body}' |
   jq -s 'last // empty')"

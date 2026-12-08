@@ -1,15 +1,10 @@
 #!/usr/bin/env bash
-# Install @anthropic-ai/claude-code globally, pinned to the version one
-# package.json names, so every job that reaches for the CLI runs the same build.
-#
-# Two pins, read in this order:
-#   .github/claude-cli/package.json          the repo's own override; not synced,
-#                                            and that repo's Dependabot bumps it.
-#   .github/claude-cli-default/package.json  the template's default; synced, and
-#                                            the template's Dependabot bumps it.
-# Neither is a pnpm workspace member: nothing here imports the CLI, and listing
-# it in the root package.json makes `pnpm install` refuse the whole workspace
-# over its unapproved install scripts (ERR_PNPM_IGNORED_BUILDS).
+# Install @anthropic-ai/claude-code globally, at the version that one
+# package.json pins, so each job runs the same build. The script reads:
+#   .github/claude-cli/package.json          the repo override; not synced.
+#   .github/claude-cli-default/package.json  the template default; synced.
+# Neither is a pnpm workspace member. In the root package.json, the CLI install
+# scripts make `pnpm install` fail (ERR_PNPM_IGNORED_BUILDS).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -40,9 +35,7 @@ if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   exit 1
 fi
 echo "Installing @anthropic-ai/claude-code@${version} from ${pin_file}"
-# Bound + retry: a bare `npm install -g` has no timeout, so a hung registry
-# connection (intermittent on GitHub egress) would stall here until the whole
-# job's timeout cancels it. `timeout` caps a stuck attempt; retry_cmd rides out a
-# transient blip rather than failing the run.
+# `npm install -g` has no timeout, so a hung registry connection stalls the job.
+# `timeout` stops a stuck attempt, and retry_cmd tries again.
 retry_cmd 3 10 timeout --kill-after=15 180 npm install -g "@anthropic-ai/claude-code@${version}"
 claude --version

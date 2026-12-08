@@ -1,25 +1,15 @@
 #!/usr/bin/env python3
 """RFC observability reporter: the CI failure rate of each required check, by job name.
 
-Maintainers need to know WHICH checks fail most often, and so cost the most re-runs.
-This reporter samples recent completed workflow-run jobs on `main` (the last 5000 runs,
-or $CI_FAILURE_RATES_MAX_RUNS). It writes a Markdown table of each job NAME's failure
-rate, sorted by failure count, to the run's job summary.
+The reporter samples the jobs of recent completed runs on `main` (the last 5000 runs,
+or $CI_FAILURE_RATES_MAX_RUNS). It prints a Markdown table of the failure rate of each
+job NAME, sorted by failure count. 5000 runs span only about 100 pushes.
 
-Many workflows run for each push, so 5000 runs span only about 100 pushes. The per-run
-job fetches run concurrently. Two rate limits bound the sweep:
-  - the PRIMARY hourly budget: GITHUB_TOKEN gets about 1000 calls an hour, so the
-    workflow lowers its window, and a full sweep needs a PAT;
-  - the SECONDARY abuse limit on bursty concurrency, so the pool is small and backs off.
+GITHUB_TOKEN gets about 1000 calls an hour, so a full sweep needs a PAT.
 
-Counting rule:
-  - the denominator ("runs") counts only the COUNTED conclusions, which are verdicts;
-  - the numerator ("failures") counts the FAILED subset;
-  - `cancelled` and `skipped` count in neither. A cancelled job is almost always a newer
-    push that superseded it, and a skipped job is a decide-gate no-op.
-
-`build_report` is PURE: it turns job records into Markdown, so tests need no network.
-`main()` fetches, and fails loud on a missing token only when it fetches.
+The denominator counts only COUNTED conclusions, and the numerator counts the FAILED
+subset. `cancelled` (usually a newer push) and `skipped` (a decide-gate no-op) count in
+neither. `build_report` is PURE, so tests need no network.
 """
 
 import json
@@ -33,28 +23,24 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote
 
-# A `url -> parsed-JSON` fetcher; injected so tests drive fetch logic without I/O.
+# A `url -> parsed-JSON` fetcher. Tests inject a fake one.
 Getter = Callable[[str], dict]
 
-# Conclusions that count toward the denominator (the job produced a verdict).
+# Conclusions that are verdicts.
 COUNTED = frozenset(
     {"success", "failure", "timed_out", "action_required", "startup_failure"}
 )
-# Conclusions that count as a failure (subset of COUNTED).
 FAILED = frozenset({"failure", "timed_out", "action_required", "startup_failure"})
 
 API_ROOT = "https://api.github.com"
-# GitHub caps `per_page` at 100 for the runs and the jobs endpoints. So a wider window
-# pages the listing and makes one jobs call per run, on a small thread pool.
+# GitHub caps `per_page` at 100 for the runs and the jobs endpoints.
 PER_PAGE = 100
-# GitHub's secondary (abuse) rate limit penalizes bursty CONCURRENT requests from one user,
-# well before the primary hourly budget runs out. A tiny pool plus backoff on its 403s
-# (_get_json_retry) finishes a long sweep without a multi-minute penalty.
+# The secondary (abuse) rate limit penalizes bursts of CONCURRENT requests, so the
+# pool is small and _get_json_retry backs off on its 403s.
 JOB_FETCH_WORKERS = 2
-# Longest a single call will wait out a Retry-After / rate-reset before giving up.
+# The longest wait for one Retry-After or rate reset.
 MAX_BACKOFF_SECONDS = 120
-# The runs listing is ALSO capped at 1000 results per query, whatever total_count says.
-# _run_ids slides a `created:<=` upper bound to sample deeper history, and dedupes by id.
+# The runs listing gives at most 1000 results per query, whatever total_count says.
 API_MAX_PAGE = 10
 LISTING_CAP = API_MAX_PAGE * PER_PAGE
 
@@ -144,11 +130,10 @@ def _rate_limit_wait(err: urllib.error.HTTPError) -> float | None:
 
 
 def _get_json_retry(url: str, token: str, *, attempts: int = 6) -> dict:
-    """`_get_json` that backs off on transient (5xx, network) and rate-limit faults.
+    """`_get_json` that backs off on 5xx, network, and rate-limit faults.
 
-    A 5000-run sweep makes thousands of calls, so one blip must not sink the report.
-    A rate limit waits for its Retry-After or a near reset, or else for plain exponential
-    backoff, because a secondary limit often gives neither. Exhausted retries raise loud."""
+    A rate limit waits for its Retry-After or a near reset, else for exponential
+    backoff, because a secondary limit often gives neither."""
     delay = 2.0
     for attempt in range(attempts):
         last = attempt == attempts - 1
@@ -181,8 +166,7 @@ def _run_ids(repo: str, get: Getter, *, max_runs: int) -> list[int]:
     """Up to MAX_RUNS most-recent completed-main run ids, past the 1000-run cap.
 
     Each window pages up to 1000 runs, then re-queries `created:<=<oldest-seen>` and
-    dedupes the boundary run by id. A short window is the end of history. A window with
-    no new id also stops, so same-timestamp runs cannot loop."""
+    dedupes by id. A window with no new id stops, so same-timestamp runs cannot loop."""
     ids: list[int] = []
     seen: set[int] = set()
     before: str | None = None
@@ -218,9 +202,7 @@ def fetch_job_records(
 ) -> list[dict]:
     """Fetch job {name, conclusion} records from up to MAX_RUNS recent main runs.
 
-    Pages the run listing, then fetches each run's jobs concurrently. GET_JSON is
-    injectable (a ``url -> dict`` callable) so tests drive pagination and
-    aggregation with a fake map and never touch the network.
+    GET_JSON is a ``url -> dict`` callable that tests inject.
     """
     fetch: Getter
     if get_json is not None:
@@ -237,8 +219,7 @@ def fetch_job_records(
     ids = _run_ids(repo, fetch, max_runs=max_runs)
 
     def jobs_for(run_id: int) -> list[dict]:
-        # The jobs endpoint caps per_page at 100, and a run here has 130+ jobs. So page until
-        # total_count, or a short page. A getter with no total_count stops after one page.
+        # A run here has 130+ jobs, so page until total_count or a short page.
         base = f"{API_ROOT}/repos/{repo}/actions/runs/{run_id}/jobs?per_page={PER_PAGE}"
         collected: list[dict] = []
         page = 1

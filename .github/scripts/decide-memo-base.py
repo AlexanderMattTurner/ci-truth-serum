@@ -1,20 +1,14 @@
 #!/usr/bin/env python3
 """Print the newest commit on this branch at which a gate's work job actually PASSED.
 
-A decide job diffs the PR's whole `base…head` range, so one touch of a watched path makes
-each later push run the expensive job again. A `ready_for_review` re-fire diffs the SAME
-head twice. The caller diffs from the commit that this prints instead. It prints nothing
-when it cannot answer, so an unknown costs a re-run and never a skip.
+The decide job diffs from this commit. An empty output means "no anchor", so a
+doubt costs a re-run and never a skip.
 
-SOUNDNESS: the anchor must be a tree that the work actually ran on.
-  * Its work job CONCLUDED SUCCESS, never `skipped`, because a skip inherits an older green.
-  * A FAILED run never anchors, so the delta that broke the job stays in each later diff.
-  * Only a COMPLETED success is listed, so the current run never anchors on itself.
+SOUNDNESS: the anchor must be a tree that the work ran on.
+  * Its work job CONCLUDED SUCCESS; a `skipped` job inherits an older green.
+  * A FAILED or incomplete run never anchors.
   * The anchor is an ANCESTOR of the head, because a force-push rewrites history.
-  * The anchor EXPIRES, because a pass also caches its registry, base image and toolchain.
-
-Each check falls back to "no anchor" and prints its reason to stderr. Stdlib only: the
-decide job runs on a bare runner, and shells out to `gh api` and `git`.
+  * The anchor EXPIRES, because a pass also caches its registry and toolchain.
 
 Env: GITHUB_REPOSITORY, GH_TOKEN, WORKFLOW_REF, HEAD_BRANCH, HEAD_SHA,
      MEMO_ANCHOR_JOBS (ERE over job names).
@@ -28,18 +22,17 @@ import sys
 from datetime import UTC, datetime, timedelta
 
 RUNS_PER_PAGE = 20
-# How old a verified run may be and still anchor the memo diff. It is a soundness property
-# of the memo, so no input sets it.
+# A soundness property of the memo, so no input sets it.
 MAX_AGE = timedelta(days=7)
 
 
 def note(message: str) -> None:
-    """Say why an anchor was rejected. A silent fallback reads as a memo that worked."""
+    """Say why an anchor was rejected."""
     print(f"decide-memo-base: {message}", file=sys.stderr)
 
 
 def gh_api(path: str) -> dict | None:
-    """One `gh api` GET, or None when the call fails. An API fault is a fallback."""
+    """One `gh api` GET, or None when the call fails."""
     result = subprocess.run(
         ["gh", "api", path], capture_output=True, text=True, check=False
     )
@@ -51,7 +44,6 @@ def gh_api(path: str) -> dict | None:
 
 def git_ok(*args: str) -> bool:
     # cwd-git-ok: names the process's own working directory explicitly.
-    # So an in-process caller elsewhere never inherits a stale one.
     return (
         subprocess.run(
             ["git", *args],
@@ -65,21 +57,16 @@ def git_ok(*args: str) -> bool:
 
 
 def workflow_file(workflow_ref: str) -> str | None:
-    """The workflow's file name from github.workflow_ref, `<owner>/<repo>/<path>@<ref>`.
-
-    The API keys runs by that base name. The ref, not an input, keeps a reusable caller
-    pointed at ITS OWN workflow."""
+    """The file name from github.workflow_ref, `<owner>/<repo>/<path>@<ref>`."""
     without_ref = workflow_ref.split("@", 1)[0]
     name = without_ref.rsplit("/", 1)[-1]
     return name or None
 
 
 def verified_head(repository: str, run_id: int, anchor_jobs: re.Pattern[str]) -> bool:
-    """True when a job whose name matches `anchor_jobs` ran in this run and passed.
+    """True when a job whose name matches `anchor_jobs` passed in this run.
 
-    A run whose gate skipped every expensive job still concludes success through its
-    always() reporter. Only the JOB says that this tree was tested."""
-    # A failed fetch reads as "not verified", which keeps today's base, like every doubt here.
+    A run that skipped each expensive job still succeeds through its always() reporter."""
     jobs = gh_api(f"repos/{repository}/actions/runs/{run_id}/jobs?per_page=100") or {}
     for job in jobs.get("jobs", []):
         if (
@@ -110,9 +97,8 @@ def main() -> None:
     if runs is None:
         return
     for run in runs.get("workflow_runs", []):
-        # A completed run at the SAME head is the strongest anchor: the memo diff is empty.
-        # That is the re-fire case (ready_for_review, a label edit), so the loop keeps the head.
-        # Cost: once the memo ACTS, a "Re-run all jobs" on such a head skips the work.
+        # A run at the SAME head gives an empty diff (a ready_for_review re-fire).
+        # Cost: a "Re-run all jobs" on such a head then skips the work.
         candidate = run.get("head_sha", "")
         age = datetime.now(UTC) - datetime.fromisoformat(run["run_started_at"])
         if age > MAX_AGE:

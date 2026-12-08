@@ -18,9 +18,8 @@ elif command -v uuidgen >/dev/null 2>&1; then
 else
   sentinel="PR_EOF_$$_${RANDOM}_${RANDOM}"
 fi
-# A swallowed failure here would silently hand Claude an empty list and the
-# downstream "subsume" step would close zero PRs while reporting success — fail
-# loudly per CLAUDE.md's "Fail loudly" guidance.
+# A swallowed failure gives Claude an empty list, and the "subsume" step then
+# closes zero PRs and reports success. So a failure here stops the script.
 listing=$(gh pr list \
   --state open \
   --search "author:app/dependabot" \

@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# changelog-notes.sh VERSION [CHANGELOG] — print the released-version section of
-# a Keep-a-Changelog file (the body under `## [VERSION] - DATE`, up to the next
-# `## ` header), for use as GitHub Release notes. Errors if the section is
-# missing or empty: a release without its CHANGELOG section means the release
-# flow skipped the curation step, which should fail loudly, not publish blank
-# notes.
+# changelog-notes.sh VERSION [CHANGELOG] — print the section of a
+# Keep-a-Changelog file for the released version, as GitHub Release notes.
+# The section is the body under `## [VERSION] - DATE`, up to the next `## `.
+# The script fails if the section is missing or empty: the release flow then
+# skipped curation.
 set -euo pipefail
 
 if [[ $# -lt 1 || $# -gt 2 ]]; then

@@ -26,9 +26,8 @@ module.exports = async ({ github, context }) => {
     `**Event:** ${run.event}`,
   ].join("\n");
 
-  // issues.create silently drops labels the caller cannot create, so ensure
-  // the label exists first; a 422 "already_exists" means another run (or a
-  // human) beat us to it.
+  // issues.create silently drops a label that the caller cannot create, so
+  // create the label first. A 422 "already_exists" means that it exists.
   try {
     await github.rest.issues.createLabel({
       ...context.repo,
