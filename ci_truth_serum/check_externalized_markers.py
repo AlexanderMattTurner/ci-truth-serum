@@ -44,6 +44,8 @@ from typing import NamedTuple
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _cts_files import read_text_or_none  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_linecheck import LINE_KEY  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import LineLoader as _LineLoader  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import annotation_re  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import is_yaml_source  # noqa: E402,I001  # pylint: disable=wrong-import-position
@@ -181,7 +183,7 @@ def _iter_steps(steps: object) -> list[Step]:
         if not isinstance(step, dict):
             continue
         run = step.get("run") if isinstance(step.get("run"), str) else ""
-        out.append(Step(step.get("__line__"), run, step.get("uses")))
+        out.append(Step(step.get(LINE_KEY), run, step.get("uses")))
     return out
 
 
@@ -244,23 +246,22 @@ def analyze(
             if not isinstance(job, dict):
                 continue
             found += _analyze_unit(
-                f"job {job_id}", job.get("__line__"), job.get("steps"), markers, reader
+                f"job {job_id}", job.get(LINE_KEY), job.get("steps"), markers, reader
             )
     runs = doc.get("runs")
     if isinstance(runs, dict):
         found += _analyze_unit(
-            "composite action", runs.get("__line__"), runs.get("steps"), markers, reader
+            "composite action", runs.get(LINE_KEY), runs.get("steps"), markers, reader
         )
     return found
 
 
 def _repo_reader(rel: str) -> str:
-    """Read a repo-relative file under REPO_ROOT, "" if unreadable — a missing
-    referenced script or action is simply nothing to scan, not a crash."""
-    try:
-        return (REPO_ROOT / rel).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return ""
+    """The text of a repo-relative file under REPO_ROOT, or "" when it cannot be read.
+
+    A missing script or action has nothing to scan, so the check goes on.
+    """
+    return read_text_or_none(REPO_ROOT / rel) or ""
 
 
 def check_file(

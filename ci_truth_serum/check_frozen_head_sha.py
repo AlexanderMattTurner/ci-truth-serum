@@ -52,6 +52,7 @@ from _cts_bash_ast import command_name  # noqa: E402,I001  # pylint: disable=wro
 from _cts_bash_ast import command_words  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_bash_ast import iter_nodes  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_bash_ast import parse  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_linecheck import LINE_KEY  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import LineLoader as _LineLoader, is_checkout_step  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import annotation_re  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
@@ -282,7 +283,7 @@ def find_violations(text: str) -> list[tuple[int | None, str]]:
         """Record one finding for STEP unless its block opts out, or unless the
         step already carries one — a step spending the SHA directly AND through
         an env var has one edit to make, so it earns one line."""
-        line = step.get("__line__")
+        line = step.get(LINE_KEY)
         block = _step_block(lines, line) if isinstance(line, int) else ""
         if _step_opted_out(block) or line in flagged:
             return

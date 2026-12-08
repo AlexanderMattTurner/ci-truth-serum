@@ -74,6 +74,7 @@ import yaml
 from tree_sitter import Node
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _cts_files import read_text_or_none  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     PathologicalInputError,
     command_arguments,
@@ -87,6 +88,7 @@ from _cts_comments import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
     comment_lines,
 )
 from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+    LINE_KEY,
     LineLoader,
     workflow_files,
     yaml_script_view,
@@ -216,7 +218,7 @@ def checkouts(text: str, workflow: Path) -> list[Checkout] | None:
                 != "false"
             )
             window = _window(steps, index + 1)
-            line = step.get("__line__", 1)
+            line = step.get(LINE_KEY, 1)
             found.append(
                 Checkout(workflow, job_name, line, window, tuple(raw.split()), cone)
             )
@@ -310,9 +312,8 @@ def _action_steps(action_dir: str, root: Path) -> list[JsonObject]:
     check never read.
     """
     for name in ("action.yml", "action.yaml"):
-        try:
-            text = (root / action_dir / name).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        text = read_text_or_none(root / action_dir / name)
+        if text is None:
             continue
         try:
             doc = yaml.safe_load(text)
@@ -601,9 +602,8 @@ def _shell_closure(
     pending = list(entrypoints)
     while pending:
         importer = pending.pop()
-        try:
-            text = (root / importer).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        text = read_text_or_none(root / importer)
+        if text is None:
             continue
         shell_targets, python_targets = _shell_targets(text)
         python |= {
@@ -651,9 +651,8 @@ def declared_needs(reached: Iterable[str], root: Path) -> list[Need]:
     """
     found: list[Need] = []
     for rel in sorted(reached):
-        try:
-            text = (root / rel).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        text = read_text_or_none(root / rel)
+        if text is None:
             continue
         for line, comment in sorted(comment_lines(text, rel).items()):
             for match in _NEEDS_RE.finditer(comment):
