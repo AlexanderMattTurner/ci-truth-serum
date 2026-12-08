@@ -1,16 +1,14 @@
 #!/usr/bin/env node
 /**
- * Stop: once this session has pushed, ask ONCE whether ALL the requested work is finished,
- * and block the stop until it answers. The check ARMS on the first of two random draws.
- * One is a moment in the window after the first push. The other is the k-th stop after it,
- * k from 1 to ARMING_STOPS_MAX. Before arming, the stop is allowed silently.
+ * Stop: after a push, ask ONCE whether ALL the requested work is finished, and block the
+ * stop until it answers. It ARMS at a random moment after the first push, or at a random
+ * k-th stop (k <= ARMING_STOPS_MAX), whichever comes first.
  *
- * The push is RECORDED, never parsed: `.claude/settings.json` runs this file with
- * `--record-push` on PreToolUse under the `Bash(git push:*)` matcher. The pings are bounded
- * (default 3, `COMPLETION_CHECK_MAX`), and `COMPLETION_CHECK=0` disables the check. An armed
- * stop with nothing to certify is allowed WITHOUT spending the one shot: a turn with no tool,
- * or only empty `ReadNotifications` polls. Advisory posture: malformed events and state
- * failures allow the stop. The template ships no node_modules, so there are no dependencies.
+ * `.claude/settings.json` RECORDS the push with `--record-push` on PreToolUse under the
+ * `Bash(git push:*)` matcher. `COMPLETION_CHECK_MAX` caps the pings (default 3), and
+ * `COMPLETION_CHECK=0` disables the check. A turn with no tool, or only empty
+ * `ReadNotifications` polls, does not spend the one shot.
+ * Advisory: a malformed event or a state failure allows the stop. No dependencies.
  */
 import { mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,25 +26,23 @@ import {
 export const AFFIRMATION = "Yes.";
 
 /**
- * What the agent leads with when work remains, so the operator can count real catches.
- * Count only replies whose FIRST line is the marker: the literal also sits in this file,
- * its test and the question text.
+ * The first line of a reply when work remains. Count only replies that OPEN with it:
+ * the literal also sits in this file, its test and the question.
  */
 export const RESUMPTION = "**Resuming work**";
 
-/** Times the question is asked before the stop is allowed. */
+/** The default ping cap. */
 export const DEFAULT_MAX_PINGS = 3;
 
-/** Width of the window after the first push that the arming moment is drawn from. */
+/** The window after the first push that holds the arming moment. */
 export const PUSH_WINDOW_MS = 5 * 60 * 1000;
 
-/** Largest k the arming stop count is drawn from, so the check arms within k stops. */
+/** The largest arming stop count. */
 export const ARMING_STOPS_MAX = 3;
 
 /**
- * Whether this reply answers the question. The answer must be the LAST non-empty line, so
- * "Yes. the tests pass, but …" does not end the check. Emphasis, backticks, case and the
- * period are ignored, so a cosmetic difference cannot trap a session.
+ * Whether the LAST non-empty line of the reply is the answer. Emphasis, backticks, case
+ * and the period are ignored.
  * @param {string} text
  * @returns {boolean}
  */
@@ -58,9 +54,9 @@ export function isAffirmative(text) {
 }
 
 /**
- * The question fed back to the agent when the stop is blocked.
- * @param {number} ping 1-based number of this ping
- * @param {number} max total pings allowed
+ * The question for a blocked stop.
+ * @param {number} ping 1-based
+ * @param {number} max
  * @returns {string}
  */
 export function question(ping, max) {
@@ -85,15 +81,14 @@ export function question(ping, max) {
 /** The exact empty-poll result text `ReadNotifications` returns. */
 const EMPTY_POLL_RESULT = "No queued notifications.";
 
-/** The tool whose empty result carries no signal — see the header comment. */
+/** The tool whose empty result is no work. */
 const EMPTY_POLL_TOOL = "ReadNotifications";
 
 const isToolResult = (/** @type {TranscriptPart} */ part) =>
   part?.type === "tool_result";
 
 /**
- * Text of a tool_result part, whether its `content` is a plain string or a block
- * array.
+ * Text of a tool_result part, from a string or a block array.
  * @param {TranscriptPart} part
  * @returns {string}
  */
@@ -108,9 +103,8 @@ function toolResultText(part) {
 }
 
 /**
- * The turn that just ended, back to the user prompt that opened it: the last assistant
- * text, and whether it called a tool worth certifying. A tool result is a user-role entry,
- * so only an entry with no `tool_result` opens a turn. Sidechain lines are skipped.
+ * The last turn: its last assistant text, and whether it called a tool worth certifying.
+ * A user entry with no `tool_result` opens a turn.
  * @param {string} transcript raw JSONL
  * @returns {{reply: string, usedTools: boolean}}
  */
@@ -127,8 +121,7 @@ export function readTurn(transcript) {
     } catch {
       continue;
     }
-    // A subagent's lines carry the parent's session and would read as the main
-    // thread's turn boundary, tool calls and reply.
+    // A subagent (sidechain) line carries the parent's session.
     if (entry?.isSidechain === true) continue;
     const message = entry?.message;
     const parts = /** @type {TranscriptPart[]} */ (
@@ -155,8 +148,7 @@ export function readTurn(transcript) {
       .trim();
     if (reply === null && text !== "") reply = text;
   }
-  // Each tool_use is matched to its tool_result by id, because the result text is
-  // what decides an empty poll. A poll that finds something still counts.
+  // Match each tool_use to its result by id; the text decides an empty poll.
   const usedTools = toolUses.some((use) => {
     if (use.name !== EMPTY_POLL_TOOL) return true;
     return toolResults.get(use.id)?.trim() !== EMPTY_POLL_RESULT;
@@ -169,7 +161,7 @@ export function readTurn(transcript) {
  *   stopsLeft: number, pings: number, done: boolean}} CheckState
  */
 
-/** The state a session starts from: no push yet, so nothing to arm on. */
+/** The state before a push. */
 const FRESH = Object.freeze({
   pushedAt: null,
   deadlineMs: null,
@@ -179,7 +171,7 @@ const FRESH = Object.freeze({
 });
 
 /**
- * This session's state file, or null when the session id is not a safe filename.
+ * This session's state file, or null for an unsafe session id.
  * @param {unknown} sessionId
  * @param {string} dir
  * @returns {string|null}
@@ -189,8 +181,7 @@ export function statePath(sessionId, dir) {
 }
 
 /**
- * The state in `path`. An absent or unreadable file gives the fresh state. A field that
- * fails to parse gets its fresh value, so a damaged record arms at this stop: the safe way.
+ * The state in `path`. A damaged field gets its fresh value, so it arms.
  * @param {string} path
  * @returns {CheckState}
  */
@@ -215,8 +206,7 @@ export function readState(path) {
 /**
  * @param {string} path
  * @param {CheckState} state
- * @returns {boolean} whether `state` reached `path`. A blocked stop is only safe
- *   while the count advances, so every caller allows the stop when this fails.
+ * @returns {boolean} whether `state` reached `path`; on false, callers allow the stop
  */
 function save(path, state) {
   try {
@@ -228,11 +218,10 @@ function save(path, state) {
 }
 
 /**
- * The PreToolUse arm: stamp the time of this session's first push. The settings.json
- * matcher decides what a push is. Later pushes keep the first stamp.
- * @param {string} path the session's state file
+ * The PreToolUse arm: stamp the time of the first push.
+ * @param {string} path
  * @param {number} now epoch milliseconds
- * @returns {boolean} whether a first push was recorded by this call
+ * @returns {boolean} whether this call recorded the first push
  */
 export function recordPush(path, now) {
   const state = readState(path);
@@ -241,9 +230,8 @@ export function recordPush(path, now) {
 }
 
 /**
- * One Stop event: a response that blocks it with the question, or null. The arming draw is
- * stored once, and only an affirmation or a spent ping budget ends the check.
- * @param {{session_id?: unknown, transcript_path?: unknown}} payload the Stop payload
+ * One Stop event: a block with the question, or null. An affirmation or the ping cap ends it.
+ * @param {{session_id?: unknown, transcript_path?: unknown}} payload
  * @param {{stateDir?: string, maxPings?: number, now?: () => number,
  *   random?: () => number}} [options] test overrides
  * @returns {{decision: string, reason: string}|null}
@@ -258,7 +246,7 @@ export function run(payload, options = {}) {
   const transcript = payload?.transcript_path;
   if (path === null || typeof transcript !== "string") return null;
   const envMax = Number(process.env.COMPLETION_CHECK_MAX);
-  // Only a finite positive integer bounds the pings; `Infinity` would never end them.
+  // `Infinity` would never end the pings.
   const max =
     options.maxPings ??
     (Number.isInteger(envMax) && envMax > 0 ? envMax : DEFAULT_MAX_PINGS);
@@ -267,7 +255,7 @@ export function run(payload, options = {}) {
 
   const state = readState(path);
   if (state.done || state.pushedAt === null) return null;
-  // The draw is stored on first use, so every later Stop reads the same moment.
+  // Store the draw once, so every later Stop reads the same moment.
   const deadlineMs =
     state.deadlineMs ?? state.pushedAt + Math.floor(random() * PUSH_WINDOW_MS);
   const stopsLeft =
@@ -278,8 +266,7 @@ export function run(payload, options = {}) {
 
   const { reply, usedTools } = readTurn(readTranscriptTail(transcript));
   if (state.pings === 0) {
-    // A turn with nothing to certify neither counts toward the arming stop nor spends
-    // the one shot. The question is still owed on the next turn that does work.
+    // A turn with nothing to certify does not count, and the question stays owed.
     if (!usedTools || reply === "") {
       save(path, armed);
       return null;
@@ -289,9 +276,7 @@ export function run(payload, options = {}) {
       return null;
     }
   } else if (isAffirmative(reply)) {
-    // A question is outstanding, so the reply answers IT — with or without a tool
-    // call. Before the first ping, the reply answers the USER. So a turn that ends in
-    // "Yes." must not spend the one shot on a question never asked.
+    // Only after a ping does the reply answer the question, not the USER.
     save(path, { ...armed, done: true });
     return null;
   }
@@ -323,7 +308,6 @@ if (isMain(import.meta.url)) {
       if (response) process.stdout.write(`${JSON.stringify(response)}\n`);
     }
   } catch {
-    // Fail open: a malformed payload or an unwritable state directory allows the stop.
-    // So this hook never holds a session open on its own defect.
+    // Fail open: a defect of this hook never holds a session open.
   }
 }

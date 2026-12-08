@@ -1,9 +1,7 @@
 # Run with: `pre-commit run --all-files` (or install with `pre-commit install`).
-# CI runs this via `.github/workflows/pre-commit.yaml` regardless of whether
-# contributors have pre-commit installed locally. The existing `.hooks/pre-commit`
-# handles staged-file formatting via lint-staged on every commit; this config
-# adds wider hygiene checks (shellcheck, large-file detection, JSON/YAML
-# validity, etc.) that aren't covered there.
+# CI runs this through `.github/workflows/pre-commit.yaml` for every contributor.
+# `.hooks/pre-commit` formats staged files through lint-staged at each commit.
+# This config adds wider checks: shellcheck, large files, JSON/YAML validity.
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
@@ -29,8 +27,7 @@ repos:
     rev: v0.11.0.1
     hooks:
       - id: shellcheck
-        # Enable one optional check beyond the defaults: require [[ ]] over
-        # [ ] in bash/ksh.
+        # Require [[ ]] over [ ] in bash/ksh.
         args: [-x, -P, .claude/hooks, -o, require-double-brackets]
 
   - repo: https://github.com/scop/pre-commit-shfmt
@@ -39,19 +36,16 @@ repos:
       - id: shfmt
         args: [-i, "2", -w]
 
-  # Lints workflow/action correctness and runs shellcheck on inline `run:`
-  # blocks that the standalone shellcheck hook can't see. Python-wrapped so it
-  # needs no Go toolchain in the Python-only pre-commit CI job.
+  # Lints workflows and runs shellcheck on inline `run:` blocks.
+  # The Python wrapper needs no Go toolchain in the pre-commit CI job.
   - repo: https://github.com/Mateusz-Grzelinski/actionlint-py
     rev: v1.7.12.24
     hooks:
       - id: actionlint
 
-  # Catches markdown that does not render as written — malformed tables, broken
-  # link fragments, code spans that swallow their delimiters — plus the local
-  # `orphan-table-row` rule (see scripts/markdownlint-orphan-table-row.mjs).
-  # Prettier owns whitespace/wrapping; every rule it touches is off in
-  # .markdownlint-cli2.jsonc so the two never rewrite each other.
+  # Finds markdown that does not render as written, plus the local
+  # `orphan-table-row` rule. Prettier owns whitespace and wrapping, so
+  # .markdownlint-cli2.jsonc turns off each rule that Prettier touches.
   - repo: https://github.com/DavidAnson/markdownlint-cli2
     rev: v0.23.1
     hooks:
@@ -67,8 +61,7 @@ repos:
 
   - repo: local
     hooks:
-      # Dogfood every tier through the same aggregates consumers enable, so a
-      # check added to a tier immediately lints this repo too.
+      # Run each tier through the aggregates that consumers enable.
       - id: check-tier1
         name: "dogfood aggregate: every Tier 1 (honesty + identity) check"
         entry: python -m ci_truth_serum.run_tier 1
@@ -85,12 +78,9 @@ repos:
       - id: check-tier2
         name: "dogfood aggregate: every Tier 2 (opinionated) check"
         entry: python -m ci_truth_serum.run_tier 2
-        # check_failure_notifier_coverage is skipped here and re-listed below
-        # with always_run, so it reports on a commit the aggregate's file
-        # filters would sit out. Shipping a strict mode we do not enable on
-        # ourselves is the same vacuous green the package exists to catch.
-        # The retry flags name this repo's one retry primitive, so a call that
-        # already delegates to it passes and the failure message points at it.
+        # check_failure_notifier_coverage runs below with always_run, so it
+        # also reports on a commit that the file filters skip.
+        # The retry flags name this repo's retry helper, so a call to it passes.
         args:
           - --skip
           - check_failure_notifier_coverage
@@ -127,21 +117,15 @@ repos:
       - id: check-extras
         name: "dogfood aggregate: every Extras Python check"
         entry: python -m ci_truth_serum.run_tier extras
-        # check_global_stdio_swap is skipped, per its own docstring's scoping
-        # advice: nothing in this package runs concurrently, so a swap here
-        # cannot produce the interleaving the check exists to prevent.
-        # check_cron_alert_coverage is skipped for the same reason as
-        # check_failure_notifier_coverage above: it is re-listed in strict mode.
+        # check_global_stdio_swap: nothing in this package runs concurrently.
+        # check_cron_alert_coverage runs below in strict mode.
         args:
           [--skip, check_global_stdio_swap, --skip, check_cron_alert_coverage]
-        # Excluded files quote the banned idioms by necessity: the prose-honesty
-        # checks' test/fuzz fixtures embed un-annotated hits on purpose, a
-        # check's own suite must hold the argv shape it detects (a fixture that
-        # carried the opt-out would test nothing), the
-        # README catalog must name each banned pattern to document its check,
-        # and the inherited automation harness under .claude/ carries
-        # deliberately illustrative `path/to/file.py:42` placeholders (it is
-        # out of scope for this package's lint gate, as in ruff's config).
+        # These files must quote the banned idioms:
+        # - the prose checks' test and fuzz fixtures hold hits with no opt-out;
+        # - a check's own suite holds the argv shape that it detects;
+        # - README.md names each banned pattern to document its check;
+        # - .claude/ holds `path/to/file.py:42` samples and is out of lint scope.
         exclude: |
           (?x)^(
             README\.md
@@ -167,12 +151,9 @@ repos:
         language: python
         additional_dependencies: ["zizmor==1.25.2"]
         pass_filenames: false
-        # --no-online-audits: the online rules ask api.github.com for advisories
-        # and refs. A sandboxed or repo-scoped session gets 403 there, so the
-        # hook failed on a network answer instead of on the tree, and a commit
-        # or a push could not complete. The online rules still run on every PR:
-        # .github/workflows/zizmor.yaml audits the same .github/ directory from
-        # a runner that reaches the API.
+        # --no-online-audits: a sandboxed session gets 403 from api.github.com,
+        # which blocks the commit. .github/workflows/zizmor.yaml runs the online
+        # rules on each PR, from a runner that reaches the API.
         args: [".github/", "--no-online-audits"]
         files: ^\.github/
 

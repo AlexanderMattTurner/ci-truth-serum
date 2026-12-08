@@ -1,17 +1,10 @@
 #!/usr/bin/env node
 /**
- * Once per segment, at a random moment inside it, ask the agent one of the
- * {@link PROMPTS} questions about its work. The same hash picks the moment and the
- * question, so each hook process agrees with no shared state.
- *
- * Segments count from the session's OWN first event, so each session's first moment
- * is ahead of it. An epoch-aligned grid drops the first segment for half the sessions.
- *
- * The check rides an event that the agent ALREADY runs under: its own tool call, or a
- * prompt from the user. So an idle session is never woken. A moment that passed while
- * the agent was idle moves to its next event. So a session that works in bursts is
- * asked at the same rate. Only the main thread is asked. Advisory: every fault exits
- * silently. The template ships no node_modules, so this has no dependencies.
+ * Once per segment, at a random moment, ask the agent one {@link PROMPTS} question.
+ * One hash picks the moment and the question, so processes share no state.
+ * Segments count from the session's OWN first event. The check rides a tool call or a
+ * user prompt, so it never wakes an idle session; a missed moment moves to the next event.
+ * Only the main thread is asked. Advisory: every fault exits silently. No dependencies.
  */
 import { createHash } from "node:crypto";
 import {
@@ -34,14 +27,10 @@ import {
   writeFileNoFollow,
 } from "./lib-hook-io.mjs";
 
-/** The window each check falls in. One check per window, wherever in it the draw lands. */
+/** The window that holds one check. */
 export const SEGMENT_MS = 12 * 60 * 1000;
 
-/**
- * The questions. Each opens `**Bullshit check`, the prefix the wiring tests match.
- * The first two ask for an ARTIFACT (a command, a file, a failure), not a re-reading
- * of the agent's own reasoning. The third asks what the work can delete.
- */
+/** The questions. Each opens `**Bullshit check`, the prefix the wiring tests match. */
 export const PROMPTS = Object.freeze([
   `<!-- periodic bullshit check -->
 **Bullshit check.** Answer from artifacts, not from memory:
@@ -66,15 +55,14 @@ Then make the changes. Prefer deleting over simplifying, simplifying over optimi
 /**
  * @param {string} sessionId
  * @param {number} segment
- * @returns {string} the question this session gets for this segment. It reads another
- *   word of the {@link offsetMs} digest, so the question and the moment vary apart.
+ * @returns {string} the question for this segment
  */
 export function promptFor(sessionId, segment) {
   return PROMPTS[digestOf(sessionId, segment).readUInt32BE(4) % PROMPTS.length];
 }
 
 /**
- * This session's state file, or null when the session id is not a safe filename.
+ * This session's state file, or null for an unsafe session id.
  * @param {unknown} sessionId
  * @param {string} [dir]
  * @returns {string|null}
@@ -89,10 +77,9 @@ export function statePath(
 
 /**
  * @param {number} now epoch milliseconds
- * @param {number} start epoch milliseconds of this session's first event
+ * @param {number} start epoch milliseconds of the first event
  * @param {number} [segmentMs]
- * @returns {number} the index of the segment `now` falls in, counting from `start`,
- *   so segment 0 opens at the session's first event.
+ * @returns {number} the segment of `now`
  */
 export function segmentOf(now, start, segmentMs = SEGMENT_MS) {
   return Math.floor((now - start) / segmentMs);
@@ -102,8 +89,7 @@ export function segmentOf(now, start, segmentMs = SEGMENT_MS) {
  * @param {string} sessionId
  * @param {number} segment
  * @param {number} [segmentMs]
- * @returns {number} how far into `segment` this session's check falls, in milliseconds.
- *   The hash is public: it spreads the moments, and hides nothing from an agent.
+ * @returns {number} the offset into `segment`, in milliseconds
  */
 export function offsetMs(sessionId, segment, segmentMs = SEGMENT_MS) {
   return digestOf(sessionId, segment).readUInt32BE(0) % segmentMs;
@@ -112,8 +98,7 @@ export function offsetMs(sessionId, segment, segmentMs = SEGMENT_MS) {
 /**
  * @param {string} sessionId
  * @param {number} segment
- * @returns {Buffer} the bytes that both draws read, so the moment and the question
- *   always come from one hash of the pair.
+ * @returns {Buffer} the hash that both draws read
  */
 function digestOf(sessionId, segment) {
   return createHash("sha256").update(`${sessionId}:${segment}`).digest();
@@ -121,23 +106,20 @@ function digestOf(sessionId, segment) {
 
 /**
  * @typedef {object} SessionState
- * @property {number} start epoch milliseconds of this session's first event
- * @property {number} last  the last segment resolved, or -1 when none is yet
+ * @property {number} start epoch milliseconds of the first event
+ * @property {number} last  the last segment resolved, or -1
  */
 
 /**
  * @param {string} path
- * @returns {SessionState|null} the state at `path`, or null when the file is absent,
- *   unreadable, or holds anything but the two integers that {@link runCheck} writes.
- *   So an unknown record makes the session re-anchor.
+ * @returns {SessionState|null} the state, or null to re-anchor
  */
 export function readState(path) {
   try {
     const fields = readFileSync(path, "utf8").trim().split(" ");
     if (fields.length !== 2) return null;
     const [start, last] = fields.map(Number);
-    // Number("") is 0, so a blank field would anchor the session at the epoch and
-    // put every segment boundary decades behind it.
+    // Number("") is 0, so a blank field would anchor the session at the epoch.
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(last))
       return null;
     return start > 0 && last >= -1 ? { start, last } : null;
@@ -147,15 +129,10 @@ export function readState(path) {
 }
 
 /**
- * Whether this event carries the segment's check, and what to record. Each segment is
- * asked once, at its moment, or at once when the segment before it spent no check.
- * @param {object} args
- * @param {string} args.sessionId
- * @param {number} args.now
- * @param {SessionState|null} args.state  what the state file holds
- * @param {number} [args.segmentMs]
- * @param {boolean} [args.carryOverdue] whether an overdue check may ride this event.
- *   Only a tool call can, because a session that prompts wake is overdue at each wake.
+ * Whether this event fires the check, at its moment or overdue, and what to record.
+ * `carryOverdue` is for a tool call only: a prompt-woken session is overdue at each wake.
+ * @param {{sessionId: string, now: number, state: SessionState|null, segmentMs?: number,
+ *   carryOverdue?: boolean}} args
  * @returns {{fire: boolean, record: SessionState|null}}
  */
 export function decide({
@@ -165,8 +142,7 @@ export function decide({
   segmentMs = SEGMENT_MS,
   carryOverdue = true,
 }) {
-  // A clock that moved backwards past the anchor would put the session in a
-  // negative segment, whose moment is behind it — so re-anchor instead.
+  // A clock that moved back past the anchor gives a negative segment: re-anchor.
   if (state === null || now < state.start)
     return { fire: false, record: { start: now, last: -1 } };
   const { start, last } = state;
@@ -180,49 +156,42 @@ export function decide({
 }
 
 /**
- * Whether `record` reached `path`, by a rename from a sibling temp file. A concurrent
- * reader that saw no file would re-anchor the session and drop the segment's question.
+ * Whether `record` reached `path` by an atomic rename.
  * @param {string} path
  * @param {SessionState} record
  * @returns {boolean}
  */
 function publishState(path, record) {
   const tmp = `${path}.${process.pid}.tmp`;
-  // writeFileNoFollow because this predictable $TMPDIR path is one a co-tenant
-  // could pre-plant a symlink at.
+  // A co-tenant could plant a symlink at this predictable $TMPDIR path.
   if (!writeFileNoFollow(tmp, `${record.start} ${record.last}`)) return false;
   try {
     renameSync(tmp, path);
     return true;
   } catch {
-    // A directory planted at the path refuses the rename; leave no temp behind.
+    // A planted directory refuses the rename.
     rmSync(tmp, { force: true });
     return false;
   }
 }
 
 /**
- * Remove every claim file this session left under an earlier anchor. A re-anchored
- * session counts segments from a new start. So a stale `path.0` would refuse the new
- * segment 0's claim, and drop its question after the record marked it spent.
- * @param {string} path the state file's path
+ * Remove the claim files of an earlier anchor, which would refuse new claims.
+ * @param {string} path
  */
 function dropStaleClaims(path) {
   const dir = dirname(path);
   const prefix = `${basename(path)}.`;
-  // `force` ignores a claim another process removed first.
   for (const entry of readdirSync(dir))
     if (entry.startsWith(prefix) && !entry.endsWith(".tmp"))
       rmSync(join(dir, entry), { force: true });
 }
 
 /**
- * Whether THIS process asks for `segment`. Two tool calls that finish together both
- * decide to fire, and only one exclusive create wins. It removes the old claim.
- * @param {string} path the state file's path
+ * Whether THIS process asks for `segment`. Of two calls that both fire, one create wins.
+ * @param {string} path
  * @param {number} segment
- * @param {number} spent the last segment that spent a check, or -1. It names the claim
- *   file on disk; `segment - 1` leaks a claim for each segment the session idled through.
+ * @param {number} spent the last spent segment, or -1; it names the old claim
  * @returns {boolean}
  */
 function claimSegment(path, segment, spent) {
@@ -234,15 +203,12 @@ function claimSegment(path, segment, spent) {
   try {
     unlinkSync(`${path}.${spent}`);
   } catch {
-    // No claim from that segment, or none spent yet, so nothing to clean up.
+    // No old claim to remove.
   }
   return true;
 }
 
-/**
- * The events a question may ride. The agent runs under both anyway, so neither wakes
- * an idle session.
- */
+/** The events a question may ride. Neither wakes an idle session. */
 const CARRYING_EVENTS = Object.freeze(["PostToolUse", "UserPromptSubmit"]);
 
 /**
@@ -252,9 +218,7 @@ const CARRYING_EVENTS = Object.freeze(["PostToolUse", "UserPromptSubmit"]);
 
 /**
  * @param {HookPayload|undefined} payload
- * @returns {string|null} the event this question would ride, or null. A payload that
- *   NAMES no event gives null too: Claude Code drops a response stamped with the wrong
- *   event, and the segment's check is gone.
+ * @returns {string|null} the event, or null
  */
 export function carryingEvent(payload) {
   return (
@@ -265,22 +229,18 @@ export function carryingEvent(payload) {
 /**
  * @param {HookPayload|undefined} payload
  * @param {number} now
- * @returns {string|null} the question to ask, or null when this call carries none.
- *   The record is written BEFORE the question goes out, and a failed write drops the
- *   question. So a check that cannot record itself never repeats in the segment.
+ * @returns {string|null} the question, or null. A failed record write drops it.
  */
 export function runCheck(payload, now) {
   const event = carryingEvent(payload);
   if (event === null) return null;
-  // A subagent's tool call fires this hook too, with its own agent_id. An answer
-  // there costs the segment's check and ends with the subagent's context.
+  // A subagent's answer would cost the check and end with its context.
   if (payload?.agent_id !== undefined) return null;
   const sessionId = payload?.session_id;
   const path = statePath(sessionId);
   if (path === null) return null;
   const state = readState(path);
   const { fire, record } = decide({
-    // statePath returned a path, so the id passed its string test.
     sessionId: /** @type {string} */ (sessionId),
     now,
     state,
@@ -295,7 +255,6 @@ export function runCheck(payload, now) {
   if (record.last === -1) dropStaleClaims(path);
   if (!publishState(path, record)) return null;
   if (!fire) return null;
-  // decide only fires on a state it read, so this is the record's own `last`.
   const claimed = claimSegment(
     path,
     record.last,
@@ -314,8 +273,6 @@ if (isMain(import.meta.url)) {
         ? /** @type {HookPayload} */ (raw)
         : undefined;
     const prompt = runCheck(payload, Date.now());
-    // carryingEvent gave non-null for any payload that produced a question. Claude
-    // Code ignores a body stamped with another event.
     if (prompt !== null)
       process.stdout.write(
         JSON.stringify({
@@ -326,7 +283,6 @@ if (isMain(import.meta.url)) {
         }),
       );
   } catch {
-    // Advisory only: a malformed payload or an unwritable state directory costs
-    // one check, never the tool call.
+    // Advisory: a fault costs one check, never the tool call.
   }
 }

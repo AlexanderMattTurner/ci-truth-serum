@@ -1,4 +1,4 @@
-/** Shared I/O helpers for Claude Code hook scripts. */
+/** I/O helpers for hook scripts. */
 
 import {
   closeSync,
@@ -12,9 +12,8 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 /**
- * Write `content` to `path` without ever following a symlink there. In a world-writable
- * directory, anyone can put a symlink at a predictable name. An unlink and an exclusive
- * create (`wx`) give a fresh file or nothing. Returns false rather than throwing.
+ * Write `content` to `path`, never through a planted symlink: unlink, then create with `wx`.
+ * Returns false rather than throwing.
  * @param {string} path @param {string} content @param {number} [mode]
  * @returns {boolean}
  */
@@ -22,7 +21,7 @@ export function writeFileNoFollow(path, content, mode = 0o600) {
   try {
     unlinkSync(path);
   } catch {
-    // No entry, or an unremovable one: the exclusive create below is the real guard.
+    // The exclusive create below is the real guard.
   }
   let fd;
   try {
@@ -39,10 +38,8 @@ export function writeFileNoFollow(path, content, mode = 0o600) {
 }
 
 /**
- * True when this module is the process entry point (run directly as a CLI, not
- * imported). Guards an undefined `process.argv[1]` before resolving it, and
- * normalizes a relative invocation path to an absolute file URL before comparing.
- * @param {string} importMetaUrl  the caller's `import.meta.url`
+ * True when the caller is the process entry point, not an import.
+ * @param {string} importMetaUrl
  * @returns {boolean}
  */
 export function isMain(importMetaUrl) {
@@ -52,14 +49,11 @@ export function isMain(importMetaUrl) {
   );
 }
 
-/**
- * Hard cap on hook stdin. A well-formed payload is at most a few MB; 64 MiB
- * leaves headroom while refusing a runaway sender before its bytes OOM the hook.
- */
+/** Hard cap on hook stdin, so a runaway sender cannot OOM the hook. */
 export const MAX_STDIN_BYTES = 64 * 1024 * 1024;
 
 /**
- * Read a stream to a single Buffer, refusing to buffer past `maxBytes`.
+ * Read a stream to one Buffer, and throw past `maxBytes`.
  * @param {AsyncIterable<Buffer>} stream
  * @param {number} [maxBytes]
  * @returns {Promise<Buffer>}
@@ -87,9 +81,8 @@ export async function readStdinJson(maxBytes = MAX_STDIN_BYTES) {
 }
 
 /**
- * Dynamic-import `specifier`, or yield `{}` when it cannot load. A failed static import
- * crashes the hook before any catch, and the tool call proceeds UNGUARDED. With `{}`, the
- * first use throws into the hook's own catch, which takes its declared failure posture.
+ * Import `specifier`, or `{}` when it cannot load. A failed static import crashes the hook,
+ * and the tool call proceeds UNGUARDED. With `{}`, the first use throws into the hook's catch.
  * @param {string} specifier
  * @returns {Promise<Record<string, any>>}
  */
@@ -102,8 +95,7 @@ export async function lazyImport(specifier) {
 }
 
 /**
- * Message from a caught value (which is `unknown` under strict mode), appending
- * a one-level cause chain when the cause is itself an Error.
+ * A caught value's message, with one Error cause.
  * @param {unknown} err
  * @returns {string}
  */
@@ -113,15 +105,11 @@ export function errMessage(err) {
   return err.message + cause;
 }
 
-/**
- * Bound on how much transcript a hook reads per invocation. A transcript grows for the
- * whole session, so a whole-file read can outlive the hook's timeout in a long session.
- */
+/** The transcript bytes a hook reads, so it ends within the hook's timeout. */
 export const TRANSCRIPT_TAIL_BYTES = 8 * 1024 * 1024;
 
 /**
- * Last `maxBytes` of the file at `path`, trimmed to whole JSONL lines (the
- * leading partial line after a mid-file start is dropped).
+ * The last `maxBytes` of `path`, trimmed to whole JSONL lines.
  * @param {string} path
  * @param {number} [maxBytes]
  * @returns {string}
@@ -146,7 +134,7 @@ export function readTranscriptTail(path, maxBytes = TRANSCRIPT_TAIL_BYTES) {
  * The state file of one session, or null for an unsafe id: a rewrite could merge two sessions.
  * @param {unknown} sessionId
  * @param {string} dir
- * @param {string} suffix the file extension, `.segment` or `.json`
+ * @param {string} suffix
  * @returns {string|null}
  */
 export function sessionStatePath(sessionId, dir, suffix) {

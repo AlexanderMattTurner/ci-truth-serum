@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2034  # these are consumed by files that source this one
-# Single source of truth for the versions of the CI-only tools this repo pins.
+# Single source of truth for the pinned versions of CI-only tools.
 #
 # mergiraf is the syntax-aware merge driver that .gitattributes names. It
 # resolves the structural subset of a merge's conflicts, so only semantic
