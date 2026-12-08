@@ -1,28 +1,15 @@
 #!/usr/bin/env python3
 """Hold a repo's merge queue rule at parameters that can still merge.
 
-PROBLEM CLASS — an edit to the merge queue rule of a branch ruleset changes how
-the queue merges. The edit leaves no git trace, no pull request and no run log.
-Two shapes stop every merge, and neither turns a check red:
+An edit to a ruleset's merge queue rule leaves no git trace. This tool repairs
+two values that break the queue with no red check, and keeps all other values:
+  - `grouping_strategy: HEADGREEN` merges an untested entry on another's build.
+  - `max_entries_to_merge: 0` builds each group and merges none.
 
-  * `grouping_strategy: HEADGREEN` merges a whole group on the last entry's
-    green build, so an untested entry rides in on another entry's result.
-  * `max_entries_to_merge: 0` lets a group hold no entry at merge time. GitHub
-    builds each group, watches it pass, and merges none of them. Nothing fails
-    and nothing times out, so the queue simply stops.
-
-This tool repairs those two parameters. It leaves every other parameter as a
-human set it. A sync that rewrote a tuned value on each push would be a second
-invisible editor of the same state, which is the failure this tool exists to
-remove.
-
-Three adjacent states stop the same merges, and each one needs a human. The tool
-reports them and exits non-zero:
-
-  * the ruleset is not enforced, so the queue and every required check are off;
-  * the repo forbids the merge method the queue merges with;
-  * the ruleset holds no always-on bypass for the merge queue app, so it can
-    refuse the push that merges a group.
+It reports three states that need a human, and exits non-zero:
+  - the ruleset is not enforced;
+  - the repo forbids the queue's merge method;
+  - the ruleset holds no always-on bypass for the merge queue app.
 
 Modes:
   --check              report the drift and exit non-zero, and write nothing.
@@ -53,32 +40,25 @@ from sync_required_checks import (  # noqa: E402,I001  # pylint: disable=wrong-i
 
 TOOL = "sync-merge-queue"
 
-# The grouping takes one value. Under HEADGREEN an entry merges on another
-# entry's build, which is a correctness property rather than a tuning choice.
+# Under HEADGREEN, an entry merges on another entry's build.
 REQUIRED_GROUPING = "ALLGREEN"
 
-# A size of zero means no group can hold an entry, so every group builds, goes
-# green, and waits. Both keys must be above zero. How far above is a human's to
-# set, so the repair writes the smallest working value and leaves any positive
-# number alone.
+# At zero, every group builds, goes green, and waits. The repair writes 1 and
+# leaves a positive value alone.
 #   max_entries_to_merge   how many entries one merge may take
 #   max_entries_to_build   how many groups GitHub builds at once
 MUST_BE_POSITIVE = ("max_entries_to_merge", "max_entries_to_build")
 REPAIR_VALUE = 1
 
-# The queue merges with one method, and that method works only while the repo
-# settings allow it. A queue set to a method the repo forbids stalls the same
-# silent way.
+# The repo setting that must allow each queue merge method.
 ENABLING_SETTING = {
     "MERGE": "allow_merge_commit",
     "SQUASH": "allow_squash_merge",
     "REBASE": "allow_rebase_merge",
 }
 
-# GitHub merges a group by pushing the merged commit to the branch itself, and
-# that push is not a pull request. The ruleset judges the push against its own
-# rules, so the queue needs a bypass entry that holds for every push. The app id
-# is read at run time from the slug, because it is a GitHub-side value.
+# The queue pushes the merged commit outside a pull request, so it needs a bypass
+# entry for every push. The run reads the app id from the slug.
 MERGE_QUEUE_APP_SLUG = "github-merge-queue"
 APP_ACTOR_TYPE = "Integration"
 ALWAYS_BYPASS = "always"
@@ -118,9 +98,7 @@ def repairs_for(ruleset: dict, *, grouping: str | None = REQUIRED_GROUPING) -> d
 def last_edit(repo: str, ruleset_id: int, token: str) -> str:
     """Who last wrote this ruleset, and when, from GitHub's ruleset history.
 
-    This read only names the editor of a change that has no git trace. A failure
-    here goes into the returned text rather than up the stack, because a run
-    that raised on it would leave the queue it exists to repair broken."""
+    A failure goes into the returned text. A raise here would stop the repair."""
     path = f"{API_ROOT}/repos/{repo}/rulesets/{ruleset_id}/history?per_page=1"
     try:
         versions = github_request("GET", path, token)
@@ -150,9 +128,8 @@ def describe(repo: str, ruleset: dict, token: str) -> None:
 def merge_method_problem(repo: str, ruleset: dict, settings: dict) -> str | None:
     """The reason the repo forbids the method this queue merges with, or None.
 
-    Turning that method off in the repo settings stalls the queue the same
-    silent way: each group builds, goes green, and none of them merges. Only a
-    human can turn the method back on, so this reports and repairs nothing."""
+    Each group then goes green and none merges. Only a human can allow the
+    method, so this reports and repairs nothing."""
     method = queue_parameters(ruleset).get("merge_method")
     enabling = ENABLING_SETTING.get(method) if isinstance(method, str) else None
     if enabling and settings.get(enabling):
@@ -169,10 +146,8 @@ def merge_method_problem(repo: str, ruleset: dict, settings: dict) -> str | None
 def merge_queue_bypass_problem(ruleset: dict, token: str) -> str | None:
     """The reason the merge queue cannot push its merged commit, or None.
 
-    The queue builds the group, passes every check, and then fails the push,
-    which reads on the pull request as a merge that never happened. Only a human
-    can grant a bypass, so this reports it. A read that fails is reported too: a
-    green answer here would claim a grant this run never saw."""
+    Only a human can grant a bypass, so this reports it. A failed read is a
+    problem too, because this run never saw the grant."""
     try:
         app = github_request("GET", f"{API_ROOT}/apps/{MERGE_QUEUE_APP_SLUG}", token)
     except urllib.error.HTTPError as error:
@@ -207,8 +182,7 @@ def apply_repairs(
     grouping: str | None = REQUIRED_GROUPING,
 ) -> None:
     """Write REPAIRS over the merge_queue parameters, keep every other parameter,
-    then read the ruleset back. The PUT can answer 200 without applying, and a
-    stale answer would report a repaired queue that still refuses each merge."""
+    then read the ruleset back, because the PUT can answer 200 without applying."""
     rule = queue_rule(ruleset)
     assert rule is not None, "caller checked for a merge_queue rule"
     rule["parameters"] = {**(rule.get("parameters") or {}), **repairs}

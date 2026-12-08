@@ -1,55 +1,24 @@
 #!/usr/bin/env python3
 """Find the workflow runs that failed before any job started.
 
-A workflow file that GitHub cannot load never starts a job. The run still
-appears in the Actions tab, and it is still `completed`, but it holds zero jobs.
-That shape is what makes the failure INVISIBLE to the routing every other check
-in this pack reasons about:
-
-  * a failure notifier watching through `on.workflow_run` reports per JOB, so a
-    run with no jobs gives it nothing to name;
-  * `check-required-reporter`'s `if: always()` reporter is a job, so it does not
-    run either, and a required check stays "Expected — Waiting" instead of red;
-  * `_cts_failure_routing` credits route 2 (WATCHED) to a workflow that some
-    notifier lists. That credit is real for every failure a job produces, and
-    empty for this one. The hole is in the SHAPE of the run, not in the notifier
-    list, so no static read of the tree can close it.
-
-The result is a red that reaches nobody. The static lints in this pack cannot
-see it either: the file that will not load is the file the lints parsed happily,
-because the YAML that PyYAML accepts is not the same set as the YAML that the
-Actions loader accepts, and a `needs:` that names a job which does not exist is
-valid YAML to any parser. So this is an apply-side tool that reads run HISTORY,
-the way `sync-required-checks` reads a live ruleset. It is not a pre-commit lint,
-and it is in no tier aggregate::
+A workflow file that GitHub cannot load never starts a job. The run is `completed`
+with zero jobs, so it reports to nobody. A `workflow_run` notifier has no job to
+name, and an `if: always()` reporter never runs. A required check stays "Expected —
+Waiting". A static lint cannot see it either, because PyYAML accepts YAML that the
+Actions loader refuses. So this tool reads run HISTORY, and it is in no tier::
 
     startup-failure-scan --repo owner/name
     startup-failure-scan --repo owner/name --window-days 14 --format markdown
 
-Run it from a weekly health job. It reads the WHOLE window for every workflow,
-not the newest page of it, so the answer covers the week the report claims. The
-cost is one request per 100 completed runs, plus one per failing run whose
-conclusion is not `startup_failure`. The Actions API stops paginating at 1000
-items, which caps a single workflow at 10 listings and is the one gap the report
-names by workflow when it happens.
+Run it from a weekly health job. It reads the whole window for every workflow. The
+Actions API stops at 1000 items per listing, and the report names each workflow
+that passed that limit. The report names the REF of each run, because a workflow
+file loads per ref.
 
-The report names the REF each run used, and links the newest one. A workflow
-file loads per ref. A file that is healthy on the default branch still breaks on
-a branch that edits it. The old report named the file alone. It sent the reader
-to the default branch, the file loads there, and the finding looked false.
-
-THE OBVIOUS IMPLEMENTATION FAILS OPEN, which is why the listing here asks for
-`status=completed` and classifies the conclusion itself. A run that failed to
-load carries `conclusion: startup_failure`, not `conclusion: failure`. The runs
-listing's `status=` filter takes `failure`, so the natural one-line version of
-this scan — list the failures, count the ones with no jobs — returns an empty
-set forever and reports the repo healthy.
-
-Two conclusions are deliberately NOT counted as failures here, because both
-produce a zero-job run in normal operation and would swamp the report:
-`cancelled` (a run cancelled while it is still queued never starts a job) and
-`skipped`. Every remaining failing conclusion needs a real reason to hold no
-jobs, and a file that the loader rejected is the only one this tool has seen.
+The listing asks for `status=completed` and classifies the conclusion here. A run
+that failed to load has `conclusion: startup_failure`, which a `status=failure`
+filter never returns. `cancelled` and `skipped` runs are not failures here, because
+both hold zero jobs in normal operation.
 """
 
 import argparse
@@ -66,32 +35,27 @@ from dataclasses import dataclass
 API_ROOT = "https://api.github.com"
 # The GitHub REST maximum for `per_page`.
 PAGE_SIZE = 100
-# Where the Actions listings stop paginating. A workflow with more completed runs
-# in the window than this cannot be read in full by anybody, so the scan stops
-# here and the report says which workflows it could not finish.
+# Where the Actions listings stop paginating. The report names each workflow that
+# the scan could not finish.
 MAX_ITEMS = 1000
 
-# The run conclusions that mean "this run failed". `cancelled` and `skipped` are
-# excluded: both legitimately hold zero jobs, so counting them would report a
-# cancelled queue as a broken workflow file.
+# The run conclusions that mean "this run failed". `cancelled` and `skipped` hold
+# zero jobs in normal operation, so they are not here.
 FAILING_CONCLUSIONS = frozenset(
     {"failure", "startup_failure", "timed_out", "action_required", "stale"}
 )
 
-# A run the loader rejected before it built the job graph. It holds zero jobs by
-# construction, so the scan credits it without spending a jobs listing on it.
+# A run that the loader refused. It holds zero jobs, so it needs no jobs listing.
 STARTUP_FAILURE = "startup_failure"
 
-# A workflow whose file is gone. Its old runs cannot be repaired and it cannot
-# run again, so a finding on it names work that nobody can do.
+# A workflow whose file is gone. Nobody can repair it, so the scan skips it.
 DELETED_STATE = "deleted_workflow_file"
 
 
 def github_request(url: str, token: str) -> dict:
     """One authenticated GitHub REST GET; returns the parsed JSON body.
 
-    Errors propagate. A scan that swallowed a 403 would print an empty findings
-    table, and an empty table reads exactly like a healthy repo.
+    Errors propagate, because an empty table after a 403 reads as a healthy repo.
     """
     req = urllib.request.Request(url, method="GET")
     req.add_header("Authorization", f"Bearer {token}")
@@ -112,14 +76,8 @@ def paginate(
 ) -> tuple[list[dict], int]:
     """Every item under KEY in the listing at PATH, and the listing's own total.
 
-    Reads the whole listing rather than its first page. Reading one page would
-    make every answer a claim about the newest few runs while reading like a
-    claim about the window, and a report that quietly means less than it says is
-    the failure this tool exists to end.
-
-    The two returned numbers are equal unless the listing held more than
-    MAX_ITEMS, which is where the API stops paginating. The caller compares them
-    to see whether it read everything.
+    The read covers the whole listing, so the report covers the whole window. The
+    item count and the total differ only past MAX_ITEMS, which the caller checks.
     """
     items: list[dict] = []
     total = 0
@@ -131,10 +89,8 @@ def paginate(
         total = payload["total_count"]
         batch = payload[key]
         items.extend(batch)
-        # Stopping on the count as well as on a short page saves one request
-        # whenever the listing is an exact multiple of PAGE_SIZE. The count is
-        # re-read each page, so a run created mid-read moves the target rather
-        # than ending the loop early.
+        # The count stop saves a request when the listing fills its last page.
+        # Each page reads the count again, so a new run moves the target.
         if len(batch) < PAGE_SIZE or len(items) >= total:
             break
         page += 1
@@ -175,10 +131,8 @@ def is_failed(run: dict) -> bool:
 def started_no_job(repo: str, run: dict, token: str) -> bool:
     """True when RUN holds no jobs at all.
 
-    A `startup_failure` conclusion is decided without an API call: the loader
-    rejected the file before there was a job graph to build. Every other failing
-    conclusion has to be asked, because a `failure` that holds no jobs is the
-    same invisible shape reached by a different route.
+    A `startup_failure` needs no API call. Any other failing conclusion needs one,
+    because a `failure` with no jobs is the same invisible shape.
     """
     if run["conclusion"] == STARTUP_FAILURE:
         return True
@@ -193,16 +147,9 @@ def jobless_failures(repo: str, runs: list[dict], token: str) -> list[dict]:
 def run_ref(run: dict) -> str:
     """Where RUN ran, as a branch name or as a short commit SHA.
 
-    A branch name alone is ambiguous across repositories. `head_branch` holds
-    the branch name on its own, and a run from a fork carries a branch that
-    lives in the FORK. A reader sent to `patch-1` opens the scanned repository,
-    where that name is absent or belongs to somebody else's work. A cross-repo
-    head is therefore written the way GitHub writes it, `owner/fork:branch`.
-
-    Two runs name no branch this tool can place, and the short SHA stands in for
-    both. A run off a tag carries a null `head_branch`. A run from a fork that
-    has since been deleted carries a null `head_repository`, so the branch is
-    real but the repository holding it is unknown.
+    A fork's branch is written `owner/fork:branch`, as GitHub writes it, because
+    the bare name would point at the scanned repository. A tag run has a null
+    `head_branch`, and a deleted fork has a null `head_repository`. Both get the SHA.
     """
     branch = run["head_branch"]
     head_repo = run["head_repository"]
@@ -282,9 +229,7 @@ def _truncation_lines(findings: list[StartupFailure]) -> list[str]:
     ]
 
 
-# The two characters a Markdown table cell reads as syntax. `|` closes the cell,
-# and `\` escapes whatever follows it, so a value carrying one can defeat the
-# escape put on the other.
+# The two characters that a Markdown table cell reads as syntax.
 _CELL_SYNTAX = re.compile(r"[\\|]")
 _BACKTICK_RUN = re.compile(r"`+")
 
@@ -292,14 +237,9 @@ _BACKTICK_RUN = re.compile(r"`+")
 def _cell(text: str) -> str:
     """TEXT as the contents of one Markdown table cell.
 
-    A raw `|` closes the cell early, so the row grows a column and every heading
-    after it names the wrong value. Git allows a `|` in a branch name, and
-    GitHub allows one in a workflow's `name:`.
-
-    Both characters are escaped in ONE pass, so no pass can re-touch what an
-    earlier pass wrote. Escaping only `|` leaves the hole open: a name holding
-    `\\|` becomes `\\\\|`, which GFM reads as one literal backslash and then a
-    live column separator.
+    A raw `|` adds a column, and a branch or a workflow `name:` can hold one. One
+    pass escapes `|` and `\\`. With only `|` escaped, `\\|` becomes `\\\\|`, which
+    GFM reads as a backslash and then a live column separator.
     """
     return _CELL_SYNTAX.sub(lambda match: "\\" + match.group(), text)
 
@@ -307,18 +247,9 @@ def _cell(text: str) -> str:
 def _code_cell(text: str) -> str:
     """TEXT as a code span inside one Markdown table cell.
 
-    A code span ends at the first run of backticks as long as the run that
-    opened it. Git allows a backtick in a branch name, so a fixed one-backtick
-    fence lets a ref such as ``wip`odd`` close its own span, and the rest of the
-    ref renders as prose. The fence here is one backtick longer than the longest
-    run inside, which no content can close. A value that opens or closes with a
-    backtick also takes one space of padding, which the reader does not see.
-
-    Only the `|` is escaped, unlike `_cell`. GFM strips a `\\|` while it splits
-    the row, before it reads the span, so the pipe survives. A backslash is
-    literal inside a code span, so escaping one would SHOW the escape. Git
-    forbids a backslash in a ref name, so this is about the format rather than
-    about a value seen here.
+    A branch can hold a backtick, so the fence is one backtick longer than the
+    longest run inside. GFM strips a `\\|` before it reads the span, so only `|`
+    is escaped. A backslash is literal in a code span.
     """
     body = text.replace("|", "\\|")
     longest = max((len(run) for run in _BACKTICK_RUN.findall(body)), default=0)
