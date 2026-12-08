@@ -77,10 +77,9 @@ for f in .hooks/* .claude/hooks/*; do
   esac
 done
 
-# 3. Every PreToolUse hook must be invoked *through* safe-launch.sh so a syntax
-# error in the underlying hook can never lock the session. We check the first
-# token (the program actually executed), not a substring, so a command that
-# merely mentions "safe-launch.sh" in an argument can't pass by accident.
+# 3. Every PreToolUse hook must run through safe-launch.sh, so a hook syntax error
+# cannot lock the session. Check the first token, not a substring: an argument
+# that names safe-launch.sh does not pass.
 echo "Checking PreToolUse hooks use safe-launch.sh..."
 if [[ -f .claude/settings.json ]]; then
   if ! pretooluse_cmds=$(jq -r '.hooks.PreToolUse // [] | .[] | .hooks[] | select(.type == "command") | .command' .claude/settings.json 2>/dev/null); then
@@ -97,11 +96,9 @@ if [[ -f .claude/settings.json ]]; then
   done <<<"$pretooluse_cmds"
 fi
 
-# 4. Hook matchers must not embed permission-rule/command syntax (e.g.
-# "Bash(git push*)"). `matcher` filters only on tool name; a value shaped
-# like a tool call is silently never matched (RegExp.test on the literal
-# tool name), which quietly disables the whole hook. That belongs in the
-# handler's own `if` field instead.
+# 4. Hook matchers must not hold command syntax (e.g. "Bash(git push*)").
+# `matcher` filters only on the tool name, so that value never matches and the
+# hook never runs. Put it in the handler's `if` field.
 echo "Checking hook matchers don't embed command-content syntax..."
 if [[ -f .claude/settings.json ]]; then
   if ! matchers=$(jq -r '.hooks // {} | .[] | .[] | .matcher? // empty' .claude/settings.json 2>/dev/null); then

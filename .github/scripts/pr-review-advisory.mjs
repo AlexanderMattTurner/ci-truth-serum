@@ -1,17 +1,18 @@
 #!/usr/bin/env node
-// pr-review-advisory.mjs — render the PR review-attention advisory comment:
-// likely-independent partitions of the changed files (connected components over
-// same-dir / test-pair / textual-reference / workflow-script edges), a suggested
-// review order (enforcement surfaces first, generated files last), and the PR's
-// risk tier (declared vs path-heuristic, effective = max).
+// pr-review-advisory.mjs — render the PR review-attention advisory comment.
+// The comment holds three parts:
+//   - likely-independent partitions of the changed files (connected components
+//     over same-dir / test-pair / textual-reference / workflow-script edges);
+//   - a suggested review order (enforcement surfaces first, generated files last);
+//   - the PR's risk tier (declared vs path-heuristic, effective = max).
 //
-// Runs in the workflow_run (base-repo) consumer over the artifact a fork-context
-// compute run produced, so EVERY input is untrusted DATA:
-//   - numstat.tsv / diff.patch come from a run that executed fork code — file
-//     paths reach the comment only through fenceFile()'s charset gate, and diff
-//     text never reaches the comment at all (it only weights the partition graph);
-//   - the PR body is fork-controlled — only the enum token matched by the strict
-//     ^Risk tier: regex may influence output, never any other body content.
+// The script runs in the workflow_run (base-repo) consumer. It reads the artifact
+// of a fork-context compute run, so EVERY input is untrusted DATA:
+//   - numstat.tsv / diff.patch come from a run that executed fork code. File
+//     paths reach the comment only through fenceFile()'s charset gate. Diff text
+//     never reaches the comment; it only weights the partition graph.
+//   - the PR body is fork-controlled. Only the enum token of the strict
+//     ^Risk tier: regex may influence output.
 //
 // Env (entry-point mode): IN_DIR (numstat.tsv + diff.patch), PR_BODY_FILE,
 // TIER_FILE (effective tier is written there for the caller's label step).
@@ -24,12 +25,9 @@ import { isMain } from "../../.claude/hooks/lib-hook-io.mjs";
 export const MARKER = "<!-- pr-review-advisory -->";
 
 // ── path tiers (adopter-overridable) ────────────────────────────────────────
-// The enforcement surfaces of THIS automation template — the guardrail hooks and
-// the CI automation (workflows + their scripts) — ARE the security-relevant code,
-// so they lead the review order and drive the risk tier. Adopters describe their
-// own surfaces in config/pr-review-paths.json; this repo ships no such file, so
-// these defaults are live here and already include .github/scripts,
-// .github/actions and .github/workflows.
+// The guardrail hooks and the CI automation are the security-relevant code here.
+// They lead the review order and drive the risk tier. An adopter overrides them
+// in config/pr-review-paths.json; this repo ships no such file.
 export const DEFAULT_PATHS = {
   securityPrefixes: [
     ".claude/hooks/",
@@ -50,11 +48,9 @@ export const DEFAULT_PATHS = {
   highRiskConfigExcludePrefixes: ["config/javascript/"],
 };
 
-// Load config/pr-review-paths.json, merging over DEFAULT_PATHS. A missing file
-// means the adopter kept the shipped defaults; a malformed one fails loud (a
-// silently-ignored parse error would let a broken override degrade the risk tier
-// to "low" and wave enforcement-surface edits through). `dir` is the repo root
-// (defaults to two levels up from this script); tests pass a temp dir.
+// Load config/pr-review-paths.json over DEFAULT_PATHS. A missing file keeps the
+// defaults. A malformed file fails loud, because a broken override could drop
+// the risk tier to "low". `dir` is the repo root; tests pass a temp dir.
 export function loadPathConfig(dir = new URL("../../", import.meta.url)) {
   const cfgPath = new URL("config/pr-review-paths.json", dir);
   let raw;
@@ -299,8 +295,8 @@ const TIER_RANK = { low: 0, medium: 1, high: 2 };
 // PR comment (red = human review expected, green = low-touch).
 const TIER_EMOJI = { low: "\u{1F7E2}", medium: "\u{1F7E1}", high: "\u{1F534}" };
 
-// The PR body is fork-controlled: this strict, line-anchored match is the ONLY
-// way any of it influences output, and only the enum token survives — a quoted
+// The PR body is fork-controlled. This strict, line-anchored match is the ONLY
+// way it influences output, and only the enum token survives. A quoted
 // ("> Risk tier:") or mid-line occurrence does not match.
 export function parseDeclaredTier(body) {
   const m = /^risk tier:\s*(?<tier>high|medium|low)\b/im.exec(body ?? "");
@@ -332,9 +328,9 @@ export function maxTier(a, b) {
 
 // ── rendering ───────────────────────────────────────────────────────────────
 
-// Fork-controlled paths reach the comment only through this gate: printable
-// ASCII, no backtick, bounded length, rendered inside a code span — that is
-// what blocks markdown/HTML injection via a crafted filename.
+// Fork-controlled paths reach the comment only through this gate. It allows
+// printable ASCII with no backtick and a bounded length, in a code span. This
+// blocks markdown/HTML injection through a crafted filename.
 export function fenceFile(file) {
   if (/^[\x20-\x7e]+$/.test(file) && !file.includes("`") && file.length <= 512)
     return `\`${file}\``;

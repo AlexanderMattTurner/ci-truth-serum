@@ -1,13 +1,8 @@
 #!/usr/bin/env bash
-# Download the pinned gitleaks release and verify it against a committed SHA-256
-# before extracting the binary. A curl'd tarball that is extracted and executed
-# with no digest check is a supply-chain entry point: a compromised mirror or a
-# tampered release silently swaps what runs. Verifying the bytes against a pinned
-# digest (dogfooding this repo's own check_pinned_downloads rule) closes that.
+# Download the pinned gitleaks release, and verify its SHA-256 before extraction.
+# The digest check stops a tampered release or mirror from changing what runs.
 #
-# This script is the single source of truth for the pinned gitleaks version and
-# its matching digest — they are coupled, so both live here rather than being
-# restated in each workflow. Callers just run `bash install-gitleaks.sh`.
+# The pinned version and its digest live only here. Run `bash install-gitleaks.sh`.
 #
 # Env:
 #   GITLEAKS_VERSION  optional — override the pinned release version (no leading v).
@@ -17,7 +12,7 @@ set -euo pipefail
 GITLEAKS_VERSION="${GITLEAKS_VERSION:-8.30.1}"
 DEST="${GITLEAKS_DEST:-.}"
 
-# SHA-256 of the linux_x64 tarball, from the release's checksums.txt. A version bump refreshes it:
+# SHA-256 of the linux_x64 tarball, from checksums.txt. Refresh it on a version bump:
 #   curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_checksums.txt" \
 #     | grep "linux_x64.tar.gz"
 declare -A GITLEAKS_SHA256=(

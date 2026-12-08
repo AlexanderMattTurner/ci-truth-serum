@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
 # Commit the sync-conflict resolutions onto the template-sync branch and push.
 #
-# Stages EXACTLY the files the resolver reported, never `git add -A`: the run
-# that produced these resolutions also ran a model over the working tree, and a
-# blanket add would sweep up anything else it touched.
+# Stage only the files the resolver reported. A model also ran over the tree,
+# so `git add -A` would take any other file it changed.
 #
 # Env: DETERMINISTIC, BY_MODEL (whitespace-separated paths), GITHUB_TOKEN.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="$(cd "${SCRIPT_DIR}/lib" && pwd)"
-# CONFLICT_MARKER_RE from one place; git_auth_header from another.
 # shellcheck source=.github/scripts/lib/merge-conflict.bash
 source "${LIB_DIR}/merge-conflict.bash"
 # shellcheck source=.github/scripts/lib/git-auth.bash
@@ -24,8 +22,7 @@ read -ra resolved <<<"${DETERMINISTIC:-} ${BY_MODEL:-}"
   exit 0
 }
 
-# A marker that survived means the resolver's own sweep and this staging step
-# disagree. Refuse rather than push a file that still carries a conflict.
+# Refuse to push a file that still has a conflict marker.
 for f in "${resolved[@]}"; do
   if grep -qE "$CONFLICT_MARKER_RE" "$f" 2>/dev/null; then
     echo "::error::template-sync-push: '${f}' still carries conflict markers; refusing to push."
