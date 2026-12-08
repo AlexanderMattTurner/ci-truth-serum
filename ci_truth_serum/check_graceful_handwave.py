@@ -39,6 +39,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _cts_files import read_text_or_none  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_comments import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     comment_lines,
     text_comments,
@@ -97,9 +98,8 @@ def main(argv: list[str]) -> int:
     paths = [a for a in argv if a != "--prose"]
     status = 0
     for path in paths:
-        try:
-            text = Path(path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        text = read_text_or_none(path)
+        if text is None:
             continue
         # --prose scans a single free-standing document (e.g. a PR title+body),
         # which makes one argument as a whole — there, one reason-bearing

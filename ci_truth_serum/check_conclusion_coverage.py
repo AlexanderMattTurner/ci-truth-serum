@@ -95,6 +95,7 @@ from typing import NamedTuple
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _cts_files import read_text_or_none  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     iter_nodes,
     node_text,
@@ -731,11 +732,10 @@ def tracked_consumers() -> list[str]:
         if is_workflow_path(path) or is_python_source(path):
             found.append(path)
             continue
-        try:
-            first = Path(path).read_text(encoding="utf-8").split("\n", 1)[0]
-        except (OSError, UnicodeDecodeError):
+        text = read_text_or_none(path)
+        if text is None:
             continue
-        if is_shell_source(path, first):
+        if is_shell_source(path, text.split("\n", 1)[0]):
             found.append(path)
     return sorted(found)
 
@@ -814,9 +814,8 @@ def main(argv: list[str]) -> int:
 
     status = 0
     for path in paths:
-        try:
-            text = Path(path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        text = read_text_or_none(path)
+        if text is None:
             continue  # a deleted/renamed path pre-commit may still list
         reason = unparseable_shell_reason(path, text)
         if reason is not None:

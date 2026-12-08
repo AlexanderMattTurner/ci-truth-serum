@@ -29,6 +29,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _cts_files import read_text_or_none  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     annotated_near,
     is_test_path,
@@ -148,9 +149,8 @@ def main(argv: list[str]) -> int:
         if is_test_path(arg):
             continue
         path = Path(arg)
-        try:
-            source = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        source = read_text_or_none(path)
+        if source is None:
             continue
         for lineno, count in violations(source, args.min_elements):
             print(

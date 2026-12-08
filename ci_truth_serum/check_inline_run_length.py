@@ -25,6 +25,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _cts_linecheck import LINE_KEY  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import LineLoader as _LineLoader  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import annotation_re  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
@@ -72,7 +73,7 @@ def _iter_run_steps(steps: object) -> list[tuple[int | None, str]]:
     if not isinstance(steps, list):
         return []
     return [
-        (s.get("__line__"), s["run"])
+        (s.get(LINE_KEY), s["run"])
         for s in steps
         if isinstance(s, dict) and isinstance(s.get("run"), str)
     ]
