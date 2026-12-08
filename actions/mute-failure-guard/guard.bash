@@ -52,7 +52,7 @@ _cts_mute_enter() {
   _cts_mute_cmd "$3"
   printf -v where '%q %q' "$1" "$2"
   printf -v cmd '%q' "subshell exit, first command: $_cts_cmd"
-  # shellcheck disable=SC2064 # expand now
+  # shellcheck disable=SC2064 # expand now: fix the location at the subshell's first command
   trap "_cts_src=\$?; ((_cts_src == 0)) || _cts_mute_row \"\$_cts_src\" $where $cmd" EXIT
 }
 
@@ -98,6 +98,6 @@ if [[ -n "${GITHUB_ACTION:-}" ]] && mkdir "$_cts_mute_dir/step-$GITHUB_ACTION.cl
   exec >"$_cts_mute_dir/$$.o" 2>"$_cts_mute_dir/$$.e"
   rm -f "$_cts_mute_dir/$$.o" "$_cts_mute_dir/$$.e"
   printf -v _cts_steps '%q' "$_cts_mute_dir/steps"
-  # shellcheck disable=SC2064 # expand now
+  # shellcheck disable=SC2064 # expand now, so a later `unset` cannot move the record
   trap "printf '%s\\t%s\\n' \"\$GITHUB_ACTION\" \"\$?\" >>$_cts_steps" EXIT
 fi

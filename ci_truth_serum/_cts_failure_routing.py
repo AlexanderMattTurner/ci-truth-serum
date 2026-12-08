@@ -15,8 +15,10 @@ must hold.
 
 A gate reaches the failure path when it holds `failure()`, `cancelled()` or
 `always()`, or a status comparison such as `!= 'success'` or `== 'failure'`. A
-gate with `success()`, or only `== 'success'` or `!= 'failure'`, blocks it. A step
-with no `if:` does not count, because GitHub stops a job at its first failure.
+gate with `success()`, or only `== 'success'` or `!= 'failure'`, blocks it. A
+notification step counts only when its own gate or its job's gate reaches the failure
+path. So a step with no `if:`, in a job with no `if:`, does not count. GitHub stops a
+job at its first failed step, so that step never runs on the failure.
 """
 
 import re

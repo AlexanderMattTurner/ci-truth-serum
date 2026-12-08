@@ -25,7 +25,8 @@ source "$pins"
   exit 1
 }
 
-# The skip compares the whole value, so a flag change rebinds.
+# The skip compares the whole value, so a flag change rebinds. -t bounds a pathological
+# parse, so the merge falls back to the git algorithm.
 driver_args=" merge --git %O %A %B -s %S -x %X -y %Y -p %P -t 30000"
 
 # Skip only when dest holds the pin, PATH resolves to it, and the driver binds it.

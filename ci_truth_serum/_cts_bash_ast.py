@@ -445,7 +445,9 @@ def _prefix_options(words: Sequence[str]) -> tuple[list[str], list[str]]:
 
 
 def is_lookup(words: Sequence[str]) -> bool:
-    """Whether WORDS[0] names the words after it without running them."""
+    """Whether WORDS[0] names the words after it without running them. A
+    `command` is a lookup when an option before its command holds `v` or `V`
+    (`command -pv docker`). `command -p docker` still RUNS docker."""
     if not words:
         return False
     name = program_name(words[0])

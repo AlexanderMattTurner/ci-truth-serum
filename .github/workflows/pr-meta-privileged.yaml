@@ -77,7 +77,8 @@ jobs:
             .github/workflows/auto-resolve-conflicts.yaml
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      # The labeler ships with the resolver, cloned at auto-resolve-conflicts.yaml's pin.
+      # The labeler ships with the resolver, cloned at auto-resolve-conflicts.yaml's pin,
+      # never a moving branch whose owner could change what runs beside this write token.
       - name: Check out the resolver that provides the labeler
         id: resolver
         env:

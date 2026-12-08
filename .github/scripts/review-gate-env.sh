@@ -5,7 +5,8 @@
 # status and reads its settings from the environment. Four callers run it here: the
 # post-review command, thread resolver, merge-queue job and hold sweep. It sets the
 # settings in one place, so all four post one verdict.
-# review-findings-gate.yaml passes them as `with:` inputs.
+# review-findings-gate.yaml passes them as `with:` inputs, because a reusable
+# workflow's inputs cannot read a file.
 #
 # Usage: review-gate-env.sh <command> [args...]
 #   review-gate-env.sh bash "${REVIEWER_DIR}/review-findings-gate.sh"

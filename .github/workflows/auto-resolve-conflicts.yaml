@@ -101,7 +101,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          # DEFAULT branch: a dispatch runs the named ref's workflow file.
+          # The DEFAULT branch, never the branch that was pushed. A dispatch runs
+          # the workflow file that the named ref carries. A base branch that
+          # predates this file dispatches nothing. A branch whose copy was edited
+          # would run that copy with this repository's secrets.
           DISPATCH_REF: ${{ github.event.repository.default_branch }}
         run: gh workflow run auto-resolve-conflicts.yaml --ref "${DISPATCH_REF:?DISPATCH_REF required to dispatch this scan}"
 
@@ -175,7 +178,11 @@ jobs:
       issues: write # the called jobs: resolve, land
       pull-requests: write # the called jobs: resolve, land, report, debug-report
       statuses: write # the called jobs: resolve, land
-    # PINNED BY SHA: this code runs beside every secret. Move the pin before a new input.
+    # PINNED BY SHA: this code runs beside every secret, so the commit IS the control.
+    # The `uses:` line is the only place the sha appears: the called workflow reads it
+    # back from `job.workflow_sha`, and resolver-ref.py parses it for `discover`.
+    # A `with:` key the pinned copy does not declare ends the run in `startup_failure`,
+    # so move the pin before passing a new input.
     uses: AlexanderMattTurner/agent-resolve-merge-conflicts/.github/workflows/auto-resolve.yaml@e27fc19940b08d95527ae8d55a040cc4fa400eee # v1.48.5
     with:
       pr: ${{ matrix.pr.number }}
@@ -188,7 +195,9 @@ jobs:
       # A variable widens the protected set with no edit to this synced file.
       protected-paths-regex: ${{ vars.AUTO_RESOLVE_PROTECTED_RE || '^(\.github/|\.claude/|\.hooks/)' }}
       debug: ${{ inputs.debug || vars.AUTO_RESOLVE_DEBUG == 'true' }}
-      # `after-race` stops a retry from starting its own retry.
+      # Both reach the RESOLVE job, not only discover. The claim check re-reads the
+      # per-head attempt mark, so a catch-up that stops at discover stands down there.
+      # `after-race` stops a race retry from starting its own retry.
       catch-up: ${{ inputs.catch-up || false }}
       after-race: ${{ inputs.after-race || false }}
     # Named secrets, not `inherit`.

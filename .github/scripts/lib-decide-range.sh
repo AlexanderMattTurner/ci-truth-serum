@@ -33,7 +33,7 @@ decide_diff_base() {
 
 # True iff the caller opted in AND the PR is a draft. Call this AFTER decide_range_usable,
 # so an undiffable range runs everything. A caller that defers MUST emit each output a later
-# job reads.
+# job reads: an unwritten output reads as "", not `false`.
 decide_draft_skip() {
   [[ "${SKIP_ON_DRAFT:-false}" == true ]] || return 1
   # Empty off the pull_request path, so merge_group never defers.

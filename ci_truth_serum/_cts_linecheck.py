@@ -54,7 +54,11 @@ def inside_substitution(prefix: str) -> bool:
 def logical_lines(text: str) -> list[tuple[int, str]]:
     """Join continued lines, and tag each with the 1-based line where it starts.
 
-    A line continues after a joiner, or while a substitution is open.
+    A line continues after a joiner, or while a substitution is open. This is the ONE
+    joiner every line-oriented shell lint here scans through, so a construct wrapped
+    across lines cannot evade any of them. The meta-test in
+    tests/cts/test_shell_hook_traversal.py holds each shell lint to it, or to the full
+    ``_cts_bash_ast`` grammar.
     """
     out: list[tuple[int, str]] = []
     pending = ""
@@ -183,7 +187,10 @@ def _refusals() -> tuple[type[BaseException], ...]:
       * ``yaml.YAMLError``: PyYAML cannot compose the workflow.
       * ``_cts_bash_ast.PathologicalInputError``: the shell could exhaust memory.
 
-    The bash module is looked up, never imported.
+    The bash module is looked up, never imported. A check that never loaded it
+    cannot have raised its error. An import here would put `tree_sitter_bash` in
+    every check's environment. Python evaluates an `except` clause's expression only
+    when an error reaches it, so the lookup sees the module the detector loaded.
     """
     bash = sys.modules.get("_cts_bash_ast")
     if bash is None:

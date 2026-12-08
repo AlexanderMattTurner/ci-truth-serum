@@ -319,6 +319,8 @@ def script_ends_in_failure(script: str) -> bool:
     `${{ }}` span becomes an inert word first: tree-sitter drops the rest of the
     input after a construct that it cannot read.
     """
+    # Imported here, not at module scope: around fifty checks load this module,
+    # and most are handed no shell at all.
     from _cts_bash_ast import (  # pylint: disable=import-outside-toplevel
         command_words,
         unquote,

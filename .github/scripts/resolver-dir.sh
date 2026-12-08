@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # Emit `dir=` on $GITHUB_OUTPUT: the directory of the resolver scripts.
-# The resolver's own repository reads its checkout in place. Another repository
+# The resolver's own repository reads its checkout in place, at the sha under test.
+# A clone there would fetch the last release, so a PR that changes the resolver
+# would run the previous release's copy against its own diff. Another repository
 # clones the sha the caller's `uses:` pins, because its synced copy can drift.
 #
 # Env: GITHUB_OUTPUT, GITHUB_REPOSITORY, RUNNER_TEMP, RESOLVER_REPOSITORY, and:
 #   RESOLVER_PATHS        the paths the caller's steps name; checked in every tree.
+#                         The caller can be newer than the pin it is served.
 #   RESOLVER_SPARSE_PATHS their import closure; checked only in a sparse checkout.
+#                         A whole commit agrees with itself, so demanding its
+#                         closure would refuse a working tree.
 set -euo pipefail
 
 : "${GITHUB_OUTPUT:?GITHUB_OUTPUT required}"

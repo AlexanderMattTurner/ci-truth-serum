@@ -9,6 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       dry-run:
+        # A `type: boolean` input is a real boolean, so this default and the expression
+        # that forwards it below are booleans too. A compare with the STRING 'true' never
+        # matches, because GitHub compares `true == 'true'` as 1 with NaN.
         description: "Show what would be synced without making changes"
         required: false
         default: false
@@ -37,7 +40,7 @@ jobs:
       contents: write
       pull-requests: write
     # To review the tooling, pin a SHA here and in `template-ref`.
-    uses: AlexanderMattTurner/claude-automation-template/.github/workflows/template-sync-reusable.yaml@main # zizmor: ignore[unpinned-uses]
+    uses: AlexanderMattTurner/claude-automation-template/.github/workflows/template-sync-reusable.yaml@main # zizmor: ignore[unpinned-uses] — the moving ref is the design
     # `secrets: inherit` fails outside the owner's org and leaks every secret.
     secrets:
       TEMPLATE_SYNC_TOKEN_ORG: ${{ secrets.TEMPLATE_SYNC_TOKEN_ORG }}
@@ -46,7 +49,11 @@ jobs:
     with:
       template-ref: main
       dry-run: ${{ inputs.dry-run == true }}
-      # Local pins, and files this repo GENERATES, which the merge and generator revert weekly.
+      # An entry names one file, or one directory and every file under it.
+      # Each consumer owns its security scan cadence and model pin, so those two files never sync.
+      # The review and resolver files call AlexanderMattTurner/agent-review and
+      # agent-resolve-merge-conflicts at pins that this repository moves.
+      # So the template's copies of those files never apply here.
       exclude-paths: >-
         .github/workflows/security-vulnerability-scan.yaml
         .github/prompts/security-vulnerability-scan.md
@@ -54,6 +61,9 @@ jobs:
         .github/workflows/claude-reviewer-hold-clear.yaml
         .github/workflows/auto-resolve-conflicts.yaml
         .github/scripts/resolver-ref.py
-      # Two publishers race. ci-failure-notify.yaml binds to its name,
-      # "Auto version bump and publish".
+      # The sync UPDATES these files but never INTRODUCES them: create one to opt in.
+      # auto-version.yaml runs `pnpm publish` on each push to the default branch. In a repo that
+      # already publishes, the two publishers race, and one fails with `E404 ... PUT`.
+      # To opt in, copy it from the template, and create CHANGELOG.md, which never syncs.
+      # ci-failure-notify.yaml binds to the release workflow name "Auto version bump and publish".
       opt-in-paths: ".github/workflows/auto-version.yaml"

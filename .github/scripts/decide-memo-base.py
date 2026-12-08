@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
 """Print the newest commit on this branch at which a gate's work job PASSED.
 
-The decide job diffs from this commit. An empty output means "no anchor", so a
-doubt costs a re-run and never a skip.
+A decide job diffs the PR's whole `base…head` range, so one touch of a watched path makes
+each later push run the expensive job again. A `ready_for_review` re-fire diffs the SAME
+head twice. Once the memo ACTS, the decide job diffs from this commit instead; today
+`decide-reusable-diff.sh` only logs that verdict. An empty output means "no anchor", so
+a doubt costs a re-run and never a skip.
 
 SOUNDNESS: the anchor must be a tree that the work ran on.
-  * Its work job CONCLUDED SUCCESS; a `skipped` job inherits an older green.
+  * Its work job CONCLUDED SUCCESS, never `skipped`, because a skip inherits an older green.
+  * A FAILED run never anchors, so the delta that broke the job stays in each later diff.
   * Only a COMPLETED success is listed, so the current run never anchors on itself.
   * The anchor is an ANCESTOR of the head, because a force-push rewrites history.
-  * The anchor EXPIRES, because a pass also caches its registry and toolchain.
+  * The anchor EXPIRES, because a pass also caches its registry, base image and toolchain.
+
+Each check falls back to "no anchor" and prints its reason to stderr. Stdlib only: the
+decide job runs on a bare runner, and shells out to `gh api` and `git`.
 
 Env: GITHUB_REPOSITORY, GH_TOKEN, WORKFLOW_REF, HEAD_BRANCH, HEAD_SHA,
      MEMO_ANCHOR_JOBS (ERE over job names).
@@ -43,7 +50,8 @@ def gh_api(path: str) -> dict | None:
 
 
 def git_ok(*args: str) -> bool:
-    # cwd-git-ok: names the process's own working directory.
+    # cwd-git-ok: names the process's own working directory explicitly,
+    # so an in-process caller never inherits a stale one.
     return (
         subprocess.run(
             ["git", *args],
@@ -57,7 +65,10 @@ def git_ok(*args: str) -> bool:
 
 
 def workflow_file(workflow_ref: str) -> str | None:
-    """The file name from github.workflow_ref, `<owner>/<repo>/<path>@<ref>`."""
+    """The workflow's file name from github.workflow_ref, `<owner>/<repo>/<path>@<ref>`.
+
+    The API keys runs by that base name. The ref, not an input, keeps a reusable caller
+    pointed at ITS OWN workflow."""
     without_ref = workflow_ref.split("@", 1)[0]
     name = without_ref.rsplit("/", 1)[-1]
     return name or None
@@ -98,8 +109,9 @@ def main() -> None:
     if runs is None:
         return
     for run in runs.get("workflow_runs", []):
-        # A run at the SAME head gives an empty diff (a ready_for_review re-fire).
-        # Cost: a "Re-run all jobs" there skips the work.
+        # A completed run at the SAME head is the strongest anchor: the memo diff is empty.
+        # That is the re-fire case (ready_for_review, a label edit), so the loop keeps the head.
+        # Cost: once the memo ACTS, a "Re-run all jobs" on such a head skips the work.
         candidate = run.get("head_sha", "")
         age = datetime.now(UTC) - datetime.fromisoformat(run["run_started_at"])
         if age > MAX_AGE:

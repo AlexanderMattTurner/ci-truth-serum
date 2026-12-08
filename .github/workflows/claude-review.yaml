@@ -4,7 +4,7 @@ name: Claude reviewers
 # Each job declares its own `permissions:` and concurrency, so jobs never cancel one another.
 # pull_request_target runs this file from the base branch.
 
-on: # zizmor: ignore[dangerous-triggers] — see each job's SECURITY header
+on: # zizmor: ignore[dangerous-triggers] — reviewer jobs are base-only checkout + least privilege
   # Each job's `if:` narrows this union to its own events.
   pull_request_target: # not-required-check
     types: [opened, ready_for_review, synchronize, labeled]
@@ -119,6 +119,8 @@ jobs:
         env:
           # GitHub refuses an approval from the Actions token, so try the PATs first.
           # With none, the script stands down.
+          # Every candidate is an identity this repo's owner controls, so the
+          # fallback changes capability, never which account acts.
           # token-fallback-ok: designed degradation.
           GH_TOKEN: ${{ secrets.TEMPLATE_SYNC_TOKEN_ORG || secrets.TEMPLATE_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
@@ -212,7 +214,8 @@ jobs:
           PR_INPUT_DIR: ${{ runner.temp }}/pr-input
         run: bash .github/scripts/prepare-pr-review-input.sh
 
-      # Over the size cap there is no diff.txt. Each step below gates on `oversized`.
+      # Over the size cap there is no diff.txt and `oversized` is true. The judge, its cost
+      # tally and the resolve step skip on it, and this step makes the skip visible.
       - name: Report that the diff is too large to judge
         if: steps.prepare.outputs.oversized == 'true'
         env:
@@ -269,6 +272,8 @@ jobs:
           PR_INPUT_DIR: ${{ runner.temp }}/pr-input
           # The Actions token cannot resolve a thread, so this step needs a PAT.
           # Haiku never gets it.
+          # Every candidate is an identity this repo's owner controls, so the
+          # fallback changes capability, never which account acts.
           # token-fallback-ok: designed degradation.
           GH_RESOLVE_TOKEN: ${{ secrets.TEMPLATE_SYNC_TOKEN_ORG || secrets.TEMPLATE_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
         run: bash .github/scripts/resolve-addressed-threads.sh
@@ -279,6 +284,8 @@ jobs:
           # A body hold clears only on the model's body verdict; threads clear on state.
           BODY_VERDICT_FILE: ${{ runner.temp }}/pr-input/verdicts.json
           # GitHub refuses an approval from the Actions token, so try the PATs first.
+          # Every candidate is an identity this repo's owner controls, so the
+          # fallback changes capability, never which account acts.
           # token-fallback-ok: designed degradation.
           GH_TOKEN: ${{ secrets.TEMPLATE_SYNC_TOKEN_ORG || secrets.TEMPLATE_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
         run: bash .github/scripts/approve-if-reviewer-hold-clear.sh

@@ -9,7 +9,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib-ci-retry.sh"
 
 # A `!` or `(scope)` keeps the type. agent-review's gate reads both exports by name:
 # a rename breaks that repo silently.
-# shellcheck disable=SC2089  # a JSON string for jq
+# shellcheck disable=SC2089  # a JSON string for jq, never split into shell words
 REVIEW_SKIP_TYPES='["chore", "style", "release"]'
 REVIEW_SKIP_BOT_AUTHORS=true
 # shellcheck disable=SC2090  # the same JSON string
