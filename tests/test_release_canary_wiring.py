@@ -32,7 +32,6 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 TAG_RELEASE = WORKFLOWS / "tag-release.yaml"
 
 routing_mod = load_hook("_cts_failure_routing.py", "release_canary_wiring_routing")
-linecheck = load_hook("_cts_linecheck.py", "release_canary_wiring_linecheck")
 
 
 def _steps_running(doc: dict, needle: str) -> list[tuple[str, dict]]:
@@ -97,7 +96,7 @@ def test_tag_release_failure_reaches_a_human() -> None:
     This is the property whose absence made the canary invisible: a guard on an
     unwatched surface is a guard nobody runs.
     """
-    matcher = linecheck.notifier_matcher()
+    matcher = routing_mod.notifier_matcher()
     docs = [
         yaml.safe_load(path.read_text(encoding="utf-8"))
         for path in sorted(WORKFLOWS.glob("*.y*ml"))

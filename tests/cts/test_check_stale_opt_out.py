@@ -17,7 +17,7 @@ import pytest
 from tests._helpers import load_hook
 
 mod = load_hook("check_stale_opt_out.py", "check_stale_opt_out")
-linecheck = load_hook("_cts_linecheck.py", "_cts_linecheck_for_audit")
+annotations = load_hook("_cts_annotations.py", "_cts_annotations_for_audit")
 
 _REPORT = re.compile(
     r"^(?P<path>[^:\n]+):(?P<line>\d+): the opt-out `(?P<token>[^`]+)`"
@@ -167,10 +167,10 @@ def test_a_file_the_check_refuses_fails_loud_and_is_not_judged(
 def test_an_audit_keeps_each_answer_and_records_what_it_found() -> None:
     lines = ["make || true # allow-x: why", "rm f"]
     said = {1: "# allow-x: why"}
-    with linecheck.audit_opt_outs() as record:
-        assert linecheck.annotated_near(lines, 1, "allow-x", comments=said)
-        assert not linecheck.annotated_near(lines, 2, "allow-x", comments={})
-        assert linecheck.annotated(said[1], "allow-y") is False
+    with annotations.audit_opt_outs() as record:
+        assert annotations.annotated_near(lines, 1, "allow-x", comments=said)
+        assert not annotations.annotated_near(lines, 2, "allow-x", comments={})
+        assert annotations.annotated(said[1], "allow-y") is False
     assert record.reads == {(1, "allow-x", "# allow-x: why")}
     assert record.whole_file == {"allow-y"}
 
@@ -241,7 +241,7 @@ def _owner(token: str):
 def test_a_read_in_other_line_numbers_credits_only_the_same_text() -> None:
     raw = ["#!/bin/bash", "echo x", "# allow-sleep: kept", "# allow-sleep: other"]
     found = {(3, "allow-sleep"), (4, "allow-sleep")}
-    record = linecheck.OptOutAudit()
+    record = annotations.OptOutAudit()
     record.reads.add((2, "allow-sleep", "# allow-sleep: kept"))
     record.reads.add((1, "allow-sleep", "# allow-sleep: only a heredoc says this"))
     owner = _owner("allow-sleep")
@@ -249,7 +249,7 @@ def test_a_read_in_other_line_numbers_credits_only_the_same_text() -> None:
 
 
 def test_a_read_of_an_undeclared_token_stops_the_run() -> None:
-    record = linecheck.OptOutAudit()
+    record = annotations.OptOutAudit()
     record.reads.add((1, "allow-nothing-declares-this", "# allow-x: y"))
     with pytest.raises(RuntimeError, match="does not declare"):
         mod._credited(_owner("allow-sleep"), record, ["# allow-x: y"], set())

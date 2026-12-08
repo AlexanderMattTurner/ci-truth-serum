@@ -8,7 +8,7 @@ Nothing removes it, so these annotations accumulate. This check finds them, as
 ruff's RUF100 finds an unused `noqa`. Fix a finding by deleting the annotation.
 
 For each file that holds an annotation, this check runs the check that owns the
-token again, inside ``_cts_linecheck.audit_opt_outs``. There the shared helper
+token again, inside ``_cts_annotations.audit_opt_outs``. There the shared helper
 ``annotated_near`` records each window line that held the opt-out, and returns
 its real answer. The check therefore takes the path of a normal run, and a
 lookup that only runs after another opt-out cleared a finding is still made. An
@@ -24,9 +24,9 @@ A check is covered when two conditions are true:
     a check `per_file`. ``_ONE_FILE_EXTRA`` adds the ones that have this property
     but stay unmarked for a reason that does not apply here.
   * It reads its opt-out through the shared helpers, so the audit sees the read.
-    A helper that is told no line (``annotated``, ``opted_out``) credits every
-    annotation of its token in the file, so it can hide a stale one but never
-    report a live one.
+    A helper that gets no line (``annotated``, ``opted_out``) credits each
+    annotation of its token in the file. So it can hide a stale annotation, but
+    it never reports a live one.
 
 A token that an uncovered check also names is never judged, because that check
 can clear a finding this audit does not see. A covered check that refuses a file
@@ -47,16 +47,10 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_files import read_text_or_none  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_comments import marker_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    OptOutAudit,
-    annotation_re,
-    audit_opt_outs,
-    is_prose_path,
-    is_yaml_source,
-    run_file_cli,
-    unreadable_reason,
-    yaml_scannable,
-)
+from _cts_annotations import OptOutAudit, annotation_re, audit_opt_outs  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_linecheck import run_file_cli, unreadable_reason  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_sources import is_prose_path, is_yaml_source  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_yaml_views import yaml_scannable  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_registry import CHECKS, Check  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from run_tier import matches  # noqa: E402,I001  # pylint: disable=wrong-import-position
 

@@ -22,14 +22,10 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    LINE_KEY,
-    annotated,
-    LineLoader,
-    workflow_files as _workflow_files,
-    yaml_comment_view,
-)
-from _cts_workflow import report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_annotations import annotated  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_files import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import LINE_KEY, LineLoader, report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_yaml_views import yaml_comment_view  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 ACTION = "anthropics/claude-code-action"
 OPT_OUT = "allow-default-model"

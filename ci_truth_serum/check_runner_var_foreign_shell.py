@@ -73,20 +73,19 @@ from typing import NamedTuple
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_annotations import annotated_near  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_files import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_sources import source_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     LINE_KEY,
     LineLoader,
-    annotated_near,
+    _job_blocks,
     container_block_end,
     default_run_shell,
-    shell_program,
+    step_mappings,
     step_span_ends,
-    workflow_files as _workflow_files,
-    _job_blocks,
-    yaml_marker_comments,
-    source_lines,
 )
-from _cts_workflow import step_mappings  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_yaml_views import shell_program, yaml_marker_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"

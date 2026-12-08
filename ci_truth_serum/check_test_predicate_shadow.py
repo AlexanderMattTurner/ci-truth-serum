@@ -55,16 +55,12 @@ from tree_sitter import Node
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_bash_ast import iter_nodes, parse  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    annotated_near,
-    is_test_path,
-    run_file_cli,
-    tracked_shell_files,
-    refuse_unparseable,
-    source_lines,
-)
-from _cts_comments import shell_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_annotations import annotated_near  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_files import read_text_or_none  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_sources import tracked_shell_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_linecheck import refuse_unparseable, run_file_cli  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_sources import is_test_path, source_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_comments import shell_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_bash_ast import is_arithmetic_command  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "predicate-shadow-ok"

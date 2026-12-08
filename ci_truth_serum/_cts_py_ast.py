@@ -166,7 +166,7 @@ _LAYOUT = frozenset(
 
 def opening_lines(source: str) -> frozenset[int]:
     """The 1-based lines of SOURCE whose last token opens a construct that
-    continues onto the next line (see ``_cts_linecheck.CommentMap``).
+    continues onto the next line (see ``_cts_annotations.CommentMap``).
 
     The construct a token belongs to is the smallest node whose span holds it.
     `foo(` belongs to a call and `if x:` to its statement, and both continue.

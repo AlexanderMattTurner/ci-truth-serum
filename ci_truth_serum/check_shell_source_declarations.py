@@ -55,10 +55,7 @@ from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
     unquote,
 )
 from _cts_comments import shell_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    run_file_cli,
-    unparseable_shell_reason,
-)
+from _cts_linecheck import run_file_cli, unparseable_shell_reason  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 # The commands that read another file into the current shell.
 _SOURCE_COMMANDS = frozenset({"source", "."})

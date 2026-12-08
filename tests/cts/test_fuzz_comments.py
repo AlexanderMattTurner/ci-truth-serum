@@ -22,7 +22,7 @@ from hypothesis import strategies as st
 from tests._helpers import load_hook
 
 comments = load_hook("_cts_comments.py", "fuzz_comments")
-linecheck = load_hook("_cts_linecheck.py", "fuzz_comments_linecheck")
+sources = load_hook("_cts_sources.py", "fuzz_comments_sources")
 js_ast = load_hook("_cts_js_ast.py", "fuzz_js_ast")
 
 # Fragments that exercise the constructs a text scan gets wrong: delimiters
@@ -92,7 +92,7 @@ def test_comment_lines_never_crashes_and_reports_real_lines(
     source: str, path: str
 ) -> None:
     found = comments.comment_lines(source, path)
-    lines = linecheck.source_lines(source, path)
+    lines = sources.source_lines(source, path)
     for lineno, body in found.items():
         assert 1 <= lineno <= len(lines)
         # Every fragment on the line must occur on that line: an extractor that

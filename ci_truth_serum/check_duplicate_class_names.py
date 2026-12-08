@@ -1,26 +1,24 @@
 #!/usr/bin/env python3
-"""Report a top-level class name a scanned file defines that another module in
-scope also defines.
+"""Report a top-level class name that a scanned file defines and another module also defines.
 
-PROBLEM CLASS — two modules define the same class name, so neither is the
-definition and a call site reads one header while getting the other's
-behaviour.
+When two modules define the same class name, neither one is the definition. A call
+site then reads the header of one class and gets the behavior of the other.
 
-The rule, kept literal on purpose:
-  * A DEFINITION is a MODULE-LEVEL `ast.ClassDef`; a nested class never collides.
-  * A definition COLLIDES when the same name is defined at module level by at
-    least one OTHER file in scope.
-  * SCOPE is every tracked `.py` file under `--repo-root` (default: `git
-    rev-parse --show-toplevel`), restricted to `--scope DIR` (repeatable) when
-    given, else the whole tracked tree. A test file never joins scope
-    (`_cts_linecheck.is_test_path`) — a file given on argv is scanned for its own
-    classes regardless, since judging it needs to know what it defines.
-  * EXEMPT: `# allow-duplicate-class: <reason>` anywhere in the class HEADER —
-    the `class` line, or the `):` line `ruff format` may split it onto. Per
-    DEFINITION — every other file defining the same name still reports.
+The rule:
+  * A DEFINITION is a module-level `ast.ClassDef`. A nested class never collides.
+  * A definition COLLIDES when at least one OTHER file in scope defines the same
+    name at module level.
+  * SCOPE is every tracked `.py` file under `--repo-root` (default: `git rev-parse
+    --show-toplevel`). Each `--scope DIR` (repeatable) limits it to that directory.
+    A test file (`_cts_sources.is_test_path`) never joins scope. The check still
+    scans a test file on argv for its own classes, because it must know what that
+    file defines.
+  * EXEMPT: `# allow-duplicate-class: <reason>` in the class HEADER, on the `class`
+    line or on the `):` line that `ruff format` can split it onto. The exemption is
+    per definition, so each other file that defines the name still reports.
 
-Only a file named on argv is REPORTED; the rest of scope supplies the other
-half of the question. Exit 1 on any hit, 2 on an empty argv (`run_file_cli`).
+The check reports only the files on argv, and the rest of scope supplies the other
+definitions. It exits 1 on a hit, and 2 on an empty argv (`run_file_cli`).
 """
 
 import argparse
@@ -34,12 +32,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    annotation_re,
-    is_test_path,
-    run_file_cli,
-    unparseable_python_reason,
-)
+from _cts_annotations import annotation_re  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_linecheck import run_file_cli, unparseable_python_reason  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_sources import is_test_path  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_comments import py_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_files import git_toplevel, read_text_or_none  # noqa: E402,I001  # pylint: disable=wrong-import-position
 

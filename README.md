@@ -151,6 +151,38 @@ These checks assume one CI architecture. Enable them only if you follow it. Two 
 
 `check-cancellable-required-check`, `check-pending-cancel-concurrency` and `check-required-event-closure` treat a job as gating when it carries `# required-check: true` or when `.mergify.yml` names its check in a `check-success=<name>` condition of a queue rule's `queue_conditions` or `merge_conditions`. Any such name counts, whatever `or:` or `base=` surrounds it.
 
+#### How `check-uncached-download` decides
+
+The check reports two defects in a job: a download of pinned bytes that no cache restores first, and an install from a moving index that no cache of the installer's store restores first. The rule covers every job, not only the jobs that a required check depends on.
+
+A download is pinned in one of three ways:
+
+- The URL or the package spec names a fixed release (`/v2.7.0/`, `==0.14.0`) or a `*VERSION*` variable.
+- The same shell process checks the file against a digest, with `sha256sum -c` or with a test that compares the hash of the file. A digest that the run also downloads is not a check. In Python, one function hashes the bytes and compares the hash.
+- The step calls a function whose body downloads a file and checks its digest. The outermost call that carries a pin is the fetch, because it names the tool and its version.
+
+The check reads more than the `run:` text. It follows each repo script that a step runs or sources, and each function call into the body of that function. It reads a Python file that the step gives to an interpreter with `ast`, and it reads a `subprocess` call there that runs `curl`, `wget` or `bash -c SCRIPT` as shell. A path that the text does not fix stops the walk with no finding, because a guessed path judges a file that the step never runs.
+
+A cache covers a pinned download when its step runs before the download and one of these conditions is true:
+
+- Its `key:` names the pin, and its `path:` can hold the file that the download writes. The pin is the version, the digest, the version variable as `env.NAME`, or a `hashFiles()` of a file that holds the fetch or sets its pin.
+- Its `path:` holds the file that the download writes, or the path that a later `cp`, `install` or `mv` copies it to.
+- It is the store of the installer (`~/.cache/pip` for pip), or a setup action caches that installer (`cache: pnpm`).
+
+A variable is a pin only when its name says so (`*VERSION*`, `*SHA*`) or when the text gives it a fixed version or digest. Thus a key that names `env.ARCH` does not cover a download whose URL also reads `$ARCH`. A cache key that the check cannot read can name the pin, so that cache covers every download in the job. The check inlines a local composite action (`uses: ./.github/actions/foo`) before it reads the job.
+
+A fetcher can look in a cache directory before it downloads. The `actions/cache` step that restores that directory covers the fetcher when the key of that step names the pin or hashes the fetcher. The check cannot read where a Python fetch writes, so a `path:` alone does not cover a Python fetch.
+
+A moving install has no version (`pip install ruff`, `pkg@latest`). Its bytes change, so the cost is availability, not waste: a slow or dead package host turns the job red, and no diff caused it. Measured: the Ubuntu mirrors degraded, and a required job that ran `apt-get install` went red on every open pull request at once. A cache covers a moving install when it restores before the install, its `path:` holds the store of the installer, and its key can restore and refresh. A key that hashes a file that holds the install can do both. A key with a per-run value (`github.run_id`) can do both when the step also has `restore-keys`. On the host, the rule reads apt, pip, pipx, `uv tool` and global npm, as `check-versionless-install` reads them. A `# pin-exempt:` reason excuses the missing pin in `check-versionless-install`, but it does not excuse the missing store here.
+
+The check also reads an install in a machine that the job starts: an image built from a repo Dockerfile (`cache-from` is its store), the `provision:` scripts of a Lima guest, and a `docker run IMAGE sh -c BODY`. In a machine, the rule also reads apk, dnf, yum, zypper and pacman. On the host it reads apt alone, because a `dnf` branch there may never run. A cache whose `env:` path starts with `~/` never fills, because bash does not expand the `~` there.
+
+The scope of the check is frozen. Fix a wrong verdict on a shape that the check reads now, and add no new shape. These misses give no finding: a `docker compose` build, a guest store that `limactl create --set` adds, and a Dockerfile outside the repo. Two known false findings take a `# cache-exempt:` reason: a container that a `-v` mount fills from a host store, and a local `.deb` install with an apt `-o` option.
+
+The check does not report an unpinned URL, a `docker pull`, a program that the job does not run from the repo, an install whose packages are arguments of a wrapper function, or an `apt-get update` alone. A workflow or a composite action that does not parse is a finding. A followed file that is not UTF-8 stops the check with an error.
+
+To fix a finding, add `actions/cache` keyed on the pinned version, and make the install skip its work when the cache restores. Probe the result (the digest of the file, or the version that the binary reports), not the `cache-hit` output alone. The post-job save runs after a failed install too, so a cache entry can hold a partial tree.
+
 ### Unrelated bonus checks (Extras)
 
 These checks are about shell scripts, Python, tests, and docs rather than CI reporting. They live here because the same repositories need them.

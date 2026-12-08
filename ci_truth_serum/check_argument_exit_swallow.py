@@ -81,6 +81,7 @@ from typing import NamedTuple
 from tree_sitter import Node
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _cts_annotations import annotated_near  # pylint: disable=wrong-import-position
 from _cts_bash_ast import (  # pylint: disable=wrong-import-position
     PathologicalInputError,
     command_name,
@@ -94,12 +95,9 @@ from _cts_bash_ast import (  # pylint: disable=wrong-import-position
 from _cts_comments import (
     shell_comments,  # noqa: E402,I001  # pylint: disable=wrong-import-position
 )
-from _cts_files import (
-    read_text_or_none,  # noqa: E402,I001  # pylint: disable=wrong-import-position
-)
-from _cts_linecheck import (  # pylint: disable=wrong-import-position
-    annotated_near,
-    run_file_cli,
+from _cts_files import read_text_or_none  # pylint: disable=wrong-import-position
+from _cts_linecheck import run_file_cli  # pylint: disable=wrong-import-position
+from _cts_sources import (  # pylint: disable=wrong-import-position
     source_lines,
     tracked_shell_files,
 )

@@ -41,11 +41,10 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _cts_linecheck import opted_out  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import workflow_triggers  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_files import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import PR_TRIGGERS, report_workflow_findings, workflow_triggers  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_yaml_views import opted_out  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_workflow import PR_TRIGGERS, report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"

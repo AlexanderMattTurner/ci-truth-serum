@@ -46,6 +46,11 @@ global_stdio_swap = load_hook("check_global_stdio_swap.py", "fuzz_global_stdio_s
 secret_file_perms = load_hook("check_secret_file_perms.py", "fuzz_secret_file_perms")
 workflow_pipefail = load_hook("check_workflow_pipefail.py", "fuzz_workflow_pipefail")
 inline_run_length = load_hook("check_inline_run_length.py", "fuzz_inline_run_length")
+required_checks = load_hook("_cts_required_checks.py", "fuzz_required_checks")
+workflow = load_hook("_cts_workflow.py", "fuzz_workflow")
+annotations = load_hook("_cts_annotations.py", "fuzz_annotations")
+yaml_views = load_hook("_cts_yaml_views.py", "fuzz_yaml_views")
+concurrency = load_hook("_cts_concurrency.py", "fuzz_concurrency")
 linecheck = load_hook("_cts_linecheck.py", "fuzz_linecheck")
 env_symmetry = load_hook("check_env_symmetry.py", "fuzz_env_symmetry")
 gh_slurp_jq = load_hook("check_gh_slurp_jq.py", "fuzz_gh_slurp_jq")
@@ -357,7 +362,7 @@ def test_doc_analyzers_tolerate_arbitrary_parsed_objects(obj: object) -> None:
     assert isinstance(inline_run_length.analyze(obj), list)
 
 
-# --- Shared _cts_linecheck machinery ---------------------------------------------
+# --- Shared machinery of the checks ------------------------------------------
 
 
 @given(text=yaml_text())
@@ -373,7 +378,7 @@ def test_required_check_contexts_never_crashes(text: str) -> None:
         yaml.safe_load(text)
     except yaml.YAMLError:
         assume(False)
-    out = linecheck.required_check_contexts(text)
+    out = required_checks.required_check_contexts(text)
     assert isinstance(out, list)
     assert all(isinstance(c, str) for c in out)
 
@@ -396,7 +401,7 @@ def test_tree_required_contexts_never_crashes(caller: str, callee: str) -> None:
         (root / "ci.yaml").write_text(caller, encoding="utf-8")
         (root / "lint.yaml").write_text(callee, encoding="utf-8")
         try:
-            out = linecheck.tree_required_contexts(root)
+            out = required_checks.tree_required_contexts(root)
         except ValueError:
             return
     assert isinstance(out, list)
@@ -405,7 +410,7 @@ def test_tree_required_contexts_never_crashes(caller: str, callee: str) -> None:
 
 @given(text=source_text())
 def test_job_blocks_linenos_in_range(text: str) -> None:
-    blocks = linecheck._job_blocks(text)
+    blocks = workflow._job_blocks(text)
     assert isinstance(blocks, dict)
     n = len(text.splitlines())
     for name, (lineno, block) in blocks.items():
@@ -431,7 +436,7 @@ def test_job_blocks_linenos_in_range(text: str) -> None:
     )
 )
 def test_matrix_combinations_never_crashes(matrix: dict) -> None:
-    combos = linecheck.matrix_combinations(matrix)
+    combos = required_checks.matrix_combinations(matrix)
     assert isinstance(combos, list)
     assert all(isinstance(c, dict) for c in combos)
 
@@ -440,11 +445,11 @@ def test_matrix_combinations_reads_no_combination_from_a_dynamic_include() -> No
     # Only the run expands `${{ fromJSON(...) }}`, so no key it binds is
     # readable here. Iterating the string walked it one character at a time.
     dynamic = "${{ fromJSON(needs.plan.outputs.matrix) }}"
-    assert linecheck.matrix_combinations({"include": dynamic}) == [{}]
-    assert linecheck.matrix_combinations({"exclude": dynamic}) == [{}]
-    assert linecheck.matrix_combinations({"py": ["3.11"], "include": dynamic}) == [
-        {"py": "3.11"}
-    ]
+    assert required_checks.matrix_combinations({"include": dynamic}) == [{}]
+    assert required_checks.matrix_combinations({"exclude": dynamic}) == [{}]
+    assert required_checks.matrix_combinations(
+        {"py": ["3.11"], "include": dynamic}
+    ) == [{"py": "3.11"}]
 
 
 @given(
@@ -456,9 +461,69 @@ def test_matrix_combinations_reads_no_combination_from_a_dynamic_include() -> No
     ),
 )
 def test_expand_name_never_crashes(name: str, matrix: dict) -> None:
-    out = linecheck.expand_name(name, matrix)
+    out = required_checks.expand_name(name, matrix)
     assert isinstance(out, list)
     assert all(isinstance(c, str) for c in out)
+
+
+@given(text=yaml_text())
+def test_yaml_comment_view_keeps_every_line_and_column(text: str) -> None:
+    # A caller indexes the view with the source's own line and column numbers,
+    # so each view line is as long as its source line, and each character that
+    # it keeps is the source character at that place.
+    lines = text.splitlines()
+    view = yaml_views.yaml_comment_view(text)
+    assert len(view) == len(lines)
+    for kept, source in zip(view, lines):
+        assert len(kept) == len(source)
+        assert all(k in (" ", c) for k, c in zip(kept, source))
+
+
+@given(
+    line=st.text(max_size=60)
+    | st.builds(
+        lambda a, b, c: a + b + c,
+        st.text(max_size=20),
+        st.sampled_from(["# tok", "# tok: why", "// tok: why", "<!-- tok: why -->"]),
+        st.text(max_size=20),
+    ),
+    require_reason=st.booleans(),
+)
+def test_annotated_finds_the_token_only_where_the_line_holds_it(
+    line: str, require_reason: bool
+) -> None:
+    found = annotations.annotated(line, "tok", require_reason=require_reason)
+    assert isinstance(found, bool)
+    if found:
+        assert "tok" in line
+
+
+@given(line=source_text())
+def test_comment_body_is_a_tail_of_its_line(line: str) -> None:
+    for one in line.splitlines() or [line]:
+        body = linecheck.comment_body(one)
+        assert body is None or one.endswith(body)
+
+
+@given(
+    group=st.text(max_size=60)
+    | st.builds(
+        lambda a, b: a + b,
+        st.text(max_size=20),
+        st.sampled_from(
+            ["${{ github.ref }}", "${{ github.head_ref || github.run_id }}", "${{ x"]
+        ),
+    ),
+    events=st.lists(
+        st.sampled_from(["push", "pull_request", "schedule", "merge_group", "x"]),
+        max_size=4,
+    ),
+)
+def test_group_is_per_ref_needs_an_expression(group: str, events: list[str]) -> None:
+    per_ref = concurrency.group_is_per_ref(group, events)
+    assert isinstance(per_ref, bool)
+    if "${{" not in group:
+        assert per_ref is False
 
 
 # --- check_env_symmetry: whole-tree write/read scanner -----------------------

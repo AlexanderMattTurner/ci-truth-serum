@@ -50,12 +50,8 @@ from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
     parse,
     strip_comments,
 )
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    is_shell_source,
-    is_test_path,
-    run_file_cli,
-    refuse_unparseable,
-)
+from _cts_linecheck import refuse_unparseable, run_file_cli  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_sources import is_shell_source, is_test_path  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 # Names that are entrypoints or dynamically dispatched by the shell itself, so
 # an absent textual caller never means dead.

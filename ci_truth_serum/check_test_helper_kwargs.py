@@ -33,10 +33,8 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_py_ast import lines as python_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    annotated_near,
-    run_file_cli,
-)
+from _cts_annotations import annotated_near  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_linecheck import run_file_cli  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_comments import py_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_files import git_toplevel  # noqa: E402,I001  # pylint: disable=wrong-import-position
 

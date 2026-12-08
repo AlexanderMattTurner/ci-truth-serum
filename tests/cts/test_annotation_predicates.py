@@ -3,7 +3,7 @@
 The bug class this pins closed: a hook testing ``"some-token-ok" in line`` (a
 bare substring) honors the token ANYWHERE in the byte stream — inside a
 ``group: "<token>"`` string value, a printed message, a URL — so live data can
-silently disable the lint (a fail-open). The shared ``_cts_linecheck.annotation_re``
+silently disable the lint (a fail-open). The shared ``_cts_annotations.annotation_re``
 / ``annotated`` matcher scopes the token to a real comment (and, where the
 hook's contract demands it, requires a ``: <reason>``); every hook that
 recognizes a per-line annotation must build its predicate there.
@@ -34,7 +34,7 @@ import pytest
 
 from tests._helpers import HOOKS_DIR, load_hook
 
-lc = load_hook("_cts_linecheck.py", "lc_for_annotation_contract")
+annotations = load_hook("_cts_annotations.py", "annotations_for_annotation_contract")
 
 # The bare-substring predicate this contract bans: an annotation-shaped string
 # literal (or the conventional ALLOW/OPT_OUT constant naming one) used with a
@@ -90,7 +90,7 @@ def test_no_hook_hand_rolls_the_shared_annotation_matcher() -> None:
     }
     assert offenders == {}, (
         "these compiled patterns reimplement annotation_re(token) — build the "
-        f"matcher with _cts_linecheck.annotation_re instead: {offenders}"
+        f"matcher with _cts_annotations.annotation_re instead: {offenders}"
     )
 
 
@@ -150,15 +150,17 @@ def test_shared_matcher_is_comment_scoped_and_reason_bearing() -> None:
     suppresses), reason-required by default, bare-token form on request."""
     token = "example-ok"
     # comment-scoped, reason present
-    assert lc.annotated("cmd  # example-ok: bounded output", token)
-    assert lc.annotated("<!-- example-ok: documents the token -->", token)
-    assert lc.annotated("code // example-ok: reason", token)
+    assert annotations.annotated("cmd  # example-ok: bounded output", token)
+    assert annotations.annotated("<!-- example-ok: documents the token -->", token)
+    assert annotations.annotated("code // example-ok: reason", token)
     # no reason -> only the require_reason=False form matches
-    assert not lc.annotated("cmd  # example-ok", token)
-    assert lc.annotated("cmd  # example-ok", token, require_reason=False)
+    assert not annotations.annotated("cmd  # example-ok", token)
+    assert annotations.annotated("cmd  # example-ok", token, require_reason=False)
     # outside any comment: never a suppression, reason or not
-    assert not lc.annotated('group: "example-ok: yes"', token)
-    assert not lc.annotated("echo example-ok: reason", token, require_reason=False)
+    assert not annotations.annotated('group: "example-ok: yes"', token)
+    assert not annotations.annotated(
+        "echo example-ok: reason", token, require_reason=False
+    )
 
 
 def test_the_required_reason_may_not_be_borrowed_from_the_next_line() -> None:
@@ -173,10 +175,12 @@ def test_the_required_reason_may_not_be_borrowed_from_the_next_line() -> None:
     token = "example-ok"
     for boundary in ("\n", "\r\n", "\v", "\f", "\x1c", "\x85", "\u2028"):
         block = f"    # {token}:{boundary}    - run: echo hi\n"
-        assert not lc.annotated(block, token), repr(boundary)
+        assert not annotations.annotated(block, token), repr(boundary)
     # Non-vacuity: the same block WITH a same-line reason does suppress, so the
     # assertions above fail on the borrowed reason, not on the fixture's shape.
-    assert lc.annotated(f"    # {token}: vendored\n    - run: echo hi\n", token)
+    assert annotations.annotated(
+        f"    # {token}: vendored\n    - run: echo hi\n", token
+    )
 
 
 # ── the WINDOW is SSOT too, not just the matcher ─────────────────────────
@@ -213,7 +217,7 @@ def test_no_hook_hand_rolls_the_annotation_window() -> None:
     }
     assert offenders == {}, (
         "these reach for a neighbouring line by hand instead of asking "
-        f"_cts_linecheck.annotation_window (via annotated_near): {offenders}"
+        f"_cts_annotations.annotation_window (via annotated_near): {offenders}"
     )
 
 
@@ -282,10 +286,10 @@ def test_a_template_slot_is_no_reason() -> None:
     """Every error in this pack prints its opt-out as `# <token>: <reason>`. A
     pasted copy states no reason, so it must not suppress."""
     for slot in ("<reason>", "<why>", "<reason> -->", '<reason>"'):
-        assert not lc.annotated(f"# example-ok: {slot}", "example-ok"), slot
-    assert not lc.annotated("# example-ok: n/a", "example-ok")
+        assert not annotations.annotated(f"# example-ok: {slot}", "example-ok"), slot
+    assert not annotations.annotated("# example-ok: n/a", "example-ok")
     # Non-vacuity: prose that merely contains a slot is a reason.
-    assert lc.annotated("# example-ok: <x> is vendored", "example-ok")
+    assert annotations.annotated("# example-ok: <x> is vendored", "example-ok")
 
 
 # ── a lone `\r` must not slide the window off the comment map ────────────

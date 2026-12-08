@@ -33,11 +33,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_files import read_text_or_none  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    annotated_near,
-    is_test_path,
-    run_file_cli,
-)
+from _cts_annotations import annotated_near  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_linecheck import run_file_cli  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_sources import is_test_path  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_py_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     lines,
     name_of,

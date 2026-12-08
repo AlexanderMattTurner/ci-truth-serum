@@ -84,16 +84,16 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_fastyaml import SafeLoader  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_annotations import annotation_window, is_placeholder_reason  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_files import workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_sources import is_test_path  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     LineLoader as _LineLoader,
-    annotation_window,
-    is_placeholder_reason,
-    is_test_path,
-    workflow_files,
+    drop_line_key,
+    step_mappings,
     workflow_triggers,
-    yaml_comment_view,
 )
-from _cts_workflow import drop_line_key, step_mappings  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_yaml_views import yaml_comment_view  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 # The workflow lints anchor discovery at the repo being scanned. pre-commit runs
 # the hook from the consumer repo root, so cwd is that root; tests override these.
@@ -104,7 +104,7 @@ ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
 OPT_OUT = "unreferenced-ok"
 # `# unreferenced-ok: <reason>` — per-definition suppression; reason mandatory.
 # An annotation READER (it extracts the reason so a placeholder can be rejected),
-# not a boolean opt-out predicate. The lead mirrors `_cts_linecheck.annotation_re`:
+# not a boolean opt-out predicate. The lead mirrors `_cts_annotations.annotation_re`:
 # the token may follow the `#` directly, or after same-line comment text whose
 # last character cannot belong to a token, so a longer slug never satisfies it.
 # Read against `yaml_comment_view`, never the raw line: the `#` this pattern

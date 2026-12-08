@@ -28,11 +28,9 @@ from tree_sitter import Node
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_uncached_download as uncached  # noqa: I001  # pylint: disable=wrong-import-position
 from _cts_bash_ast import PathologicalInputError, iter_nodes, node_text  # pylint: disable=wrong-import-position
-from _cts_linecheck import (  # pylint: disable=wrong-import-position
-    LineLoader,
-    annotation_re,
-    workflow_files,
-)
+from _cts_annotations import annotation_re  # pylint: disable=wrong-import-position
+from _cts_files import workflow_files  # pylint: disable=wrong-import-position
+from _cts_workflow import LineLoader  # pylint: disable=wrong-import-position
 from _cts_step_reach import reach  # pylint: disable=wrong-import-position
 
 WORKFLOWS_DIR = uncached.REPO_ROOT / ".github" / "workflows"

@@ -16,7 +16,7 @@ from tests._helpers import HOOKS_DIR, REPO_ROOT, load_hook
 
 _SRC = HOOKS_DIR / "check_curl_retry.py"
 mod = load_hook("check_curl_retry.py", "check_curl_retry")
-_linecheck = load_hook("_cts_linecheck.py", "_cts_linecheck")
+_sources = load_hook("_cts_sources.py", "_cts_sources")
 
 
 def _tracked_shell_files() -> list[str]:
@@ -26,7 +26,7 @@ def _tracked_shell_files() -> list[str]:
     here = Path.cwd()
     os.chdir(REPO_ROOT)
     try:
-        return _linecheck.tracked_shell_files()
+        return _sources.tracked_shell_files()
     finally:
         os.chdir(here)
 

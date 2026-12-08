@@ -42,17 +42,10 @@ from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
 from _cts_comments import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     shell_comments,
 )
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    annotated_near,
-    run_file_cli,
-    yaml_run_scalars,
-    yaml_run_script,
-    is_workflow_path,
-    run_source_checks,
-    is_yaml_source,
-    yaml_marker_comments,
-    source_lines,
-)
+from _cts_annotations import annotated_near  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_linecheck import run_file_cli, run_source_checks  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_sources import is_workflow_path, is_yaml_source, source_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_yaml_views import yaml_marker_comments, yaml_run_scalars, yaml_run_script  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from check_inline_run_length import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     _check_script as _inline_run_report,
 )

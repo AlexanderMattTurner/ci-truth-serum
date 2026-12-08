@@ -30,7 +30,6 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 SCAN_WORKFLOW = WORKFLOWS / "startup-failure-scan.yaml"
 
 routing_mod = load_hook("_cts_failure_routing.py", "startup_scan_wiring_routing")
-linecheck = load_hook("_cts_linecheck.py", "startup_scan_wiring_linecheck")
 
 
 def _scan_doc() -> dict:
@@ -101,7 +100,7 @@ def test_the_scan_workflow_failure_reaches_a_human() -> None:
     notifier list that stopped naming this workflow fails here rather than
     silently dropping the alert.
     """
-    matcher = linecheck.notifier_matcher()
+    matcher = routing_mod.notifier_matcher()
     docs = [
         yaml.safe_load(path.read_text(encoding="utf-8"))
         for path in sorted(WORKFLOWS.glob("*.y*ml"))

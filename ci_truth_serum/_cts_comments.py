@@ -1,29 +1,28 @@
-"""Where the comments are — answered by each language's own grammar.
+"""Find the comments of a file with the grammar of its own language.
 
-Four lints read NARRATION rather than code: `check_drift_guards`,
-`check_graceful_handwave`, `check_historical_comments`, `check_workflow_refs`.
-All of them need the same primitive — "which lines carry a comment, and what does
-it say" — and that is a question about the grammar, not about the text. The text
-answer is wrong in both directions, and the dangerous direction is silent. Each
-of these is a delimiter scan's verdict on a real line from this repo's trees:
+Four checks read NARRATION, not code: `check_drift_guards`,
+`check_graceful_handwave`, `check_historical_comments` and `check_workflow_refs`.
+Each one needs to know which lines carry a comment, and what the comment says. That
+is a question about the grammar. A scan for a delimiter gets it wrong in both
+directions, and one direction gives no error. Each line below is a real line from
+this repository, with the verdict of a delimiter scan:
 
     const m = "see // not a comment";   read as a comment — it is a value
-    run(); /* narration */              read as pure code — no ` // ` on the line
+    run(); /* narration */              read as code — no ` // ` on the line
     hint = 'add # allow-history: <r>'   read as an opt-out, which SUPPRESSES,
-                                        so the lint silently disarms itself
+                                        so the check turns itself off
 
-``comment_lines`` is the one entry point: hand it the text and the path, and it
-picks the grammar the path names — ``tokenize`` for Python, tree-sitter-bash for
-shell, tree-sitter-{javascript,typescript} for JS/TS, and PyYAML's scanner plus
-the bash grammar for YAML. Judging the PROSE inside the comment stays each
-lint's own regex; English has no grammar here to parse.
+``comment_lines`` is the one entry point. Give it the text and the path, and it
+uses the grammar that the path names: ``tokenize`` for Python, tree-sitter-bash for
+shell, tree-sitter-{javascript,typescript} for JS/TS, and the PyYAML scanner plus
+the bash grammar for YAML. Each check still judges the PROSE inside a comment with
+its own regex, because English has no grammar here to parse.
 
-Line numbers are 1-based physical lines numbered the way the grammar numbers
-them, and a caller enumerates with ``_cts_linecheck.source_lines(text, path)``:
-``\\n`` alone for every language here except Python, which also breaks on
-``\\r`` as ``ast`` does. ``str.splitlines`` also breaks on ``\\v``, ``\\f`` and
-U+2028, which no parser here treats as a line break, so counting with it slides
-every later line number off by the difference.
+Line numbers are 1-based physical lines, numbered as the grammar numbers them. A
+caller counts lines with ``_cts_sources.source_lines(text, path)``. Python breaks
+lines on ``\\n`` and ``\\r``, as ``ast`` does. Each other language here breaks
+lines on ``\\n`` only. ``str.splitlines`` also breaks on ``\\v``, ``\\f`` and
+U+2028, and no parser here does, so a count with it moves each later line number.
 """
 
 import io
@@ -51,17 +50,13 @@ from _cts_js_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-pos
 )
 from _cts_py_ast import opening_lines as python_opening_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_py_ast import lines as python_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    CommentMap,
-    annotated_near,
-    source_lines,
-    comment_body,
-    is_python_source,
-    is_shell_source,
-    is_yaml_source,
+from _cts_annotations import CommentMap, annotated_near  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_linecheck import comment_body  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_sources import is_python_source, is_shell_source, is_yaml_source, source_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_yaml_views import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+    workflow_opening_lines,
     yaml_comment_text,
     yaml_marker_comments,
-    workflow_opening_lines,
     yaml_run_scalars,
     yaml_run_script,
     yaml_scannable,

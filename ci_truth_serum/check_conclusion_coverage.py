@@ -102,11 +102,11 @@ from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
     parse as bash_parse,
     unquote,
 )
-from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    annotated_near,
+from _cts_annotations import annotated_near  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_linecheck import unparseable_shell_reason  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_sources import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     is_python_source,
     is_shell_source,
-    unparseable_shell_reason,
     is_workflow_path,
     source_lines,
 )
