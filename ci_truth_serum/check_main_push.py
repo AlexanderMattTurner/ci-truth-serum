@@ -91,8 +91,8 @@ def _shape(node) -> str:
 def words_of(command) -> list[str]:
     """COMMAND's name and arguments, each shaped by ``_shape``.
 
-    A ``$(…)`` argument counts as a word here, so the words after it keep their
-    place. ``command_arguments`` drops it, which would shift the remote.
+    A ``$(…)`` argument counts as a word, so the remote keeps its place.
+    ``command_arguments`` drops it.
     """
     words: list[str] = []
     for child in command.children:
@@ -156,8 +156,8 @@ def _refspecs(args: list[str]) -> list[str]:
 def pushes_to(words: list[str], branches: frozenset[str], gits: frozenset[str]) -> bool:
     """True when WORDS run a ``git push`` whose destination is in BRANCHES.
 
-    git may stand behind a wrapper (``sudo git push``), so it is found at any
-    position. GITS names extra commands that take git's own arguments.
+    git can stand behind a wrapper (``sudo git push``), so any position counts.
+    GITS names extra commands that take git's own arguments.
     """
     if not words or is_lookup(words) or MESSAGE_PREFIX.match(words[0]):
         return False
@@ -177,7 +177,7 @@ def _pushes(
 ) -> dict[int, int]:
     """{start line: end line} for each push to BRANCHES in SCRIPT, 1-based.
 
-    Two pushes that start on one line keep the wider span, so the line reports once.
+    Two pushes that start on one line keep the wider span.
     """
     widest: dict[int, int] = {}
     for command in iter_nodes(parse(script), "command"):

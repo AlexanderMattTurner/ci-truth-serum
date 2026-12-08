@@ -1,45 +1,26 @@
 #!/usr/bin/env python3
 """Ban a test that models git's argv POSITIONALLY.
 
-A wrapper can put a VARIABLE number of global options between ``git`` and its
-subcommand (``--no-pager``, one config override per key). Then the subcommand has
-no fixed argv index. An assertion on ``argv[0]`` goes red when that prefix grows.
-A shell git stub that ``"$1"`` keys goes SILENT: it stops intercepting, and the
-test that depends on it passes and asserts nothing.
+A wrapper can put a variable number of global options between ``git`` and its
+subcommand (``--no-pager``, config overrides). An assertion on ``argv[0]`` then
+goes red. A shell git stub keyed on ``"$1"`` goes silent: it stops intercepting,
+and its test passes and asserts nothing. The check flags two shapes in a test file:
 
-The check flags two shapes in a Python test file:
+* a comparison or ``startswith`` that anchors a command line at ``git <subcommand>``.
+* a shell fragment in a string literal that tests ``$1`` against a git-only name
+  (``[ "$1" = ls-remote ]``, a ``case "$1" in rev-parse)`` arm).
 
-* a Python comparison or ``str.startswith`` call that anchors a recorded command
-  line at ``git <subcommand>`` (``line == "git rev-parse HEAD"``,
-  ``ln.startswith("git fetch")``);
-* a shell fragment in a Python string literal that tests a positional parameter
-  against a git-only subcommand name (``[ "$1" = ls-remote ]``, a
-  ``case "$1" in rev-parse) …`` arm).
+To fix a finding, search the recorded argv for the subcommand token.
+``_cts_comments`` tokenizes the file, so a docstring or ``#`` note is not a
+finding. Each fragment is one line of shell, so the check reads the decoded
+literal line by line instead of a bash tree. Only test paths are scanned
+(``_cts_sources.is_test_path``).
 
-To fix a finding, search the recorded argv for the subcommand token. A stub reads
-the subcommand out of its own argv, and does not key on ``$1``.
+Known gaps: a stub keyed on a name that other CLIs share (``fetch``, ``log``)
+passes, and the ``{…}`` segment of an f-string is not read.
 
-``_cts_comments`` reads the comments with Python's own tokenizer, so a mention of a
-banned form in a docstring or a ``#`` note is not a finding. The STRING token's own
-start column gives the place of a flagged shell fragment. The fragments are Python
-string literals that hold one line of shell, not a full script. So the check reads
-the DECODED literal line by line, and has no bash tree to parse.
-
-The check scans only the files that a test path names (``tests/``, ``test_*.py``,
-``*_test.py``; see ``_cts_sources.is_test_path``). Production code never indexes
-its own argv this way.
-
-Known gaps:
-
-* The shell half flags only subcommand names that only git has (``rev-parse``,
-  ``ls-remote``, …). A stub keyed on a name that other CLIs share (``fetch``,
-  ``clone``, ``log``) passes.
-* The check does not read the ``{…}`` segment of an f-string, because its value is
-  not known when the check runs.
-
-Opt a call site out with ``# allow-positional-git-argv: <reason>`` on its own line
-or on the line above. Each ``--subcommand NAME`` (repeatable) adds a name to the
-git-only set. Pre-commit gives the check the staged Python test files.
+Opt out with ``# allow-positional-git-argv: <reason>`` on the line or the line
+above. Each ``--subcommand NAME`` adds a name to the git-only set.
 """
 
 import argparse

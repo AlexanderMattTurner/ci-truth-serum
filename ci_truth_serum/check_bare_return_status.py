@@ -92,7 +92,7 @@ def violations(text: str) -> list[int]:
         if operator == "||" and not _fails_with_constant_status(left):
             continue
         lineno = list_node.start_point[0] + 1
-        # A list can span lines, so the annotation window covers the whole list.
+        # A list can span lines, so the annotation window covers the list.
         if annotated_near(
             physical,
             lineno,

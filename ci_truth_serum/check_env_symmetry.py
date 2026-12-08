@@ -12,9 +12,8 @@ in silence. The check asks that each var under ``--prefix`` (required), such as
 
 A composed name such as ``${prefix}${suffix}`` is never matched. A var that the
 CI environment supplies or a templating layer reads opts out with
-``# env-symmetry-ok: <VARNAME> <reason>`` anywhere in the tree. The reason is
-required. The check reads every file that ``git ls-files`` lists and ignores the
-file list from pre-commit.
+``# env-symmetry-ok: <VARNAME> <reason>`` anywhere in the tree. The check reads
+every file that ``git ls-files`` lists, not the pre-commit file list.
 """
 
 import argparse
