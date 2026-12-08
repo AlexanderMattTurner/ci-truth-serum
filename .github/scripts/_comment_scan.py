@@ -21,7 +21,7 @@ from pathlib import Path, PurePosixPath
 import yaml
 
 from ci_truth_serum import _cts_bash_ast, _cts_js_ast
-from ci_truth_serum._cts_linecheck import yaml_comment_view
+from ci_truth_serum._cts_yaml_views import yaml_comment_view
 
 DOCSTRING = "docstring"
 COMMENT = "comment"
