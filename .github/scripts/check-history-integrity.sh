@@ -1,15 +1,10 @@
 #!/usr/bin/env bash
-# Fail a PR push that REWROTE history and DROPPED a commit that the previous push contained.
-# Causes are a bad rebase, an over-eager squash, or a force-push over real work. It runs on every PR
-# `synchronize` and compares the branch head before and after the push. The test suite cannot
-# catch this: a dropped commit that no test covers passes green.
+# Fail a PR push that rewrote history and dropped a commit of the previous push.
+# Usage: check-history-integrity.sh <before-sha> <after-sha>
 #
-# `git range-diff` PAIRS the commits of the two histories and marks each pair. A `<` row is an
-# old commit with no counterpart, which is a DROP and fails. A reordered or AMENDED commit pairs
-# as `=` or `!`, and a new commit is `>`. Both pass.
-#
-# Fail-loud, never skip. An orphaned force-push can leave a pre-push tip that gc removed.
-# Then the check says that it COULD NOT verify, and exits non-zero.
+# `git range-diff` pairs the old and new commits. A `<` row is an old commit with
+# no pair: a drop, which fails. An amended or reordered commit (`=`, `!`) and a new
+# commit (`>`) pass. A before tip that git cannot find fails as "could NOT verify".
 set -euo pipefail
 
 before="${1:?usage: check-history-integrity.sh <before-sha> <after-sha>}"
@@ -21,8 +16,7 @@ if [[ "$before" == "$zero" || "$after" == "$zero" ]]; then
   exit 0
 fi
 
-# The force-push can orphan the before tip, and checkout fetches refs, not orphaned SHAs.
-# So fetch each commit that is not present locally.
+# Fetch a missing commit: checkout fetches refs, not an orphaned before tip.
 _have() { git cat-file -e "${1}^{commit}" 2>/dev/null; }
 for sha in "$before" "$after"; do
   _have "$sha" || timeout --kill-after=15 60 git fetch --quiet origin "$sha" 2>/dev/null || true
@@ -33,7 +27,6 @@ for sha in "$before" "$after"; do
   }
 done
 
-# A fast-forward (before is an ancestor of after) rewrites nothing, so nothing was dropped.
 if git merge-base --is-ancestor "$before" "$after"; then
   echo "fast-forward push — no history rewritten."
   exit 0
@@ -41,13 +34,10 @@ fi
 
 base="$(git merge-base "$before" "$after")"
 
-# --creation-factor=999 prefers PAIRING to a drop+add split, so an autofix bot's amend pairs
-# as `!`. LIMIT: a drop that REDUCES the commit count always leaves an old commit unpaired.
-# A drop plus an unrelated new commit in the SAME push can pair as `!` and pass. That is the
-# cost of tolerating the autofix amend; no git-structural check separates the two cases.
+# --creation-factor=999 pairs an autofix amend as `!`. Limit: a drop plus a new
+# commit in the same push can also pair as `!` and pass.
 rd="$(git range-diff --no-color --creation-factor=999 "$base..$before" "$base..$after")"
 
-# The op sits between the two "N:  <sha>" columns.
 dropped="$(printf '%s\n' "$rd" | grep -E '^[[:space:]]*[0-9]+:[[:space:]]+[0-9a-f]+[[:space:]]+<[[:space:]]' || true)"
 
 if [[ -n "$dropped" ]]; then

@@ -1,15 +1,9 @@
-// Cost accounting for the PR-review footnote, used by the Haiku thread-resolver
-// (compute-haiku-cost-footer.mjs, which tallies each follow-up run onto the
-// footnote the reviewer posted). One source for reading a Claude run's cost,
-// formatting dollars, and rendering the "how many PRs fit in a Max 20x weekly
-// allowance" line, so the tally matches the line it amends.
+// Cost accounting for the PR-review footnote. The Haiku resolver uses it too,
+// so its tally matches the line it amends.
 import { readFileSync } from "node:fs";
 
-// Pull `total_cost_usd` (and the model that ran) out of the Claude action's
-// execution log — an array of streamed events whose terminal `type: "result"`
-// carries the API-equivalent cost, or an object with the field directly. Returns
-// {} when the log is missing/unparsable so callers simply omit the cost; a
-// missing cost must never break posting.
+// Read `total_cost_usd` and the model from the Claude action's execution log.
+// Return {} for a missing or bad log, so a missing cost never blocks the post.
 export function readRunCost(executionFile) {
   const file =
     executionFile ||
@@ -36,22 +30,19 @@ export function readRunCost(executionFile) {
   return { cost, model };
 }
 
-// Sub-cent costs keep four decimals (a Haiku run is a fraction of a cent);
-// everything else two.
+// A cost below one cent keeps four decimals; other costs keep two.
 export function formatDollars(cost) {
   return cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2);
 }
 
-// The assumed Max 20x weekly API-equivalent budget (override with
-// MAX20X_WEEKLY_USD); 0 when unset/invalid so callers can drop budget-relative text.
+// The Max 20x weekly budget in dollars (MAX20X_WEEKLY_USD); 0 when invalid.
 export function weeklyBudget() {
   const w = Number.parseFloat(process.env.MAX20X_WEEKLY_USD || "2000");
   return Number.isFinite(w) && w > 0 ? w : 0;
 }
 
-// The final footnote line: at this per-PR cost, roughly how many PRs fit in a
-// Max 20x weekly allowance. Returns "" when it can't be estimated (no cost, no
-// budget) so the caller omits the line rather than printing a bogus number.
+// The footnote line: about how many PRs at this cost fit in a Max 20x week.
+// Return "" when there is no cost or no budget.
 export function plansLine(totalCost, weekly = weeklyBudget()) {
   if (!Number.isFinite(totalCost) || totalCost <= 0 || !weekly) return "";
   const prs = Math.floor(weekly / totalCost);

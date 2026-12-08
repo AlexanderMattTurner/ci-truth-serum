@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Check that the GitHub token used for template sync has the 'workflow' scope
-# (only enforceable for classic PATs; fine-grained PATs and GITHUB_TOKEN don't
-# expose scopes via the API response header).
+# Check that the template-sync GitHub token has the 'workflow' scope. Only a
+# classic PAT shows its scopes in a response header. A fine-grained PAT and
+# GITHUB_TOKEN show none, so the script gives a warning for them.
 #
 # Inputs (env):
 #   TOKEN  GitHub token to inspect
@@ -10,8 +10,7 @@ set -euo pipefail
 
 : "${TOKEN:?TOKEN must be set}"
 
-# Capture stderr so a network error gets surfaced instead of silently producing
-# an empty $HEADERS (which would misclassify a classic PAT as fine-grained).
+# Fail on a network error: empty headers would read as a fine-grained PAT.
 if ! HEADERS=$(curl --proto '=https' -sSf -I -H "Authorization: token $TOKEN" \
   https://api.github.com/user 2>&1); then
   echo "::error::Could not query GitHub to validate TEMPLATE_SYNC_TOKEN scopes:" >&2

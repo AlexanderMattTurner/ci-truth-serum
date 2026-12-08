@@ -2,11 +2,8 @@
 # Resolve whether package.json configures the $1 script and write
 # `configured=true|false` to $GITHUB_OUTPUT for a downstream `if:` gate.
 #
-# This is the single place that maps script-configured.sh's three exit codes to
-# a workflow decision, so no call site can independently re-introduce the bug of
-# treating a MALFORMED package.json (exit >=2) as "not configured": that path
-# fails the step LOUD instead, keeping the required check honestly red rather
-# than green-with-zero-work.
+# This script is the one map from script-configured.sh's exit codes to a
+# decision. A malformed package.json fails the step, so the check stays red.
 #
 #   script-configured.sh exit 0  -> configured=true
 #   script-configured.sh exit 1  -> configured=false (absent/placeholder)

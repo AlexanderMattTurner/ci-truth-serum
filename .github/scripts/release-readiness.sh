@@ -17,14 +17,11 @@
 # The verdict comes from a model call over a ladder of credentials. When every rung is
 # missing or rejected, the run cuts nothing and fails. No human reviews this push.
 set -euo pipefail
-# Repo content (package.json, CHANGELOG, changelog.d, the assembler) comes from the
-# working tree. The job runs from the repo root.
 ROOT="$(git rev-parse --show-toplevel)"
 # shellcheck source=../../bin/lib/release-model-call.bash disable=SC1091
 source "$ROOT/bin/lib/release-model-call.bash"
 
-# GH_TOKEN carries the release probe, the label and the push, so fail fast when it is
-# unset. The model credentials have no guard here: anthropic_call walks its own ladder.
+# GH_TOKEN carries the release probe, the label and the push, so fail fast when it is unset.
 : "${GH_TOKEN:?GH_TOKEN is not set. The workflow must pass the org PAT.}"
 
 ASSEMBLE_CHANGELOG="${ASSEMBLE_CHANGELOG:-$ROOT/scripts/assemble-changelog.mjs}"
@@ -38,9 +35,8 @@ if ! [[ "$CURRENT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   exit 1
 fi
 
-# Cap and strip control chars, because the model treats the changelog as untrusted data.
-# Truncate with parameter expansion, NOT `| head -c`: under pipefail, SIGPIPE fails the
-# pipeline when the input exceeds the cap.
+# The changelog is untrusted: cap it and strip control chars. Truncate with parameter
+# expansion, because `| head -c` fails with SIGPIPE under pipefail.
 sanitize_changelog_section() {
   local text
   text=$(printf '%s' "$1" | tr -cd '[:print:]\n')
@@ -60,8 +56,7 @@ if [[ -z "$UNRELEASED" ]]; then
   exit 0
 fi
 
-# Per-category fragment counts come from the filenames (the SSOT), so the tally matches
-# the rendered markdown.
+# Count fragments per category from the filenames, so the tally matches the markdown.
 declare -A COUNTS=()
 shopt -s nullglob
 for frag in "$ROOT"/changelog.d/*.md; do
@@ -166,8 +161,8 @@ if anthropic_call "$REQUEST_BODY" "$RESPONSE_FILE"; then
     exit 1
   fi
 else
-  # Every credential rung is missing or rejected. Nobody reviews this push, so a bump that
-  # no judgment backs must not ship. The failure step opens the tracking issue.
+  # Every credential rung failed. No one reviews this push, so no unjudged bump ships.
+  # The failure step opens the tracking issue.
   echo "::error title=Release readiness has no model verdict::Every configured credential rung was missing or rejected. No release was cut."
   echo "Error: no model verdict, so this run cut no release. Fix the Anthropic credentials — the per-rung reasons are above." >&2
   {
@@ -272,9 +267,7 @@ cut_release() {
     return 0
   fi
 
-  # The CHANGELOG roll uses the shared assembler, as release-prep.sh does for a human PR.
-  # GITHUB_REF_NAME first: on a detached HEAD, `git rev-parse --abbrev-ref HEAD` returns
-  # "HEAD". Only a local run falls back to git.
+  # GITHUB_REF_NAME first: on a detached HEAD, git returns "HEAD".
   branch="${GITHUB_REF_NAME:-$(git rev-parse --abbrev-ref HEAD)}"
   release_date=$(date -u +%Y-%m-%d)
   NEW_VERSION="$CANDIDATE" node "$ROOT/.github/scripts/set-package-version.mjs" "$ROOT/package.json"

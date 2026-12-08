@@ -1,22 +1,16 @@
 #!/usr/bin/env python3
 """Print every in-repo file that executes when pytest COLLECTS the given tests.
 
-A decide-gated workflow states its inputs as a `paths-regex`, a second spelling of the
-facts that the test imports already state. When the two disagree, the work job skips and
-report-job-result counts the skip as a pass. This module is the one definition of "what a
-pytest target depends on", so callers read it instead of retyping it.
+A decide-gated workflow can watch these files instead of a `paths-regex` that
+repeats the test imports. A regex that disagrees skips the job, which reports a pass.
 
-Collection-time only. Module-level imports and class bodies run when pytest imports the
-module. An import inside a function body runs only on a call, so it is not a dependency.
-pytest also imports every conftest.py from each target's directory up to the repo root.
+Collection-time only: module-level imports, class bodies, and each conftest.py
+up to the repo root. An import in a function body is not a dependency. A
+third-party import resolves to nothing.
 
-Resolution is repo-relative and first-party only: a third-party import resolves to nothing.
-
-Stdlib only, and it parses the code without IMPORTING it, because the decide job runs on a
-bare runner. Run as `python3 .github/scripts/pytest-import-closure.py <test>...`.
-
-An unreadable target or a file that will not parse exits non-zero, because a short closure
-is the failure the caller prevents.
+Stdlib only, with no import of the code, because the decide job runs on a bare
+runner. Run as `python3 .github/scripts/pytest-import-closure.py <test>...`.
+An unreadable or unparsable file exits non-zero: a short closure is the failure.
 """
 
 import ast
@@ -29,8 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 def module_level_imports(tree: ast.Module) -> list[ast.Import | ast.ImportFrom]:
     """The import statements that run when the module is imported.
 
-    Descends into `if`/`try`/`with`/`for` blocks and class bodies, which all
-    execute at import. Stops at a function or lambda body, which does not.
+    It stops at a function or lambda body, which import does not run.
     """
     found: list[ast.Import | ast.ImportFrom] = []
     stack: list[ast.AST] = [tree]
@@ -51,15 +44,12 @@ def candidate_modules(
 ) -> list[str]:
     """Dotted module names an import statement in `path` can name.
 
-    `from pkg import name` can name an attribute of `pkg` or a SUBMODULE `pkg.name`.
-    Both spellings are emitted, and the caller keeps the one that resolves to a file.
-    A relative import is anchored against the package of `path`, so it resolves too.
+    `from pkg import name` gives both `pkg` and `pkg.name`; the caller keeps what resolves.
     """
     if isinstance(node, ast.Import):
         return [alias.name for alias in node.names]
     prefix: tuple[str, ...] = ()
     if node.level:
-        # A module's package is its directory, and so is an __init__.py's package.
         package = path.relative_to(repo_root).parts[:-1]
         depth = len(package) - (node.level - 1)
         if depth < 0:
@@ -75,10 +65,9 @@ def candidate_modules(
 
 
 def resolve_modname(module: str, root: Path) -> list[Path]:
-    """The in-repo files a dotted module name executes, or [] when it is not ours.
+    """The in-repo files a dotted module name executes, each ancestor included.
 
-    Importing a submodule runs each ancestor `__init__.py` first, so every ancestor joins.
-    `root` is a parameter, because the decide job's selector can analyze another checkout.
+    `root` is a parameter, because the decide job can analyze another checkout.
     """
     parts = module.split(".")
     found = []
@@ -95,8 +84,7 @@ def conftests_above(target: Path, root: Path) -> list[Path]:
     """Every conftest.py pytest imports for `target`, nearest directory first."""
     found = []
     directory = target.resolve().parent
-    # resolve() follows symlinks. A target outside the tree would walk to `/`, where
-    # Path('/').parent is itself, and the loop would hang the decide job.
+    # A target outside the tree would loop forever at `/`.
     if not directory.is_relative_to(root):
         raise SystemExit(f"pytest-import-closure: {target} resolves outside the repo")
     while True:
@@ -114,8 +102,7 @@ def closure(targets: list[Path]) -> set[Path]:
     queue = [t.resolve() for t in targets]
     for target in list(queue):
         queue.extend(conftests_above(target, REPO_ROOT))
-        # pytest imports a target as a dotted module, so each ancestor __init__.py runs
-        # first. Queue the ancestors here, so that the closure always watches them.
+        # pytest imports a target as a dotted module, so its ancestor packages run too.
         queue.extend(
             resolve_modname(
                 ".".join(target.relative_to(REPO_ROOT).with_suffix("").parts), REPO_ROOT
