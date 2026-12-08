@@ -35,6 +35,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_bash_ast import iter_nodes, parse  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_linecheck import LINE_KEY  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import annotation_re  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import default_run_shell  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import shell_program  # noqa: E402,I001  # pylint: disable=wrong-import-position
@@ -155,7 +156,7 @@ def _iter_steps(steps: object, workflow: dict, job: object) -> list[StepScript]:
     for step in steps:
         if not isinstance(step, dict):
             continue
-        line = step.get("__line__")
+        line = step.get(LINE_KEY)
         with_ = step.get("with")
         if isinstance(with_, dict) and isinstance(with_.get("runCmd"), str):
             # runCmd bypasses GitHub's pipefail-enabled shell entirely.

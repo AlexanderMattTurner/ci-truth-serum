@@ -41,7 +41,7 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     unparseable_python_reason,
 )
 from _cts_comments import py_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_files import git_toplevel  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_files import git_toplevel, read_text_or_none  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "allow-duplicate-class"
 
@@ -186,9 +186,8 @@ def scan_repo(argv_paths: list[str], repo_root: Path, scopes: list[str]) -> Scan
     classes_by_file: dict[str, ModuleClasses] = {}
     refusals: dict[str, str] = {}
     for rel in all_files:
-        try:
-            text = (repo_root / rel).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        text = read_text_or_none(repo_root / rel)
+        if text is None:
             continue
         # A file this interpreter cannot parse is REFUSED, never skipped and
         # never allowed to raise: `ast.parse` here would take the whole check

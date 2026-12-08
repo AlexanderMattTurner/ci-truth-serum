@@ -80,6 +80,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+    LINE_KEY,
     LineLoader,
     has_trigger,
     notifier_matcher,
@@ -284,7 +285,7 @@ def unprioritized_alert_steps(doc: dict) -> list[tuple[int, str]]:
                 continue
             found.append(
                 (
-                    step.get("__line__", job.get("__line__", 1)),
+                    step.get(LINE_KEY, job.get(LINE_KEY, 1)),
                     str(step.get("name") or step["uses"]),
                 )
             )

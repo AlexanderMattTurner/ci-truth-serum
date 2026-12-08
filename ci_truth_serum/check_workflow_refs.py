@@ -77,6 +77,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _cts_files import read_text_or_none  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_comments import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     comment_lines,
     text_comments,
@@ -252,9 +253,8 @@ def main(argv: list[str]) -> int:
     for path in argv:
         if _CHANGELOG_RE.search(path.replace("\\", "/")):
             continue
-        try:
-            text = Path(path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        text = read_text_or_none(path)
+        if text is None:
             continue
         prose = is_prose_path(path)
         in_dot_github = bool(_DOT_GITHUB.search(path.replace("\\", "/")))

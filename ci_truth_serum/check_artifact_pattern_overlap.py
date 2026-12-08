@@ -36,6 +36,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+    LINE_KEY,
     LineLoader,
     _job_blocks,
     annotated_near,
@@ -86,7 +87,7 @@ def _with(step: JsonObject) -> dict[str, str]:
     return {
         str(k).lower(): "" if v is None else str(v)
         for k, v in raw.items()
-        if k != "__line__"
+        if k != LINE_KEY
     }
 
 
@@ -211,7 +212,7 @@ def analyze(doc: object, text: str, expander: Expander) -> list[tuple[int, str]]
             steps, container_block_end(blocks, name, max(len(lines), 1))
         )
         for step in steps:
-            line = step.get("__line__", 1)
+            line = step.get(LINE_KEY, 1)
             for transfer in expander.transfers(step):
                 if transfer.action == UPLOAD_ACTION:
                     glob = _upload_glob(transfer)

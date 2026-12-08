@@ -58,6 +58,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _cts_files import read_text_or_none  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_bash_ast import iter_nodes  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_js_ast import is_js_source, parse  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import (
@@ -751,9 +752,8 @@ def main(argv: list[str]) -> int:
         if not is_test_path(arg):
             continue
         path = Path(arg)
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        text = read_text_or_none(path)
+        if text is None:
             continue
         for lineno in violations(text, arg, scalers):
             print(f"{arg}:{lineno}: {MESSAGE}", file=sys.stderr)

@@ -148,6 +148,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _cts_files import read_text_or_none  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_py_ast import opening_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_comments import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     comment_lines,
@@ -1010,9 +1011,8 @@ def _remedy(finding: DriftFinding) -> str:
 def main(argv: list[str]) -> int:
     status = 0
     for path in argv:
-        try:
-            source = Path(path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        source = read_text_or_none(path)
+        if source is None:
             continue
         if path.endswith(".py"):
             for finding in violations(source):

@@ -23,6 +23,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+    LINE_KEY,
     annotated,
     LineLoader,
     workflow_files as _workflow_files,
@@ -114,7 +115,7 @@ def check_file(path: Path) -> list[tuple[int | None, str]]:
     if not isinstance(doc, dict):
         return []
 
-    # LineLoader tags each step mapping with `__line__` (its first key's source
+    # LineLoader tags each step mapping with `LINE_KEY` (its first key's source
     # line); the step's own `uses:` line is found by scanning from there, so each
     # violation is anchored to its real step instead of a positional text pairing.
     source_lines = text.splitlines()
@@ -126,7 +127,7 @@ def check_file(path: Path) -> list[tuple[int | None, str]]:
     for step in action_steps(doc):
         if not uses_action(step):
             continue
-        line = _uses_line(source_lines, step.get("__line__", 1))
+        line = _uses_line(source_lines, step.get(LINE_KEY, 1))
         said = comments[line - 1] if 1 <= line <= len(comments) else ""
         opted_out = annotated(said, OPT_OUT, require_reason=False)
         if not has_model(step) and not opted_out:

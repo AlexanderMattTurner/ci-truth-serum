@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _cts_files import read_text_or_none  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     is_yaml_source,
     yaml_script_view,
@@ -174,10 +175,9 @@ def _tracked_sources(root: Path) -> dict[str, str]:
     for rel in listing.split("\0"):
         if not rel:
             continue
-        try:
-            sources[rel] = (root / rel).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
+        text = read_text_or_none(root / rel)
+        if text is not None:
+            sources[rel] = text
     return sources
 
 
