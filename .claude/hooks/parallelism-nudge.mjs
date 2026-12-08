@@ -1,37 +1,29 @@
 #!/usr/bin/env node
 /**
- * PostToolUse advisory: measure from the transcript whether the current user-turn runs in
- * parallel, by sub-agent delegation (Task/Agent/Workflow) or by same-message tool batches.
- * After a long fully-serial streak, it adds a one-time nudge with the real numbers. This
- * enforces CLAUDE.md's parallelism rule: "31 serial tool calls, 0 delegations" is hard to ignore.
+ * PostToolUse advisory: read the transcript to see whether the current user-turn runs in
+ * parallel, by sub-agent delegation or by tool batches in one message. After a long serial
+ * streak, it adds a nudge with the real numbers, which enforces CLAUDE.md's parallelism rule.
  *
- * It never blocks, because serial work can be legitimate. It fails OPEN, and nudges at most
- * once per user-turn segment, by a /tmp sentinel. The template ships no node_modules, so the
- * hook has no dependencies.
+ * It never blocks, because serial work can be correct. It fails OPEN, and a /tmp sentinel
+ * limits it to one nudge per user-turn segment. It has no dependencies.
  */
 import { createHash } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isMain, readTranscriptTail } from "./lib-hook-io.mjs";
 
-/** Serial tool-turns (assistant messages with >=1 tool call, no delegation
- * anywhere in the segment) after which the nudge fires. High enough that a
- * short dependent chain (read -> edit -> test) never trips it. */
+/** Serial tool-turns before the nudge. A short chain (read -> edit -> test) stays under it. */
 export const SERIAL_TOOL_TURN_THRESHOLD = 15;
 
-/** Cross-turn cadence: after this many user-turns in a row with NO delegation, ask again
- * whether the remaining work is delegable. It catches a serial run across many short turns. */
+/** User-turns with NO delegation before the cadence nudge, for serial work over short turns. */
 export const TURN_CADENCE_THRESHOLD = 8;
 
-/** Tools whose use IS parallel delegation — any one of them in the current
- * user-turn segment proves sub-agents are engaged and silences the nudge.
- * (`Task` is the Claude Code CLI's native name for the sub-agent tool;
- * `Agent` is the remote harness's name for the same tool.) */
+/** One call in the segment silences the nudge. The CLI names the sub-agent tool `Task`, and
+ * the remote harness names it `Agent`. */
 export const DELEGATION_TOOLS = new Set(["Task", "Agent", "Workflow"]);
 
 /**
- * The tool_use blocks of one main-thread assistant transcript line, or [] when
- * the line is not one (wrong type, sidechain, or no tool_use content).
+ * The tool_use blocks of a main-thread assistant line, else [].
  * @param {any} entry
  * @returns {Array<{ type: string, name: string }>}
  */
@@ -47,9 +39,7 @@ function toolUsesOf(entry) {
 }
 
 /**
- * Parallelism stats for the CURRENT user-turn segment, after the last real user prompt.
- * One API message is one transcript line per content block, with a shared `message.id`,
- * so a tool "turn" is one message id. Sidechain lines and malformed lines do not count.
+ * Stats after the last user prompt. A tool "turn" is one `message.id`, not one line.
  * @param {string} jsonlText transcript tail, JSONL
  * @returns {{
  *   toolTurns: number, totalCalls: number, batchedTurns: number,
@@ -60,7 +50,6 @@ export function analyzeParallelism(jsonlText) {
   /** @type {Map<string, { calls: number, delegations: number }>} */
   let turns = new Map();
   let segmentKey = "head";
-  // Cross-segment: whole-tail count of user-turns since the last delegation.
   let turnsSinceDelegation = 0;
   for (const line of jsonlText.split("\n")) {
     if (line.trim() === "") continue;
@@ -77,8 +66,7 @@ export function analyzeParallelism(jsonlText) {
       entry.type === "user" &&
       !("toolUseResult" in entry)
     ) {
-      // A real user prompt (tool results always carry toolUseResult): the
-      // measured segment restarts here; the cross-segment turn counter ticks.
+      // A real user prompt: a tool result always carries toolUseResult.
       turns = new Map();
       segmentKey = typeof entry.uuid === "string" ? entry.uuid : "head";
       turnsSinceDelegation += 1;
@@ -121,7 +109,6 @@ export function analyzeParallelism(jsonlText) {
 }
 
 /**
- * The nudge text for `stats`, with the concrete serial count spliced in.
  * @param {ReturnType<typeof analyzeParallelism>} stats
  * @returns {string}
  */
@@ -140,8 +127,6 @@ export function nudgeMessage(stats) {
 }
 
 /**
- * The cross-turn cadence nudge text: a question re-asked every
- * TURN_CADENCE_THRESHOLD turns without a delegation.
  * @param {number} turnsSinceDelegation
  * @returns {string}
  */
@@ -161,8 +146,7 @@ export function cadenceNudgeMessage(turnsSinceDelegation) {
 }
 
 /**
- * The nudge text for `stats`, or null. The serial streak (ZERO delegations, at the serial
- * threshold) has more actionable counts, so it wins over the cadence nudge.
+ * The serial-streak nudge has more useful counts, so it wins over the cadence nudge.
  * @param {ReturnType<typeof analyzeParallelism>} stats
  * @returns {string | null}
  */
@@ -178,12 +162,8 @@ export function nudgeFor(stats) {
 }
 
 /**
- * Path of the once-per-user-turn-segment sentinel. Hash-keyed so arbitrary
- * session/segment ids never form path components.
- * @param {string} sessionId
- * @param {string} segmentKey
- * @param {string} dir
- * @returns {string}
+ * A hash key, so no id becomes a path component.
+ * @param {string} sessionId @param {string} segmentKey @param {string} dir @returns {string}
  */
 export function nudgeSentinel(sessionId, segmentKey, dir) {
   const key = createHash("sha256")
@@ -194,19 +174,15 @@ export function nudgeSentinel(sessionId, segmentKey, dir) {
 }
 
 /**
- * The hook response for one PostToolUse payload: the nudge body, or null for silence.
- * @param {any} payload parsed hook stdin JSON
- * @param {{
- *   readTranscript: (path: string) => string,
+ * @param {any} payload
+ * @param {{ readTranscript: (path: string) => string,
  *   alreadyNudged: (sessionId: string, segmentKey: string) => boolean,
- *   recordNudged: (sessionId: string, segmentKey: string) => void,
- * }} deps
+ *   recordNudged: (sessionId: string, segmentKey: string) => void }} deps
  * @returns {{ hookSpecificOutput: { hookEventName: string, additionalContext: string } } | null}
  */
 export function judgeParallelism(payload, deps) {
   if (typeof payload !== "object" || payload === null) return null;
   if (payload.hook_event_name !== "PostToolUse") return null;
-  // A delegation call just happened — by definition not a serial streak.
   if (DELEGATION_TOOLS.has(payload.tool_name)) return null;
   const { transcript_path: transcriptPath, session_id: sessionId } = payload;
   if (typeof transcriptPath !== "string" || typeof sessionId !== "string")
@@ -242,12 +218,12 @@ if (isMain(import.meta.url)) {
         try {
           writeFileSync(nudgeSentinel(sessionId, segmentKey, sentinelDir), "");
         } catch {
-          // A read-only /tmp just means the note may repeat — never a reason to fail.
+          // A read-only /tmp only lets the note repeat.
         }
       },
     });
     if (response !== null) process.stdout.write(JSON.stringify(response));
   } catch {
-    process.exit(0); // Advisory only: never block the agent on a hook fault.
+    process.exit(0); // Advisory: a hook fault never blocks the agent.
   }
 }
