@@ -1,26 +1,14 @@
 #!/usr/bin/env python3
-"""Report a top-level class name a scanned file defines that another module in
+"""Report a top-level class name that a scanned file defines and another module in
 scope also defines.
 
-PROBLEM CLASS — two modules define the same class name, so neither is the
-definition and a call site reads one header while getting the other's
-behaviour.
-
-The rule, kept literal on purpose:
-  * A DEFINITION is a MODULE-LEVEL `ast.ClassDef`; a nested class never collides.
-  * A definition COLLIDES when the same name is defined at module level by at
-    least one OTHER file in scope.
-  * SCOPE is every tracked `.py` file under `--repo-root` (default: `git
-    rev-parse --show-toplevel`), restricted to `--scope DIR` (repeatable) when
-    given, else the whole tracked tree. A test file never joins scope
-    (`_cts_linecheck.is_test_path`) — a file given on argv is scanned for its own
-    classes regardless, since judging it needs to know what it defines.
-  * EXEMPT: `# allow-duplicate-class: <reason>` anywhere in the class HEADER —
-    the `class` line, or the `):` line `ruff format` may split it onto. Per
-    DEFINITION — every other file defining the same name still reports.
-
-Only a file named on argv is REPORTED; the rest of scope supplies the other
-half of the question. Exit 1 on any hit, 2 on an empty argv (`run_file_cli`).
+With two definitions, a call site reads one header and gets the other's behaviour.
+  * A DEFINITION is a module-level `ast.ClassDef`. A nested class never collides.
+  * SCOPE is every tracked `.py` file under `--repo-root` that is not a test,
+    limited to `--scope DIR` (repeatable) when given.
+  * Only a file on argv is reported. The rest of scope supplies the other half.
+  * Opt out with `# allow-duplicate-class: <reason>` anywhere in the class header.
+    The opt-out covers one definition, so the other file still reports.
 """
 
 import argparse
@@ -50,14 +38,8 @@ OPT_OUT = "allow-duplicate-class"
 class ModuleClasses:
     """One module's top-level class names, and which of them opted out.
 
-    DEFINED holds EVERY name, annotated ones included, because a name's presence
-    is what makes another module's copy a collision. EXEMPT is the subset this
-    module is not reported for. Keeping the two apart is what makes the
-    annotation per-definition: dropping an annotated name from DEFINED would
-    take a name shared by exactly two modules below the two-file threshold,
-    silencing the OTHER module's report, which its author never opted out of.
-    LINES maps each name to its first definition's line, for reporting only —
-    it plays no part in collision detection.
+    DEFINED holds every name, so an opt-out here keeps the other module's report.
+    EXEMPT is the opted-out subset. LINES maps each name to its first line.
     """
 
     defined: tuple[str, ...]
@@ -69,14 +51,8 @@ def _annotated_header_rows(source: str) -> set[int]:
     """The 1-based row of every `class` keyword whose HEADER carries the
     annotation.
 
-    A header is the `class` keyword through the `:` that opens the body. It is
-    read whole rather than as one line because `ruff format` splits a header
-    the annotation pushed past the line limit: `class Row(NamedTuple):`
-    becomes three lines and the comment lands on the closing `):`.
-
-    Tokenized rather than matched over the text: the `:` that ends a header is
-    not the `:` in an annotated base or a subscript, and bracket depth is what
-    tells them apart.
+    A header runs from the `class` keyword to the `:` that opens the body.
+    `ruff format` can split it, so the comment can land on the closing `):`.
     """
     marker = annotation_re(OPT_OUT)
     said = py_comments(source)
@@ -120,9 +96,7 @@ def top_level_classes(source: str) -> ModuleClasses:
 
 
 def find_collisions(classes_by_file: dict[str, ModuleClasses]) -> dict[str, list[str]]:
-    """{rel: [colliding class names]} — a name is colliding when at least one
-    OTHER file in the mapping defines it too, and this file did not exempt it.
-    Zero-hit files are kept."""
+    """{rel: [colliding class names]}, with zero-hit files kept."""
     files_by_name: dict[str, set[str]] = defaultdict(set)
     for rel, classes in classes_by_file.items():
         for name in classes.defined:
@@ -154,8 +128,7 @@ def _tracked_python_files(repo_root: Path, scopes: list[str]) -> list[str]:
 
 
 def _relative(path: str, repo_root: Path) -> str:
-    """PATH as a POSIX string relative to REPO_ROOT, however it was spelled on
-    argv (absolute, or relative to the current directory)."""
+    """PATH as a POSIX string relative to REPO_ROOT."""
     return Path(path).resolve().relative_to(repo_root).as_posix()
 
 
@@ -163,10 +136,8 @@ def _relative(path: str, repo_root: Path) -> str:
 class ScanResult:
     """What one scan of the tree found.
 
-    `hits` is keyed by argv-relative path and holds that file's colliding class
-    names. `classes_by_file` carries every scanned module, because a hit's line
-    number lives there. `refusals` names each file this interpreter could not
-    parse, keyed the same way.
+    `hits` and `refusals` are keyed by argv-relative path. `classes_by_file`
+    holds every scanned module.
     """
 
     hits: dict[str, list[str]]
@@ -177,9 +148,7 @@ class ScanResult:
 def scan_repo(argv_paths: list[str], repo_root: Path, scopes: list[str]) -> ScanResult:
     """Every scanned argv path's collisions, modules and refusals.
 
-    The rest of scope only supplies the other half of the question. An argv path
-    outside every `--scope` directory is still compared: judging it needs to know
-    what it itself defines."""
+    An argv path outside every `--scope` directory is still compared."""
     argv_rel = [_relative(p, repo_root) for p in argv_paths if p.endswith(".py")]
     reportable = [rel for rel in argv_rel if not is_test_path(rel)]
     all_files = sorted({*_tracked_python_files(repo_root, scopes), *reportable})
@@ -190,10 +159,7 @@ def scan_repo(argv_paths: list[str], repo_root: Path, scopes: list[str]) -> Scan
             text = (repo_root / rel).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        # A file this interpreter cannot parse is REFUSED, never skipped and
-        # never allowed to raise: `ast.parse` here would take the whole check
-        # down with a bare traceback, and dropping the file would compare the
-        # tree against a set missing exactly the names it defines.
+        # REFUSE a file that does not parse. A skip would drop the names it defines.
         reason = unparseable_python_reason(rel, text)
         if reason is not None:
             refusals[rel] = reason

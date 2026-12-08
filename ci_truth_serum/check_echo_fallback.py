@@ -1,59 +1,18 @@
 #!/usr/bin/env python3
-"""Ban `|| echo "fallback"` — a failure converted into a parseable string.
+"""Ban `|| echo "fallback"`, which turns a failure into a parseable string.
 
-`$(cmd || echo "fallback")` turns a non-zero exit into a benign-looking value:
-the caller receives a well-formed string, parses it, and proceeds as if the
-command had succeeded. Real incidents: a `|| echo "error"` and a
-`|| echo "Unable to get diff"` each fed a release-version decision — the
-literal fallback text became the input the release logic ranked.
+`$(cmd || echo fallback)` hands the caller a well-formed value, as if the
+command succeeded. The check flags a `||` that `echo` or
+`printf` follows:
+- when a substitution captures the fallback and the script keeps it, tests it,
+  runs it, or reads it as data;
+- as a bare statement, `cmd || echo oops`, where the echo is the whole recovery.
 
-The scan runs on the REAL bash grammar (``_cts_bash_ast``): the vice is a ``list``
-node whose operator is ``||`` and whose right operand is a ``command`` named
-``echo``/``printf``. Asking the grammar instead of the text is what keeps the
-lint off everything that merely CONTAINS the idiom — a quoted message
-(``string_content``, which holds no commands whatever the printing command is
-called), a quoted-delimiter heredoc body (``heredoc_body``, data), a comment
-(``comment``) — and what lets a ``\\``-continued fallback be one node rather
-than two half-read lines. The grammar is also what tells the two heredoc forms
-apart: an UNQUOTED delimiter really expands its body, and the substitution shows
-up as a node there, so that fallback is judged like any other.
+It skips a fallback that writes to stderr, or whose statement then aborts. An
+abort inside a substitution exits only the subshell, so it does not count.
 
-Flagged:
-
-  * the fallback's value is CAPTURED — the ``list`` sits inside a
-    ``command_substitution`` / ``process_substitution`` whose value the script
-    then keeps, branches on, runs, or funnels as data: a ``variable_assignment``,
-    a ``test_command``, an arithmetic expansion, a command name, a redirect
-    (``read v < <(cmd || echo x)``, ``jq . <<< "$(cmd || echo {})"``). The
-    fallback text IS that value.
-  * the bare-statement form ``cmd || echo "…"`` where the echo is the whole
-    recovery — the failure is narrated but not acted on, so the script continues
-    as if nothing happened.
-
-NOT flagged (each is a real recovery, or a value this lint cannot judge):
-
-  * the fallback's output is redirected to stderr (``>&2``, ``1>&2``,
-    ``/dev/stderr``) — diagnostics, not a value. The redirect is read as a
-    ``file_redirect`` applying to the fallback, so a ``>&2`` is never mistaken
-    for an argument or missed for sitting on the enclosing statement.
-  * the same statement aborts after the echo (``cmd || { echo "…"; exit 1; }``,
-    ``cmd || echo "…" && exit 1``, ``cmd || echo "…"; exit 1``). An abort inside
-    a substitution does NOT count: it exits only the subshell, and the capture
-    still yields the fallback text.
-  * the captured value becomes an ARGUMENT of another command
-    (``echo "usage: v=$(cmd || echo fallback)"``, ``diff <(cmd || echo x) f``).
-    What that program makes of its own argv is its business, and deciding it
-    here would mean enumerating every printing command name — the list this lint
-    deliberately does not keep, because a project's own logger names are
-    unenumerable.
-
-Opt out with `# echo-fallback-ok: <reason>` on any physical line of the flagged
-command or the line above (e.g. a documented sentinel value the caller
-explicitly branches on).
-
-Sibling of check-exit-suppression: same file discovery (pre-commit passes the
-staged shell files as arguments), different vice — that one drops an exit code,
-this one replaces the VALUE.
+Opt out with `# echo-fallback-ok: <reason>` on any line of the flagged command or
+the line above.
 """
 
 import sys
@@ -84,38 +43,29 @@ MESSAGE = (
     f"annotate `# {OPT_OUT}: <reason>`."
 )
 
-# The commands whose whole job is to emit their arguments, so a `||` right
-# operand naming one produces a VALUE rather than performing a recovery.
+# The commands that emit their arguments as a VALUE.
 _FALLBACK_COMMANDS = frozenset({"echo", "printf"})
 
-# The nodes that capture a command's output as a value: `$(…)`/backticks, and
-# `<(…)`, whose value is a path fed to a reader.
+# The nodes that capture a command's output as a value.
 _CAPTURES = frozenset({"command_substitution", "process_substitution"})
 
-# Nodes that carry a value up without deciding anything about it, so the
-# destination question is answered by what encloses THEM.
+# Nodes that carry a value up.
 _TRANSPARENT = frozenset({"string", "raw_string", "concatenation"})
 
-# Node types that join commands into ONE statement, so an `exit`/`return`
-# anywhere further along them aborts this same statement.
+# Node types that join commands into ONE statement.
 _JOINED_STATEMENT = frozenset(
     {"list", "pipeline", "redirected_statement", "negated_command"}
 )
 
-# The enclosing nodes a trailing redirect reaches back through to the fallback:
-# the statement-joining ones, plus a block or subshell whose own redirect
-# (`{ cmd || echo x; } >&2`) redirects everything inside it. A capture is
-# deliberately absent — `$(…)` bounds what a redirect outside it can touch.
+# The enclosing nodes that a trailing redirect reaches through, as in
+# `{ cmd || echo x; } >&2`. A redirect outside `$(…)` cannot reach inside it.
 _REDIRECT_SCOPES = _JOINED_STATEMENT | {"compound_statement", "subshell"}
 
 _ABORTS = frozenset({"exit", "return"})
 
 
 def _fallbacks(root):
-    """(list node, fallback command) for every `cmd || echo/printf …` under ROOT.
-
-    A chain (`a || b || echo x`) nests one `list` per operator, so the node
-    yielded is the innermost one whose own right operand is the printer."""
+    """(list node, fallback command) for every `cmd || echo/printf …` under ROOT."""
     for node in iter_nodes(root, "list"):
         children = code_children(node)
         for operator, right in zip(children, children[1:], strict=False):
@@ -130,10 +80,8 @@ def _fallbacks(root):
 def _applied_redirects(fallback) -> list:
     """The `file_redirect` nodes that redirect FALLBACK's output.
 
-    A redirect written after the fallback binds to it in bash, but the grammar
-    hangs it on the enclosing `redirected_statement` (`cmd || echo x >&2` is one
-    such statement wrapping the whole list) — so the enclosing statements are
-    walked too, taking only redirects positioned after the fallback ends."""
+    The grammar hangs a trailing redirect on the enclosing statement, so the walk
+    climbs and keeps only redirects after the fallback ends."""
     redirects = [c for c in fallback.children if c.type == "file_redirect"]
     node = fallback
     while node.parent is not None and node.parent.type in _REDIRECT_SCOPES:
@@ -147,11 +95,7 @@ def _applied_redirects(fallback) -> list:
 
 
 def _writes_to_stderr(fallback) -> bool:
-    """True when FALLBACK's output goes to stderr — narration, never a value.
-
-    Both spellings are read off the redirect's own children: a duplication whose
-    target descriptor is 2 (`>&2`, `1>&2`, `>& 2`), or a write to
-    `/dev/stderr`."""
+    """True when FALLBACK's output goes to stderr, by `>&2` or `/dev/stderr`."""
     for redirect in _applied_redirects(fallback):
         parts = [node_text(child).strip() for child in redirect.children]
         if ">&" in parts and parts[-1] == "2":
@@ -162,20 +106,14 @@ def _writes_to_stderr(fallback) -> bool:
 
 
 def _enclosing_capture(node):
-    """The innermost `$(…)` / `<(…)` NODE sits inside, or None when it stands at
-    statement level."""
+    """The innermost `$(…)` or `<(…)` that holds NODE, or None."""
     while node is not None and node.type not in _CAPTURES:
         node = node.parent
     return node
 
 
 def _value_becomes_an_argument(capture) -> bool:
-    """True when CAPTURE's value ends up in another command's argv, so what is
-    made of the text belongs to that program.
-
-    Everywhere else the script itself takes the value — an assignment keeps it, a
-    test branches on it, a command name runs it, a redirect funnels it as data —
-    and a fake value there is the vice this lint exists for."""
+    """True when CAPTURE's value ends up in another command's argv."""
     node = capture
     while node.parent is not None and node.parent.type in _TRANSPARENT:
         node = node.parent
@@ -183,10 +121,7 @@ def _value_becomes_an_argument(capture) -> bool:
 
 
 def _aborts_after(fallback) -> bool:
-    """True when an `exit`/`return` follows FALLBACK closely enough to be its
-    recovery: anywhere further along the same statement (`&&`, `|`, a wrapping
-    redirect), or in a following statement on the same physical line
-    (`cmd || echo x; exit 1`)."""
+    """True when an `exit` or `return` follows FALLBACK in its statement or on its line."""
     line = fallback.start_point[0]
     node = fallback
     while node.parent is not None:
@@ -207,20 +142,10 @@ def _aborts_after(fallback) -> bool:
 
 
 def violations(text: str) -> list[int]:
-    """1-based line numbers whose `|| echo`/`|| printf` converts a failure into
-    a parseable value (no stderr redirect, no abort, no annotation).
-
-    A fallback is reported at the first line of its own `||` list, so a
-    `\\`-continued or multi-line construct is one finding at the line it starts
-    on. The raw physical lines are kept for the `# echo-fallback-ok:` opt-out,
-    which by definition lives in a comment (accepted on any physical line of the
-    flagged construct, or the line directly above it)."""
+    """1-based first lines of each `|| echo` or `|| printf` that turns a failure into a value."""
     raw = source_lines(text)
     said = shell_comments(text)
-    # One finding per line, carrying the WIDEST span that starts there: two
-    # fallbacks can begin on the same row, and a line reported twice would be a
-    # duplicate finding — plus the wider span gives the opt-out lookup every
-    # physical line a reader would put the annotation on.
+    # One finding per line, with the WIDEST span that starts there for the opt-out.
     widest: dict[int, int] = {}
     for node, fallback in _fallbacks(parse(text)):
         if _writes_to_stderr(fallback):

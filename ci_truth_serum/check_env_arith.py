@@ -1,52 +1,20 @@
 #!/usr/bin/env python3
 """Ban an environment-sourced variable inside bash `$(( ))` arithmetic.
 
-A variable read directly inside `$(( ))` (`$((SECONDS + ${TIMEOUT:-90}))`)
-trusts its value to be an integer. It routinely is not: a typo or an empty
-export makes the expansion an arithmetic SYNTAX ERROR that aborts a `set -e`
-caller mid-run, and some garbage values coerce to 0, silently disabling the
-limit the arithmetic implements. Remedy: bind the value through a validated
-variable FIRST (`[[ "$v" =~ ^[0-9]+$ ]] || v=<default>`), then use that
-variable in the arithmetic.
+`$((SECONDS + ${TIMEOUT:-90}))` trusts TIMEOUT to be an integer. A typo makes
+the expansion a syntax error that aborts a `set -e` caller. Some garbage values
+become 0, which disables the limit. Validate the value into a variable first, as
+in `[[ "$v" =~ ^[0-9]+$ ]] || v=<default>`, and use that variable.
 
-ENVIRONMENT-SOURCED here means an ALL-CAPS name (a common convention for an
-externally-set variable) that the script itself does not ASSIGN on an earlier
-line. A name the script assigns first — a counter, a `read` target, a loop
-variable — holds whatever that assignment put there, so it carries none of
-the "might not be an integer" risk this check exists for. Bash's own integer
-builtins (`SECONDS`, `RANDOM`, `LINENO`, `BASHPID`, `PPID`, `UID`, `EUID`) are
-exempt outright — they are never a caller's env.
+An ALL-CAPS name counts as environment-sourced when the script binds it on no
+earlier line. Bash's own integer builtins, such as `SECONDS` and `RANDOM`, are
+exempt. Opt out with `# env-arith-ok: <reason>` on any line of the expansion.
 
-Both questions the check asks are structural, so both are put to the real
-bash grammar (`_cts_bash_ast`) rather than to a regex: whether a span is a
-`$(( ))` arithmetic expansion at all, and whether a name is bound earlier by
-a `variable_assignment`, a `for` header, a `declare`/`export`/`local`
-variable, or a `read`/`mapfile`/`readarray`/`printf -v` target. A name spelled
-out in a comment, inside a string a command prints, or in a heredoc body
-carries no `variable_name` node there at all, so none of those can ever
-trip this check.
-
-Per-line opt-out: a trailing `# env-arith-ok: <reason>` (a reason is
-required), honoured anywhere in a multi-line `$(( ))` expansion's own lines.
-
-Known blind spots:
-  * a bare `(( … ))` arithmetic COMMAND (no `$`) carries the same risk and is
-    not scanned — only a `$(( ))` expansion is;
-  * which argument of `read`/`mapfile`/`readarray`/`printf -v` is a bound
-    NAME rather than a flag's value is matched by option text, since the
-    grammar parses any command generically and does not know one builtin's
-    flags from another's — the value-taking option letters are shared
-    across all three, so `read`'s `-t TIMEOUT` and `mapfile`'s boolean
-    (no-value) `-t` are not told apart, and `mapfile -t NAME` misreads
-    `NAME` as `-t`'s value;
-  * "assigned earlier" is by source line, so a function that reads a name
-    the script only assigns further down (e.g. in a later function it never
-    calls first) still flags;
-  * `(( NAME = value ))` (a bare-arithmetic assignment) does not register as
-    binding `NAME`, since the grammar spells it as a `binary_expression`
-    rather than a `variable_assignment`.
-
-Invoked by pre-commit with the staged shell files as arguments.
+Known misses:
+  - a bare `(( … ))` command is not scanned;
+  - `mapfile -t NAME` reads `NAME` as the value of `-t`;
+  - a function that reads a name the script binds further down still flags;
+  - `(( NAME = value ))` does not bind `NAME`.
 """
 
 import re
@@ -72,17 +40,13 @@ from _cts_comments import shell_comments  # noqa: E402,I001  # pylint: disable=w
 
 OPT_OUT = "env-arith-ok"
 
-# Bash's own arithmetic-safe builtins — always an integer by construction,
-# never a caller's env.
+# Bash's own builtins that always hold an integer.
 _BUILTINS = frozenset({"SECONDS", "RANDOM", "LINENO", "BASHPID", "PPID", "UID", "EUID"})
 
-# An ALL-CAPS identifier of at least two characters — the convention this
-# check reads as "externally set" absent an earlier assignment.
+# An ALL-CAPS identifier of at least two characters.
 _ALLCAPS_RE = re.compile(r"^[A-Z][A-Z0-9_]+$")
 
-# `read`/`mapfile`/`readarray` commands whose plain-word arguments (after
-# skipping a value-taking option and the word right after it) are the names
-# they bind.
+# The commands whose plain-word arguments are the names they bind.
 _READ_LIKE = frozenset({"read", "mapfile", "readarray"})
 _READ_VALUE_OPTS = frozenset({"-d", "-i", "-n", "-N", "-p", "-t", "-u", "-c", "-C"})
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -96,8 +60,7 @@ MESSAGE = (
 
 
 def _read_targets(words: list[str]) -> list[str]:
-    """The variable names a `read`/`mapfile`/`readarray` argument list binds,
-    once its own value-taking options and their values are skipped."""
+    """The variable names that a `read`/`mapfile`/`readarray` argument list binds."""
     names: list[str] = []
     skip = False
     for word in words:
@@ -113,11 +76,7 @@ def _read_targets(words: list[str]) -> list[str]:
 
 
 def _assigned_lines(root) -> dict[str, int]:
-    """{name: first 1-based line the script binds it on}, over every binding
-    form the grammar makes structural: a `variable_assignment` (plain,
-    inside `declare`/`export`/`local`/`readonly`/`typeset`, or a C-style
-    `for ((…))` header), a `declare`-family name with no `=`, a `for NAME in`
-    header, and a `read`/`mapfile`/`readarray`/`printf -v` target."""
+    """{name: first 1-based line the script binds it on}, over every binding form."""
     first: dict[str, int] = {}
 
     def note(name: str, line: int) -> None:
@@ -158,8 +117,7 @@ def _assigned_lines(root) -> dict[str, int]:
 
 
 def violations(text: str) -> list[int]:
-    """1-based line numbers where an ALL-CAPS name the script never assigns
-    earlier sits inside a `$(( ))` arithmetic expansion."""
+    """1-based line numbers where an unbound ALL-CAPS name sits inside `$(( ))`."""
     root = parse(text)
     assigned = _assigned_lines(root)
     physical = source_lines(text)
@@ -182,7 +140,7 @@ def violations(text: str) -> list[int]:
 
 
 def main(argv: list[str]) -> int:
-    """Run the detector over ARGV, refusing by name a file it cannot read."""
+    """Run the detector over ARGV."""
     return run_line_checks(argv, violations, MESSAGE)
 
 
