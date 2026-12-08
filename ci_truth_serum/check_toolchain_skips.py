@@ -1,30 +1,17 @@
 #!/usr/bin/env python3
 """Flag pytest skips gated on binary discovery with no CI environment guard.
 
-`pytest.mark.skipif(shutil.which("node") is None, …)` reads as a harmless
-local-dev convenience — but on a CI runner missing the tool it silently zeroes
-the coverage of everything the test guards, and the suite stays green. The
-skip must FAIL (not skip) in CI, e.g.::
+`pytest.mark.skipif(shutil.which("node") is None, …)` skips the test on a CI
+runner that lacks the tool, and the suite stays green. Make the skip fail in
+CI instead::
 
     shutil.which("node") is None and not os.environ.get("CI")
 
-The source is read through Python's own grammar (``_cts_py_ast``): a skip is an
-``ast.Call``, so its argument list ends where the grammar says it ends rather
-than where a balanced-paren walk with its own quote state guesses, and the
-condition examined is the ``skipif`` CONDITION rather than the whole call text —
-so a ``reason="install node with shutil.which"`` string cannot read as binary
-discovery, and a ``reason="…CI…"`` cannot pass as the guard that is missing.
-
-Deliberately conservative (precision over recall): only conditions that
-reference binary discovery (``shutil.which``, a bare ``which(…)`` call, or
-``find_executable``) are examined, and any reference to a CI env guard
-(``os.environ`` / ``os.getenv`` / a ``CI`` name) in the same condition passes.
-Applies to ``pytest.mark.skipif(…)`` and ``pytest.importorskip(…)`` in Python
-test files (`test_*.py` / `*_test.py` / files under a `tests/` dir); non-test
-Python files are never scanned.
-
-Opt out with `# toolchain-skip-ok: <reason>` on the call's first line or the
-line above. Invoked by pre-commit with the staged Python files as arguments.
+The check reads ``skipif`` and ``importorskip`` calls in test files through the
+Python grammar. It flags a condition that calls ``which`` or ``find_executable``
+and reads no ``os.environ``, ``os.getenv`` or ``CI``. A ``reason=`` string does
+not count. Opt out with `# toolchain-skip-ok: <reason>` on the call's first
+line or the line above.
 """
 
 import ast
@@ -55,24 +42,16 @@ MESSAGE = (
     f"`# {OPT_OUT}: <reason>`."
 )
 
-# The final component of a call that discovers a binary on PATH. Matching the
-# last component rather than the whole dotted name is what accepts every import
-# spelling — `shutil.which`, a bare `which` from `from shutil import which`, and
-# `distutils.spawn.find_executable`.
+# The final component of a call that discovers a binary, in any import spelling.
 _DISCOVERY = frozenset({"which", "find_executable"})
-# The final component of a name that reads the environment, where a CI guard
-# lives. A bare `CI` name (a module-level `CI = os.environ.get("CI")`) and the
-# literal key counts too.
+# The final component of a name that reads the environment. `CI` counts too.
 _ENV_READERS = frozenset({"environ", "getenv"})
 _CI = "CI"
 
 
 def _is_skip_call(node: ast.AST) -> bool:
-    """True when NODE is a ``pytest.mark.skipif`` / ``pytest.importorskip`` call.
-
-    The last one or two components decide it, so the decorator, the bare
-    ``mark.skipif`` spelling, and a module-level ``pytestmark = …`` assignment
-    are all the same node shape."""
+    """True when NODE is a ``pytest.mark.skipif`` / ``pytest.importorskip`` call,
+    by the last one or two name components."""
     if not isinstance(node, ast.Call):
         return False
     parts = (name_of(node.func) or "").split(".")
@@ -80,11 +59,8 @@ def _is_skip_call(node: ast.AST) -> bool:
 
 
 def _condition(call: ast.Call) -> list[ast.AST]:
-    """The expressions a skip's verdict is computed from: ``skipif``'s condition
-    (positional or ``condition=``), or every argument of an ``importorskip``.
-
-    Scoping to these — never the whole call — is what keeps a ``reason=`` string
-    from supplying either half of this lint's verdict."""
+    """The expressions a skip's verdict is computed from: ``skipif``'s condition,
+    or every argument of an ``importorskip``."""
     if (name_of(call.func) or "").split(".")[-1] == "importorskip":
         return [*call.args, *(kw.value for kw in call.keywords)]
     condition = next(
@@ -120,8 +96,7 @@ def violations(text: str) -> list[int]:
     binary discovery without a CI guard."""
     physical = lines(text)
     said = py_comments(text)
-    # Each flagged call's own last line: a reason written beside the condition it
-    # excuses lives inside this span, which is where authors put it.
+    # Each flagged call's own last line, which ends the opt-out window.
     _ends = {
         node.lineno: (node.end_lineno or node.lineno)
         for tree in trees(text)

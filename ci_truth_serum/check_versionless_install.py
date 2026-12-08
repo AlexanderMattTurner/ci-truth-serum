@@ -1,68 +1,24 @@
 #!/usr/bin/env python3
 """Demand a version on every install command that would otherwise take "latest".
 
-`pip install ruff`, `apt-get install -y docker-sbx`, `pipx install pre-commit`,
-`npm install -g prettier`: each resolves against a registry index at run time, so
-the bytes CI installs today are not the bytes it installed yesterday. That is the
-same identity lie as an un-pinned base image, minus the FROM line — and it hides
-worse, because the version that changed is nowhere in the diff. Real incident: a
-runtime installed as `apt-get install docker-sbx` served v0.37.1 while the repo's
-own `sbx-version.json` pinned v0.35.0; the pin existed and nothing at install time
-read it, and the mismatch cost days of red end-to-end runs plus a wasted
-revalidation cycle.
+An install with no version takes what the registry serves today. A runtime
+installed as `apt-get install docker-sbx` once served v0.37.1 while the repo
+pinned v0.35.0. The check flags an install with a package spec that has no
+version, in four families:
 
-Flagged: an install invocation with at least one positional package spec that
-carries no version, for four families —
+- pip (`pip install`, `python -m pip install`, `uv pip install`): `pkg==1.2.3`;
+- `pipx install` and `uv tool install`: `pkg==1.2.3` or `pkg@1.2.3`;
+- `apt-get`, `apt` or `aptitude` `install`, with options before the verb:
+  `pkg=1.2.3-1`;
+- global Node (`npm install -g`, `pnpm add -g`, `yarn global add`): `pkg@1.2.3`.
 
-  * pip (`pip install`, `pip3 install`, `python -m pip install`, `uv pip install`)
-    — pinned by `pkg==1.2.3`;
-  * tool installers (`pipx install`, `uv tool install`) — `pkg==1.2.3` or
-    `pkg@1.2.3`;
-  * Debian (`apt-get install`, `apt install`, `aptitude install`, with any
-    options before the verb, as in `apt-get -qq install`) — `pkg=1.2.3-1`;
-  * global Node (`npm install -g`, `npm i --global`, `pnpm add -g`,
-    `yarn global add`) — `pkg@1.2.3`.
+The check reads the bash grammar. It skips a constraints file, a pipx `--spec`,
+a path, a URL, a shell value, a printing command, and a local `npm install`. It parses a string
+that runs as code (`bash -c`, `eval`, `ssh host`) as a script.
 
-The scan runs on the REAL bash grammar (``_cts_bash_ast``), walking ``command`` nodes,
-so the questions that sink a text scan are answered by structure instead of
-guessed at: a redirection is a ``file_redirect`` sibling and never an argument; a
-quoted message is a ``string`` argument of the command that prints it, holding no
-commands at all; a heredoc body is a ``heredoc_body``; ``&&``/``;``/``|`` split a
-``list``/``pipeline`` into separate commands; and a ``$VAR``/``$(…)`` spec is an
-``expansion`` child rather than a ``$`` somewhere in the line.
-
-Not flagged, because the version lives somewhere this lint can see is pinned or
-somewhere it cannot judge: a requirements/constraints file (``-r``, ``-c``) or a
-pipx ``--spec``, a local path or archive (``.``, ``./pkg``, ``/tmp/x.whl``,
-``pkg.deb``), a URL or VCS spec (``git+https://…@rev`` carries its own ref), a
-spec whose value comes from the shell (``"$PKG"``, ``"ruff==${RUFF_VERSION}"`` —
-the first is unknowable, the second already pinned), and an install named by a
-command that only prints (``echo``, ``printf``, ``warn``, …). A **local** ``npm
-install pkg`` is also out of scope: it writes the range into ``package.json``,
-which is where that pin belongs and what a lockfile check reads — only the global
-form, which pins nowhere, is flagged.
-
-An install inside a string is text, not a command — EXCEPT where something
-executes that string: ``bash -c "pip install x"``, ``eval "…"``, ``ssh host "…"``,
-and an interpreter reached through a wrapper (``xargs … sh -c '…'``). Those bodies
-are parsed as scripts in their own right, so the install inside them is judged
-like any other.
-
-An install that genuinely cannot be pinned opts out with a same-line or
-preceding-line ``# pin-exempt: <reason>`` (the same annotation
-check_pinned_downloads accepts). The recurring legitimate case is a distro
-package tracking a moving index: ``apt-get install -y curl`` against Ubuntu's
-archive fails outright once the indexed version rolls, so those sites annotate
-rather than pin.
-
-Dockerfiles are deliberately out of scope: hadolint's DL3008/DL3013/DL3018
-already demand pinned ``apt-get``/``pip``/``apk`` installs there. This lint covers
-the two places hadolint never looks — shell scripts and inline workflow ``run:``
-blocks.
-
-Invoked by pre-commit with the staged shell paths as arguments; a
-``.github/{workflows,actions}`` YAML path among them has each inline ``run:``
-block scanned instead (reported at the step's line).
+Opt out with ``# pin-exempt: <reason>`` on the command's lines or the line
+above, for example for a distro package on a moving index. hadolint covers
+Dockerfiles. A workflow path has each `run:` block scanned.
 """
 
 import re
@@ -95,17 +51,14 @@ MESSAGE = (
     f"`pkg@1.2.3`), or annotate `# {OPT_OUT}: <reason>`"
 )
 
-# Version syntax differs per installer family, so each package spec is judged by
-# the family that will resolve it.
+# Each package spec is judged by the version syntax of its installer family.
 PIP = "pip"  # `pkg==1.2.3`
 TOOL = "tool"  # pipx / uv tool: `pkg==1.2.3` or `pkg@1.2.3`
 APT = "apt"  # `pkg=1.2.3-1`
 NODE = "node"  # `pkg@1.2.3` (global installs only)
 
-# The command words that open an install, matched against a command's argument
-# tokens. A leading wrapper needs no enumeration — `retry sudo apt-get install …`,
-# `time pip install …` — because the sequence is searched at any token position,
-# and a message's contents are a `string` node rather than tokens.
+# The command words that open an install, searched at any token position, so a
+# wrapper in front needs no list.
 _INSTALL_COMMANDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (PIP, ("pip", "install")),
     (PIP, ("uv", "pip", "install")),
@@ -128,9 +81,7 @@ _APT_PROGRAMS = frozenset(
 _PIP_ALIAS = re.compile(r"^pip[\d.]*$")
 _PYTHON = re.compile(r"^python[\d.]*$")
 
-# Flags that consume the next token, per family. Without these an `-o Foo=bar` or
-# `-r req.txt` value would be read as a package spec — and `Foo=bar` carries an
-# `=`, so an apt install would look pinned when its real package is not.
+# Flags that consume the next token, per family (`-o Foo=bar` is no spec).
 _VALUE_FLAGS = {
     PIP: {
         "-r",
@@ -174,14 +125,8 @@ _VALUE_FLAGS = {
     NODE: {"--prefix", "--registry", "--workspace"},
 }
 
-# Flags whose value pins the whole command, so its positionals need no version of
-# their own: a pip/uv constraints file fixes every spec resolved alongside it, and
-# pipx's `--spec` IS the requirement spec the named tool installs from. (Whether the
-# constraints file's own contents are pinned is that file's problem.) Per-family
-# because apt's `-c` is `--config-file` and constrains nothing.
-#
-# `--with pkg` is deliberately absent: it installs another package, so it is judged
-# as a spec like any positional.
+# Flags whose value pins the whole command, per family, as apt's `-c` pins
+# nothing. `--with pkg` installs another package, so it is a spec.
 _PINS_THE_COMMAND = {
     PIP: {"-c", "--constraint"},
     TOOL: {"-c", "--constraint", "--spec"},
@@ -189,8 +134,7 @@ _PINS_THE_COMMAND = {
     NODE: frozenset(),
 }
 
-# A positional that is not a registry package name: a local path or archive, or a
-# URL / VCS spec (which carries its own ref).
+# A positional that is not a registry package name: a path, a URL or a VCS spec.
 _NOT_A_REGISTRY_SPEC = re.compile(
     r"^[./~]"  # ./pkg, ../pkg, /tmp/x.whl, ~/pkg
     r"|^[a-z][a-z0-9+.-]*://"  # https://…, file://…
@@ -198,23 +142,14 @@ _NOT_A_REGISTRY_SPEC = re.compile(
     r"|\.(?:whl|deb|tar\.gz|tgz|tar\.bz2|zip)$"
 )
 
-# PROBLEM CLASS — "does this Node install write somewhere a lockfile covers?"
-# A local `npm install` records its range in package.json, so the version is
-# pinned there and a cache keyed on the lockfile already covers it. An install
-# that lands anywhere else pins nowhere and caches nowhere. Two checks ask this
-# same question — this one about the pin, check_uncached_download about the
-# cache — so both ask it HERE, of one definition.
+# A local `npm install` pins its range in package.json. This check and
+# check_uncached_download share this one test.
 _GLOBAL_FLAG = re.compile(r"^(?:-\w*g\w*|--global|--prefix)$")
 
 
 def writes_outside_the_lockfile(tokens: list[str], index: int) -> bool:
-    """True when the Node install at TOKENS[INDEX] lands outside the project tree.
-
-    Two spellings say so, and they sit on opposite sides of the install verb: a
-    flag among the install's own arguments (`-g`, `--global`, `--prefix <dir>`),
-    and the `global` SUBCOMMAND WORD, which comes BEFORE the verb
-    (`yarn global add pkg`) and so is invisible to a scan that reads only the
-    arguments after it.
+    """True when the Node install at TOKENS[INDEX] lands outside the project
+    tree: a flag after the verb, or `global` before it (`yarn global add`).
     """
     return "global" in tokens[:index] or any(
         _GLOBAL_FLAG.match(token) for token in tokens[index:]
@@ -222,32 +157,24 @@ def writes_outside_the_lockfile(tokens: list[str], index: int) -> bool:
 
 
 # The shells whose `-c` argument is a script, and the commands whose arguments are
-# code by definition. A string reached this way is parsed as its own script — the
-# one place where quoted text is treated as commands.
+# code. Such a string is parsed as its own script.
 _SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "ash", "busybox"})
 _CODE_COMMANDS = frozenset({"eval", "ssh"})
 
-# A value decided at run time by the shell, as NODE TYPES rather than a `$` in the
-# text: `"ruff==${V}"` is a string with an `expansion` child, `"$PKG"` a string
-# whose whole content is one.
+# The node types of a value decided at run time by the shell.
 _DYNAMIC_TYPES = frozenset(
     {"expansion", "simple_expansion", "command_substitution", "arithmetic_expansion"}
 )
 
 
 def _is_dynamic(node) -> bool:
-    """True when NODE's value depends on a shell expansion (`iter_nodes` is
-    inclusive, so a bare `$PKG` argument counts as much as one nested in a
-    string)."""
+    """True when NODE's value depends on a shell expansion."""
     return next(iter_nodes(node, *_DYNAMIC_TYPES), None) is not None
 
 
 def _apt_verb(tokens: list[str], start: int) -> int | None:
     """The index of the `install` verb when TOKENS[START] is an apt program and
-    only options stand between the two: `apt-get -qq install`, `apt-get -o
-    Acquire::Retries=3 install`, or `apt-get "${opts[@]}" install`. apt reads
-    its options before the verb as well as after it. An expansion there
-    names options, since it stands where only options can."""
+    only options or expansions stand between the two (`apt-get -qq install`)."""
     if tokens[start] not in _APT_PROGRAMS:
         return None
     index = start + 1
@@ -300,16 +227,9 @@ def _is_pinned(spec: str, family: str) -> bool:
 
 
 def spec_scan(args: list, family: str) -> tuple[list[str], list[str]]:
-    """(specs that name a version, specs that name none) among ARGS.
-
-    Flags and their values are consumed, non-registry specs (paths, URLs, VCS refs)
-    are skipped, and a constraints/`--spec` flag pins the whole command. A spec the
-    shell decides at run time (`"$PKG"`) belongs to neither list unless its text
-    already carries the pin (`"ruff==${RUFF_VERSION}"`), which reads as pinned.
-
-    Both lists matter: this lint reads the unpinned one, and check_uncached_download
-    reads the pinned one — an install is worth caching exactly when its bytes do not
-    change between runs, which is what the pin guarantees.
+    """(specs that name a version, specs that name none) among ARGS. A spec from
+    the shell is in neither list, unless its text holds the pin. check_uncached_download
+    reads the pinned list.
     """
     pinned: list[str] = []
     unpinned: list[str] = []
@@ -335,12 +255,7 @@ def spec_scan(args: list, family: str) -> tuple[list[str], list[str]]:
 
 
 def _executed_strings(tokens: list[str], args: list) -> list:
-    """String arguments whose contents something RUNS, so they hold commands.
-
-    A shell's `-c` script, `eval`'s arguments and `ssh`'s remote command are code;
-    an interpreter reached through a wrapper (`xargs … sh -c '…'`) is covered
-    because the shell is found at any token position. Every other string is text a
-    command prints or passes on."""
+    """String arguments whose contents something RUNS, so they hold commands."""
     quoted = [node for node in args if node.type in ("string", "raw_string")]
     if not (quoted and tokens):
         return []
@@ -354,11 +269,7 @@ def _executed_strings(tokens: list[str], args: list) -> list:
 
 def _install_spans(root) -> list[tuple[int, int]]:
     """(first line, last line) of every unpinned install command under ROOT, both
-    1-based.
-
-    Recurses into the string bodies something executes, so an install inside
-    `bash -c "…"` is judged as the command it becomes; its lines are reported
-    relative to the enclosing script."""
+    1-based, executed strings included."""
     spans: list[tuple[int, int]] = []
     for command in iter_nodes(root, "command"):
         args = command_arguments(command)
@@ -376,8 +287,6 @@ def _install_spans(root) -> list[tuple[int, int]]:
             continue
         family, index = found
         rest = args[index:]
-        # Only an out-of-tree Node install pins nowhere; a local one records its
-        # range in package.json.
         if family == NODE and not writes_outside_the_lockfile(tokens, index):
             continue
         if spec_scan(rest, family)[1]:
@@ -386,21 +295,10 @@ def _install_spans(root) -> list[tuple[int, int]]:
 
 
 def violations(text: str) -> list[int]:
-    """1-based line numbers of install commands that name no version.
-
-    Detection walks the bash grammar, so a `\\`-continued command is ONE node
-    (reported at its first line), an install written in a comment is a `comment`
-    node rather than a command, and one written inside a message string is that
-    string. The raw physical lines are kept for the `# pin-exempt:` opt-out, which
-    by definition lives in a comment (accepted on any physical line of the flagged
-    command, or the line directly above it)."""
+    """1-based line numbers of install commands that name no version."""
     raw = source_lines(text)
     said = shell_comments(text)
-    # One finding per line, carrying the WIDEST span that starts there: two commands
-    # can begin on the same row (`pip install a; pip install b`, or a `bash -c`
-    # string whose install sits on the line that opened it), and a line reported
-    # twice would be a duplicate finding — plus the wider span gives the
-    # `pin-exempt` lookup every physical line the reader would put it on.
+    # One finding per line, with the WIDEST span that starts there.
     widest: dict[int, int] = {}
     for start, end in _install_spans(parse(text)):
         widest[start] = max(widest.get(start, end), end)

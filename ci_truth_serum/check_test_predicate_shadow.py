@@ -1,50 +1,21 @@
 #!/usr/bin/env python3
 """Flag a test-side shell function that SHADOWS a production PURE PREDICATE.
 
-A test harness legitimately redefines a production function to intercept a side
-effect it cannot afford in a test: `as_root`, `log`/`status`/`warn`, a network
-call, a container invocation. That is stubbing a DEPENDENCY, and it is what lets
-the real code under test run at all.
+A test may stub a function that has a side effect, such as `as_root`. A pure predicate has no side effect, so a test that redefines one tests
+its own copy. A `valid_host_port` stub with `^[0-9]+$` accepts the ports that
+the shipped `^[1-9][0-9]{0,4}$` rejects. Source the real definition instead.
 
-A pure predicate is categorically different. Its body only tests and returns —
-there is no side effect to intercept and no dependency to fake — so a test that
-redefines one is not stubbing anything: it is substituting its own copy of the
-logic and then asserting against that copy. The test then stays green through any
-regression in the shipped predicate, and the copy is routinely WEAKER than the
-original: a `valid_host_port` stub carrying `[[ $1 =~ ^[0-9]+$ ]]` accepts the
-leading-zero and overlong-digit-run ports the shipped `^[1-9][0-9]{0,4}$` exists
-to reject, so the security regression it was meant to cover cannot be seen.
-Source the real definition instead.
+- A TEST shell file is a tracked shell file that `is_test_path` accepts. Any
+  other tracked shell file is PRODUCTION.
+- A PURE PREDICATE body holds only `[[ … ]]`, `[ … ]`, `(( … ))` and bare
+  `return [n]`, `true` or `false`, joined by `&&`, `||` and `!`. It holds no
+  assignment, redirect or substitution.
+- A VIOLATION is a test-side function whose name a production file defines as
+  a pure predicate.
 
-The definition, kept literal on purpose:
-  * PRODUCTION shell file = a tracked `.bash`/`.sh` file (or an extensionless
-    tracked file with a `#!…sh` shebang) that is not a test file.
-  * TEST shell file = the same, under a `tests/`-style path — the shared
-    `is_test_path` classifier every lint in this pack scopes itself with.
-  * A function is a PURE PREDICATE when every statement of its body is a `[[ … ]]`
-    / `[ … ]` test, an arithmetic `(( … ))` evaluation, or a bare `return [n]` /
-    `true` / `false` — combined only by `&&`, `||` and `!` — AND the body performs
-    no assignment, increment, redirection, command substitution, or declaration.
-    Those exclusions are what keep a printer, a reader, or a state-mutating helper
-    from reading as pure.
-  * A VIOLATION is a function defined in a test shell file whose name is also
-    defined, as a pure predicate, in some production shell file.
-
-Purity is decided on the real bash grammar (the shared ``_cts_bash_ast`` parser), so
-a body wrapped across continuations, a one-liner, and a `$(…)` hiding inside a
-`[[ … ]]` are all read exactly as bash reads them. Anything the grammar does not
-recognise as one of the shapes above (an `if`, a `case`, a nested brace group, a
-span tree-sitter parsed as ERROR) reads as IMPURE — the conservative direction,
-which can only lose a hit, never invent one.
-
-A violation is a PAIR — a test-side definition and a production-side predicate —
-so the scan is only ever narrowed by the passed file list, never defined by it.
-The production set is always the whole tracked tree (`git ls-files`), and the
-test side widens to the whole tree whenever a production file is passed, because
-that commit can create the pair from the side pre-commit is not passing. Only
-when no production file changed does the scan narrow to the passed test files.
-
-Opt out on the redefinition line with `# predicate-shadow-ok: <reason>`.
+The production side is always the whole tracked tree. A passed production file
+widens the test side to the whole tree. Opt out on the redefinition line with
+`# predicate-shadow-ok: <reason>`.
 """
 
 import sys
@@ -67,13 +38,9 @@ from _cts_comments import shell_comments  # noqa: E402,I001  # pylint: disable=w
 
 OPT_OUT = "predicate-shadow-ok"
 
-# Commands a predicate may run: they only produce an exit status. `:` is
-# deliberately absent — `f() { :; }` is an empty no-op stub with no logic to have
-# been copied, and admitting it would flag every do-nothing dependency stub.
+# Commands a predicate may run. `:` is absent, so `f() { :; }` is no predicate.
 _PURE_COMMANDS = frozenset({"return", "true", "false"})
-# Node types that make a body impure WHEREVER they appear in it: a shell-out, a
-# redirection, a variable write. Scanning the whole subtree is what catches the
-# ones nested inside an otherwise test-shaped statement, e.g. `[[ $(id -u) == 0 ]]`.
+# Node types that make a body impure WHEREVER they appear, as in `[[ $(id -u) ]]`.
 _IMPURE_NODES = frozenset(
     {
         "command_substitution",
@@ -85,18 +52,14 @@ _IMPURE_NODES = frozenset(
         "ERROR",
     }
 )
-# Operator tokens that MUTATE inside an arithmetic `(( … ))` evaluation. Looked
-# for only there: in a `[[ … ]]` test the very same `=` is a comparison, so a
-# body-wide scan for the token would read `[[ $x = y ]]` as an assignment.
+# Operator tokens that MUTATE inside `(( … ))`. In `[[ … ]]`, `=` compares.
 _ARITHMETIC_MUTATORS = frozenset(
     {"=", "++", "--", "+=", "-=", "*=", "/=", "%=", "<<=", ">>=", "&=", "^=", "|="}
 )
 
 
 def _is_arithmetic(node: Node) -> bool:
-    """True for a `(( … ))` evaluation. The grammar spells it as a
-    `compound_statement` too (the same type as a `{ … }` group), told apart by the
-    opening token."""
+    """True for a `(( … ))` evaluation, a `compound_statement` that opens with `((`."""
     return (
         node.type == "compound_statement"
         and bool(node.children)
@@ -105,12 +68,7 @@ def _is_arithmetic(node: Node) -> bool:
 
 
 def _pure_statement(node: Node) -> bool:
-    """True when NODE is one of the statement shapes a pure predicate may contain.
-
-    Recursive only through the combinators (`&&`/`||`/`!`): everything else is
-    matched by its own node type, so an unrecognised construct is impure by
-    default rather than by omission.
-    """
+    """True when NODE is one of the statement shapes a pure predicate may contain."""
     if node.type == "test_command":
         return True
     if _is_arithmetic(node):
@@ -120,16 +78,12 @@ def _pure_statement(node: Node) -> bool:
             return False
         name, *parts = node.named_children
         return (
-            # A leading `VAR=x` would make the first named child an assignment
-            # rather than the command name — and an assignment is a side effect.
+            # A leading `VAR=x` is an assignment, not the command name.
             name.type == "command_name"
             and name.text.decode() in _PURE_COMMANDS
-            # `return 1` carries a status; anything richer (a variable, a string)
-            # is not the bare form this admits.
             and all(part.type in ("number", "word") for part in parts)
         )
-    # `a && b` / `a || b` and `! a`: the combinators are anonymous tokens, so the
-    # named children are exactly the operands to recurse into.
+    # The named children of `a && b` and `! a` are the operands.
     if node.type in ("list", "negated_command"):
         return all(_pure_statement(child) for child in node.named_children)
     return False
@@ -137,11 +91,7 @@ def _pure_statement(node: Node) -> bool:
 
 def is_pure_predicate(body: Node) -> bool:
     """True when BODY (a function's `compound_statement`) only tests and returns.
-
-    An empty body is NOT pure: there is no logic in it to have been copied.
-    """
-    # Named children only: `{`, `}` and the `;` separators are anonymous tokens,
-    # punctuation the grammar already distinguishes from statements.
+    An empty body is NOT pure."""
     statements = [child for child in body.named_children if child.type != "comment"]
     if not statements:
         return False
@@ -151,11 +101,7 @@ def is_pure_predicate(body: Node) -> bool:
 
 
 def function_definitions(text: str) -> list[tuple[str, int]]:
-    """(name, 1-based line) for every shell function TEXT defines, in source order.
-
-    Both the `name() { … }` and `function name { … }` forms; the name is the
-    definition's first bare word either way.
-    """
+    """(name, 1-based line) for every shell function TEXT defines."""
     defs: list[tuple[str, int]] = []
     for node in iter_nodes(parse(text), "function_definition"):
         name = next((c for c in node.children if c.type == "word"), None)
@@ -166,10 +112,7 @@ def function_definitions(text: str) -> list[tuple[str, int]]:
 
 def pure_predicates(text: str) -> dict[str, int]:
     """{name: 1-based line} for every function TEXT defines as a pure predicate.
-
-    A name defined more than once keeps its FIRST pure definition, so the report
-    points at the definition a reader finds first.
-    """
+    The FIRST pure definition of a name wins."""
     found: dict[str, int] = {}
     for node in iter_nodes(parse(text), "function_definition"):
         name = next((c for c in node.children if c.type == "word"), None)
@@ -183,9 +126,8 @@ def pure_predicates(text: str) -> dict[str, int]:
 
 
 class Shadow(NamedTuple):
-    """A test-side redefinition of a production pure predicate: the test file
-    ``path`` and ``lineno`` it is defined at, the function ``name``, and ``source``,
-    the production file whose pure predicate it shadows."""
+    """A test-side redefinition of a production pure predicate. ``source`` is
+    the production file."""
 
     path: str
     lineno: int
@@ -194,8 +136,7 @@ class Shadow(NamedTuple):
 
 
 def _read(path: str) -> str | None:
-    """PATH's text, or None when it cannot be read — a deleted/renamed path
-    pre-commit still lists, or a binary file with a shell-ish name."""
+    """PATH's text, or None."""
     try:
         return Path(path).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
@@ -203,11 +144,8 @@ def _read(path: str) -> str | None:
 
 
 def production_predicates(paths: list[str]) -> dict[str, str]:
-    """{function name: defining file} over every pure predicate PATHS ship.
-
-    First definition wins, over path-sorted input, so the reported source file is
-    stable across runs.
-    """
+    """{function name: defining file} over every pure predicate PATHS ship. The
+    first file in path order wins."""
     predicates: dict[str, str] = {}
     for path in sorted(paths):
         text = _read(path)
@@ -219,11 +157,7 @@ def production_predicates(paths: list[str]) -> dict[str, str]:
 
 
 def find_shadowed(test_paths: list[str], predicates: dict[str, str]) -> list[Shadow]:
-    """Every redefinition of a PREDICATES name in TEST_PATHS, sorted for a stable
-    report.
-
-    The opt-out is read from the definition's own line.
-    """
+    """Every redefinition of a PREDICATES name in TEST_PATHS, sorted."""
     hits: list[Shadow] = []
     for path in sorted(test_paths):
         text = _read(path)
@@ -242,18 +176,8 @@ def find_shadowed(test_paths: list[str], predicates: dict[str, str]) -> list[Sha
 
 def scan_targets(argv: list[str]) -> tuple[list[str], list[str]]:
     """(test paths to scan, production paths to read predicates from) for ARGV.
-
-    A violation is a PAIR — a test-side definition and a production-side pure
-    predicate — so which files changed decides only where the scan can be
-    NARROWED, never what the answer depends on. The production side is therefore
-    always the whole tracked tree, and the test side widens to the whole tree
-    whenever a production file is in play: a commit that makes a shipped function
-    a pure predicate (or renames one onto a name a long-untouched test already
-    defines) creates the pair from the side pre-commit is not passing, and
-    scanning only the passed files would report clean on exactly that commit.
-
-    Narrowing to the passed test files is sound in the remaining case: with no
-    production file changed, only a test-side definition can be new.
+    A changed production file can make a pair with an old test, so it widens
+    the test side. With none, only a test-side definition can be new.
     """
     passed = [arg for arg in argv if not arg.startswith("--")]
     tracked = tracked_shell_files()

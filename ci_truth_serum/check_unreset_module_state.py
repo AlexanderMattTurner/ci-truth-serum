@@ -1,33 +1,19 @@
 #!/usr/bin/env python3
 """Flag a module that mutates module-level state at runtime and declares no reset.
 
-WHY: a module-level binding written from inside a function outlives the call
-that wrote it. A test runner that reuses one process across many tests (a
-pytest-xdist worker, a long-lived CI job) imports the module once, so one
-test's write is the next test's answer.
+A test runner that reuses one process (a pytest-xdist worker) imports a module
+once. So one test's write to a module-level binding is the next test's answer.
 
 A VIOLATION is a module-level `NAME = ...` binding where BOTH hold:
-  - some FUNCTION body writes NAME — `global NAME`, `NAME[k] = v`,
-    `del NAME[k]`, `NAME.attr = v`, `NAME += v`, or a call to a mutator
-    method (`append`, `update`, `clear`, …) on it; and
-  - the module declares no top-level reset function, named by `--reset-name`
-    (default `_reset_process_state`) — a per-repo convention this check does
-    not invent, only looks for.
+  - a FUNCTION body writes NAME: `global NAME`, `NAME[k] = v`, `del NAME[k]`,
+    `NAME.attr = v`, `NAME += v`, or a mutator method such as `append`;
+  - the module has no top-level reset function named by `--reset-name`
+    (default `_reset_process_state`).
 
-INVARIANT — only a write from inside a FUNCTION counts. A module-level loop
-that fills a dict runs once at import, so the result is a mutable CONSTANT,
-not a latch a reset would have anything to undo.
-
-BLIND SPOTS — where the AST cannot decide, this check prefers a FALSE
-NEGATIVE over a false alarm:
-  - a name the writing function also binds locally is shadowed, not module
-    state;
-  - a write through an alias (`ref = _cache; ref["k"] = v`) is not followed;
-  - a name written only by an IMPORTER is attributed to no module.
-
-Opt out with `# allow-unreset-state: <reason>` on the binding's own line or
-the line above it — the reason is required — matching the placement rule
-every other check in this pack shares.
+A write at import time makes a constant, so it does not count. The check does
+not follow a local name that shadows NAME, an alias, or a write by an importer.
+Opt out with `# allow-unreset-state: <reason>` on the binding's line or the
+line above it.
 """
 
 import argparse

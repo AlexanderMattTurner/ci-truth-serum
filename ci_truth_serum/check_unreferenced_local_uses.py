@@ -1,77 +1,27 @@
 #!/usr/bin/env python3
 """Report a local composite action or reusable workflow that no `uses:` reaches.
 
-PROBLEM CLASS — every reference check in this pack reads the FORWARD edge: the
-`uses:` names a file, and the file is there. Nothing reads the REVERSE edge. A
-definition whose last caller went away stays on disk, and no run ever reads it.
-It rots the way a dead shell function rots (`check_dead_shell_functions`).
-Its assumptions drift from the live code. It also tells the next author that a
-code path exists. That author then edits it, or copies it, and neither act
-changes what CI does.
+A definition whose last caller went away stays on disk, and no run reads it. The
+next author still edits or copies it. Two kinds of definition count:
 
-Two definition kinds carry this defect, and one sweep answers both:
+  * a composite action at `.github/actions/<name>/action.y(a)ml`;
+  * a workflow whose ONLY trigger is `workflow_call`.
 
-  * a composite action at `.github/actions/<name>/action.y(a)ml`. A workflow
-    step or another action's step reaches it with `uses: ./.github/actions/<name>`;
-  * a workflow whose ONLY trigger is `workflow_call`. A job reaches it with
-    `uses: ./.github/workflows/<name>.y(a)ml`. Nothing else starts it: it has no
-    schedule, no `workflow_dispatch`, and no event of its own. A workflow that
-    also declares another trigger is reachable, so this check passes it.
+The check reads the parsed `uses:` of each job, each job step, and each step in
+an action's `runs.steps`. It walks that graph from every file that runs on its
+own: a workflow with another trigger, and any other tracked `action.y(a)ml`. A
+definition that the walk does not reach is a finding, so two dead actions that
+call each other both report.
 
-Both sides are static YAML, so the check reads them. The reference side is
-every `uses:` value in every workflow and every action of this tree. Three
-places hold one: a job's own `uses:`, a job step's, and an action's
-`runs.steps`. The third counts because a `uses: ./…` inside an action resolves
-against the caller's workspace, which makes it a real edge.
+An `owner/repo/<path>@ref` value counts as a reference to `<path>`. A
+`${{ … }}` value reaches nothing. A file that PyYAML cannot parse is a finding,
+and then the run reports no unreferenced definition.
 
-Each value is read from the PARSED key, never from the file's text. The same
-words inside a `run:` script, or inside a comment, therefore reach nothing.
-
-A reference alone does not make a definition live. Its writer must run too. So
-this check walks the reference graph from the files that run on their own: a
-workflow with any other trigger, and an action outside `.github/actions/`. A
-definition the walk reaches is live. A definition the walk misses is the
-finding. Two dead actions that `uses:` each other therefore both report, and a
-plain count of references reports neither.
-
-The sweep reads every workflow, every action under `.github/actions/`, and
-every other tracked `action.y(a)ml`. That last group holds no definition. A
-repository publishes such an action from its root, and an external consumer
-starts it. Its `runs.steps` still reach into this tree, so the sweep counts
-them and no live action reads as dead.
-
-Two references this check reads generously, because an undercount can only
-miss a dead definition and can never invent one:
-
-  * `owner/repo/.github/workflows/<name>.yaml@ref` — a repository may call its
-    own reusable workflow by full path. Offline this cannot be told from a
-    foreign repository of the same shape, so the path half counts as a
-    reference either way.
-  * a `uses:` built by a `${{ … }}` expression. It resolves to no path this
-    check can read, so it marks nothing live, and the definition it may reach
-    answers with the opt-out below.
-
-A file the parser refuses is the one case that stops the sweep. Its `uses:`
-values cannot be read, so every definition they reach would read as dead. The
-check reports that file and withholds every unreferenced verdict on that run.
-The run is still red, so nothing is greened over.
-
-BLIND SPOT, and the direction it errs: a caller in ANOTHER repository is
-invisible to this tree. A published composite action, and a reusable workflow a
-sibling repository calls, both read as unreferenced here. A reference written
-in a file this sweep does not read is invisible the same way. Name that caller
-in a `# unreferenced-ok: <reason>` comment. The reason is mandatory. The
-comment goes on the definition's key line — an action's `name:`, a workflow's
-`workflow_call:` or `on:` — or in the comment block directly above it. A
-suppressed definition becomes a root of the walk, so everything it calls stays
-live as well.
-
-The marker is read from a real YAML comment, through `yaml_comment_view`. A
-`#` inside a quoted scalar is content, so `name: "# unreferenced-ok: x"`
-suppresses nothing.
-
-Globs every workflow and action like the other workflow lints; the passed file
-list is ignored.
+A caller in another repository is invisible here. Name it in a
+`# unreferenced-ok: <reason>` YAML comment on the definition's key line (an
+action's `name:`, a workflow's `workflow_call:` or `on:`), or in the comment
+block above it. That definition then becomes a root of the walk. The check
+ignores the passed file list.
 """
 
 import re
@@ -94,20 +44,14 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     yaml_comment_view,
 )
 
-# The workflow lints anchor discovery at the repo being scanned. pre-commit runs
-# the hook from the consumer repo root, so cwd is that root; tests override these.
+# pre-commit runs the hook from the consumer repo root. Tests override these.
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
 
 OPT_OUT = "unreferenced-ok"
-# `# unreferenced-ok: <reason>` — per-definition suppression; reason mandatory.
-# An annotation READER (it extracts the reason so a placeholder can be rejected),
-# not a boolean opt-out predicate. The lead mirrors `_cts_linecheck.annotation_re`:
-# the token may follow the `#` directly, or after same-line comment text whose
-# last character cannot belong to a token, so a longer slug never satisfies it.
-# Read against `yaml_comment_view`, never the raw line: the `#` this pattern
-# anchors on must be a real YAML comment.
+# Reads the marker's reason, so a placeholder can fail. As in
+# `_cts_linecheck.annotation_re`, a longer slug does not match.
 _OPT_OUT = re.compile(rf"#(?:[^\r\n]*[^\w\r\n-])?{OPT_OUT}\s*:\s*(?P<reason>[^\r\n]*)$")
 
 # The YAML key LineLoader adds to every mapping. Never a job id or a trigger name.
@@ -138,12 +82,7 @@ def _steps(container: object) -> list[dict]:
 
 
 def uses_values(doc: object) -> list[str]:
-    """Every `uses:` value DOC writes, from any of the three places one can sit.
-
-    A job's own `uses:` calls a reusable workflow. A job step's calls an action.
-    An action's `runs.steps` calls another action, and that edge counts too: a
-    `uses: ./…` inside an action resolves against the caller's workspace.
-    """
+    """Every `uses:` value DOC writes: on a job, a job step, or an action step."""
     if not isinstance(doc, dict):
         return []
     values: list[object] = []
@@ -157,13 +96,7 @@ def uses_values(doc: object) -> list[str]:
 
 
 def referenced_path(uses: str) -> str | None:
-    """The repo-relative path USES names, or None when it names none.
-
-    A `./…` value names this tree directly. An `owner/repo/<path>@ref` value
-    names the same shape in SOME repository, which offline cannot be told from
-    this one, so its path half counts — see the module docstring. A value built
-    by a `${{ … }}` expression resolves to nothing this check can read.
-    """
+    """The repo-relative path USES names, or None when it names none."""
     text = uses.strip()
     if "${{" in text:
         return None
@@ -171,20 +104,14 @@ def referenced_path(uses: str) -> str | None:
         return text.removeprefix("./").rstrip("/")
     reference, separator, _ref = text.partition("@")
     parts = reference.split("/")
-    # `owner/repo` alone, or `owner/action@ref`: neither names a path inside a
-    # repository, so neither can name a definition here.
+    # `owner/repo` and `owner/action@ref` name no path inside a repository.
     if not separator or len(parts) <= 2:
         return None
     return "/".join(parts[2:]).rstrip("/")
 
 
 def calls_only(doc: object) -> bool:
-    """True when DOC's ONLY trigger is `workflow_call`.
-
-    Read through `workflow_triggers`, which handles the boolean key PyYAML
-    resolves `on:` to. All three shapes GitHub accepts are read: the mapping,
-    the list `on: [workflow_call]`, and the scalar `on: workflow_call`.
-    """
+    """True when DOC's ONLY trigger is `workflow_call`, in any `on:` shape."""
     triggers = workflow_triggers(doc)
     if isinstance(triggers, str):
         return triggers == CALL_TRIGGER
@@ -196,13 +123,8 @@ def calls_only(doc: object) -> bool:
 
 
 def key_lines(text: str, *names: str) -> list[int]:
-    """The 1-based line of each key along the path NAMES, outermost first.
-
-    The composed node tree answers this, never a line scan: a key is a key
-    because the parser says so, and `on:` composes as the scalar `on` whatever
-    tag YAML 1.1 resolves it to. A path that stops early returns the lines it
-    did reach, so a caller can anchor on the outer key when the inner one is
-    absent.
+    """The 1-based line of each key along the path NAMES, outermost first, from
+    the composed node tree. A path that stops early returns the lines it reached.
     """
     try:
         node = yaml.compose(text, Loader=SafeLoader)
@@ -228,8 +150,8 @@ def key_lines(text: str, *names: str) -> list[int]:
 
 
 class Definition(NamedTuple):
-    """One definition a `uses:` may reach: the file to report at, the path a
-    reference must name, the lines its opt-out may annotate, and what it is."""
+    """One definition a `uses:` may reach. IDENTITY is the path a reference
+    must name, and ANCHORS are the opt-out's key lines."""
 
     path: Path
     identity: str
@@ -240,15 +162,8 @@ class Definition(NamedTuple):
 def definition(
     path: Path, doc: object, text: str, root: Path, actions_dir: Path
 ) -> Definition | None:
-    """What PATH defines, or None when it defines nothing a `uses:` reaches.
-
-    A file under ACTIONS_DIR IS an action, and a `uses:` names its DIRECTORY.
-    The test is the location, never the basename: a workflow may itself be
-    called `action.yaml`, and reading that name as an action would report the
-    whole workflows directory as one.
-
-    A workflow is a definition only when `workflow_call` is its sole trigger.
-    Any other trigger starts it without a caller.
+    """What PATH defines, or None. A file under ACTIONS_DIR is an action, by
+    location and not by basename.
     """
     if path.is_relative_to(actions_dir):
         return Definition(
@@ -268,17 +183,8 @@ def definition(
 
 
 def marker_window(lines: list[str], anchors: list[int]) -> list[int]:
-    """The 1-based lines a definition's opt-out may sit on.
-
-    `annotation_window` owns the placement rule: the key's own line and the
-    unbroken comment block above it. A code line above a key is another key
-    here, so its comment speaks for that key alone. Both anchors of a
-    workflow are asked, so a reason written above `on:` reads the same as one
-    written above `workflow_call:`.
-
-    A definition with no anchor falls back to line 1. Every check here owes an
-    escape hatch, and a file whose keys the composed tree cannot name would
-    otherwise have nowhere to write one.
+    """The 1-based lines a definition's opt-out may sit on, by
+    `annotation_window` around each anchor. With no anchor, line 1 is used.
     """
     return sorted(
         {n for anchor in anchors or [1] for n in annotation_window(lines, anchor)}
@@ -289,13 +195,8 @@ def suppression(
     lines: list[str], comments: list[str], anchors: list[int]
 ) -> tuple[str | None, str | None]:
     """(reason, error) for the `# unreferenced-ok:` marker on this definition.
-
-    LINES is the file as written, and it decides the window: `annotation_window`
-    reads a comment block and a blank line ends one. COMMENTS is the same file
-    with only its comments left, and the marker is read from there.
-
-    Both results are None when no marker is present. A marker stating no real
-    reason yields an error instead of a reason, so it suppresses nothing.
+    LINES decide the window, and the marker is read from COMMENTS. A
+    placeholder reason yields an error.
     """
     details = []
     for number in marker_window(lines, anchors):
@@ -336,8 +237,7 @@ def message(found: Definition) -> str:
 
 
 class UnreferencedViolation(NamedTuple):
-    """One reported line: the file, the line number (0 when none applies), and
-    the message."""
+    """One reported line. LINE is 0 when no line applies."""
 
     path: Path
     line: int
@@ -345,22 +245,9 @@ class UnreferencedViolation(NamedTuple):
 
 
 def reference_files(root: Path, actions_dir: Path) -> list[Path]:
-    """Every tracked `action.y(a)ml` under ROOT and outside ACTIONS_DIR.
-
-    A repository that publishes a composite action keeps `action.yml` at its
-    root, and an external consumer starts it. Such a file is never a definition
-    this check judges. Its `runs.steps` can still name a local action, and a
-    sweep that misses that `uses:` reports a live action as dead.
-
-    Read from `git ls-files`, so an untracked copy and a build artifact count
-    for nothing. The index can still name a path a rename race removed, so a
-    path that is not a file now is dropped. A test path is dropped too: a
-    fixture action starts nothing, and this pack's own fixtures include files
-    the parser is meant to refuse.
-
-    The pathspec only narrows the index, and the basename decides. Git reads
-    `*action.yaml` as any path ending in those letters, so it also names
-    `deploy-action.yaml`, which GitHub never loads as an action.
+    """Every tracked `action.y(a)ml` under ROOT and outside ACTIONS_DIR, except
+    a test path or a path that is not a file now. The basename must match
+    exactly, so `deploy-action.yaml` does not count.
     """
     tracked = subprocess.run(
         ["git", "ls-files", "-z", "--", "*action.yaml", "*action.yml"],
@@ -408,11 +295,7 @@ def _parse_all(
 
 
 def _reach(reached: set[str], edges: dict[str, frozenset[str]]) -> set[str]:
-    """A new set: REACHED grown along EDGES until it stops growing.
-
-    A plain queue walk, and a cycle ends it: an identity already in the set is
-    never queued twice.
-    """
+    """A new set: REACHED grown along EDGES until it stops growing."""
     reached = set(reached)
     queue = list(reached)
     while queue:
@@ -424,23 +307,13 @@ def _reach(reached: set[str], edges: dict[str, frozenset[str]]) -> set[str]:
 
 
 def check_repo(workflows_dir: Path, actions_dir: Path) -> list[UnreferencedViolation]:
-    """Every unreachable definition under WORKFLOWS_DIR and ACTIONS_DIR.
-
-    Three passes, because a definition's verdict depends on every other file.
-    The first reads each file once. The second builds the reference graph and
-    names its roots — every file that runs without a caller, plus every
-    definition a suppression excuses. The third reports each definition the
-    walk from those roots does not reach.
-    """
+    """Every unreachable definition under WORKFLOWS_DIR and ACTIONS_DIR."""
     root = workflows_dir.parent.parent
     scanned = workflow_files(workflows_dir, actions_dir)
     parsed, broken = _parse_all(scanned + reference_files(root, actions_dir))
 
-    # A file whose `uses:` values could not be read leaves the graph
-    # incomplete, and every definition it reaches would then read as dead. One
-    # syntax error would cascade into a finding per action it uses, so the
-    # unreachable verdicts are withheld until the sweep is whole. The run is
-    # still red: the parse failures above are the findings.
+    # An unreadable file leaves the graph incomplete. Report only the parse
+    # failures, so the run is still red.
     if broken:
         return broken
 

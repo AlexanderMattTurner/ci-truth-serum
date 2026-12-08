@@ -2,26 +2,18 @@
 """Flag a call in a scanned file that passes a keyword its resolvable helper
 `def` does not accept.
 
-WHY: a type checker that excludes a test directory (e.g. pyright's `[tool.
-pyright] exclude`) gives a test's call sites no signature check at all — this
-check is that check for the calls it CAN resolve.
+A type checker that excludes a test directory checks no signature there. This
+check does that for the calls it can resolve:
 
-Resolution is per-module, so a hit names a definite `def`:
-  * Only a call whose callee is a plain `Name` — never `obj.method(...)`,
-    whose binding this check cannot follow.
-  * The name resolves through the calling module's OWN top-level `def`s
-    first, then through `from <helper-package>.<module> import <name>` (with
-    its `as` alias). `--helper-package NAME` (repeatable; default `tests`)
-    names the import prefix a helper `def` is resolved through — the package
-    root is walked whole, so a helper the argv files never mention is still
-    resolvable. Nothing else is followed: a bare `import x.y`, a star import,
-    or a name assigned from a call is left alone rather than guessed at.
-  * A name also bound as a variable or parameter anywhere in the calling
-    module is skipped — at the call site it may be a different object.
+- The callee is a plain `Name`, never `obj.method(...)`.
+- The name resolves to the module's own top-level `def`, or to a
+  `from <helper-package>.<module> import <name>` with its `as` alias.
+  `--helper-package NAME` (repeatable; default `tests`) names a package root,
+  which the check walks whole.
+- A name that the module also binds as a variable or parameter is skipped.
 
-Opt a deliberate call out with `# allow-helper-kwargs: <reason>` on any line
-it spans, or the line above. Exit 1 on any hit, 2 on an empty argv
-(`run_file_cli`).
+Opt a call out with `# allow-helper-kwargs: <reason>` on any line it spans, or
+the line above. Exit 1 on any hit, 2 on an empty argv (`run_file_cli`).
 """
 
 import argparse
@@ -104,16 +96,9 @@ class Facts(NamedTuple):
 
 
 def _signature(fn: FuncDef) -> Sig:
-    """What `fn` accepts.
-
-    `posonlyargs` is left out of `keywords`: a positional-only parameter
-    cannot be passed by keyword, so counting its name would accept a call
-    that raises at run time. It stays in `positional`, which is what a
-    positional argument fills.
-
-    A default makes a parameter optional. `args.defaults` covers the TAIL of
-    posonly+args, and `kw_defaults` aligns one-to-one with kwonlyargs, where
-    None means required.
+    """What `fn` accepts. A positional-only name is not a keyword.
+    `args.defaults` covers the TAIL of posonly+args, and a None in
+    `kw_defaults` means required.
     """
     a = fn.args
     by_position = [*a.posonlyargs, *a.args]
@@ -139,10 +124,8 @@ def _module_key(path: Path, root: Path, package: str) -> str:
 
 
 def _is_fixture(fn: FuncDef) -> bool:
-    """True for a `@pytest.fixture` (bare or called). A fixture's NAME at a
-    call site is its yielded value, never the decorated function — a factory
-    fixture is called as `pr_repo("README.md", msg=...)` while its own `def
-    pr_repo(tmp_path)` takes neither argument."""
+    """True for a `@pytest.fixture` (bare or called). A call site gets the
+    fixture's value, not the decorated function."""
     for dec in fn.decorator_list:
         node = dec.func if isinstance(dec, ast.Call) else dec
         name = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
@@ -152,12 +135,8 @@ def _is_fixture(fn: FuncDef) -> bool:
 
 
 def _top_level_defs(tree: ast.Module) -> dict[str, Sig]:
-    """Each top-level `def` this check will judge calls against.
-
-    A name defined TWICE at module level is dropped rather than resolved to
-    either one: which binding a call reaches depends on where it sits in
-    execution order, and keeping the last `def` would judge an earlier call
-    against a signature it never meant.
+    """Each top-level `def` this check will judge calls against. A name defined
+    TWICE is dropped, as the call's position decides which one it reaches.
     """
     defs: dict[str, Sig] = {}
     duplicated: set[str] = set()
@@ -187,10 +166,7 @@ def _resolved(facts: Facts, defs: dict[str, dict[str, Sig]]) -> dict[str, Sig]:
 
 def _mismatches(call: CallSite, sig: Sig) -> list[str]:
     """Every way this call fails to match `sig`, each phrased as a predicate.
-
-    Each of the three is a TypeError at run time. Two call shapes hide what
-    is supplied and disable the arity half: `f(*items)` makes the positional
-    count unknown, and `f(**mapping)` can supply any required name.
+    `f(*items)` and `f(**mapping)` turn off the count of arguments.
     """
     problems: list[str] = []
 
@@ -242,9 +218,7 @@ def build_helper_defs(
     repo_root: Path, packages: tuple[str, ...]
 ) -> dict[str, dict[str, Sig]]:
     """Every top-level `def` under each `--helper-package` root, keyed by the
-    dotted module path its importers spell. The whole package tree is walked
-    — not only the argv files — so a helper the scanned calls reference but
-    never define is still resolvable."""
+    dotted module path its importers spell."""
     defs: dict[str, dict[str, Sig]] = {}
     for package in packages:
         root = repo_root.joinpath(*package.split("."))
@@ -377,9 +351,7 @@ def main(argv: list[str]) -> int:
         Path(args.repo_root).resolve() if args.repo_root else _default_repo_root()
     )
     packages = tuple(args.helper_packages or DEFAULT_HELPER_PACKAGES)
-    # THIS REFUSAL IS WHAT KEEPS A MISCONFIGURED PACKAGE FROM READING AS A
-    # CLEAN TREE: a missing root walks zero files, so every call would go
-    # unresolved and this would report zero findings forever.
+    # THIS REFUSAL KEEPS A MISSING PACKAGE ROOT FROM READING AS A CLEAN TREE.
     missing = [p for p in packages if not repo_root.joinpath(*p.split(".")).is_dir()]
     if missing:
         raise SystemExit(
@@ -387,11 +359,8 @@ def main(argv: list[str]) -> int:
         )
 
     py_paths = [p for p in args.paths if p.endswith(".py")]
-    # `findings` parses every file under every helper package in one pass —
-    # each AST forms a tree, never a cycle, so the cyclic collector re-walks
-    # graphs refcounting already frees. Restored in `finally`: a test calls
-    # `main` inside the pytest worker's own process, which needs its
-    # collector back.
+    # The ASTs hold no cycles, so the cyclic collector only costs time. A test
+    # calls `main` in its own process, so `finally` turns it back on.
     gc.disable()
     try:
         hits = findings(py_paths, repo_root, packages)

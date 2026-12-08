@@ -1,45 +1,17 @@
 #!/usr/bin/env python3
 """Report a reusable workflow's `workflow_call` input that no caller passes.
 
-A declared input is a promise that some caller needs it. When none does, the
-input is one of two things, and both cost real work later:
+An input that no caller passes is dead surface, or a feature that nobody wired.
+A decide gate once shipped a `paths-regex-file` input that no workflow passed.
+A sibling workflow that needed it grew a 65-line copy instead.
 
-  * dead surface — a parameter kept in the callee's contract, described in its
-    `description:`, and threaded into a step's `env:`, that no run ever sets. A
-    reader takes it for a supported feature and writes against it;
-  * a re-implementation waiting to happen. This is the expensive one. The
-    shared workflow already solves the problem, nobody wired it, so the next
-    author who needs it writes their own copy beside it. The duplicate then
-    diverges, because only one of the two gets each later fix.
+The check reads each name under `on.workflow_call.inputs` of a workflow that a
+local job calls. It looks for that name in the `with:` of a caller job's
+`uses: ./<callee>`. A workflow that no local job calls is skipped, because its
+callers may live in another repository.
 
-The second case is what motivated this check. A decide gate shipped a
-`paths-regex-file` input built to read a trigger regex out of a shell file, so
-the regex could stay in the one file other tooling also sources. No workflow
-passed it. A sibling workflow needing exactly that grew a 65-line bespoke script
-instead, with its own copy of the range resolution, the draft skip and the path
-match. Nothing was red for as long as that lasted: both paths worked, and the
-declared input sat there reading as an unused option rather than as the answer.
-
-Both sides are static YAML, so the check reads them:
-
-  * the promise is each name under `on.workflow_call.inputs` in a workflow this
-    repository calls;
-  * the use is a caller job's `with:` mapping on its `uses: ./<callee>` — the
-    only way a `workflow_call` input can be set.
-
-A reusable workflow that NO local job calls is skipped entirely. Its callers may
-live in another repository (`uses: owner/repo/.github/workflows/x.yaml@ref`),
-which this tree cannot see, so every one of its inputs would report and none of
-the reports could be checked here. That limit is deliberate: this check reports
-an unused input, never an unused workflow.
-
-Suppress one input with a `# unused-input-ok: <reason>` comment. The reason is
-mandatory. The comment goes on the input's own key line or one of its direct
-children, so the same text elsewhere in the file stays content. Write it for an
-input a caller is about to use, or one an external caller passes.
-
-Globs every workflow like the other workflow lints; the passed file list is
-ignored.
+Opt out one input with `# unused-input-ok: <reason>` on the input's key line or
+a direct child line. The check ignores the passed file list.
 """
 
 import re
@@ -57,17 +29,13 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     yaml_comment_view,
 )
 
-# The workflow lints anchor discovery at the repo being scanned. pre-commit runs
-# the hook from the consumer repo root, so cwd is that root; tests override these.
+# pre-commit runs the hook from the consumer repo root. Tests override these.
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 
 OPT_OUT = "unused-input-ok"
-# `# unused-input-ok: <reason>` — per-input suppression; reason mandatory.
-# An annotation READER (it extracts the reason so a placeholder can be rejected),
-# not a boolean opt-out predicate. The lead mirrors `_cts_linecheck.annotation_re`:
-# the token may follow the `#` directly, or after same-line comment text whose
-# last character cannot belong to a token, so a longer slug never satisfies it.
+# Reads the marker's reason, so a placeholder can fail. As in
+# `_cts_linecheck.annotation_re`, a longer slug does not match.
 _OPT_OUT = re.compile(rf"#(?:[^\r\n]*[^\w\r\n-])?{OPT_OUT}\s*:\s*(?P<reason>[^\r\n]*)$")
 
 # The YAML key LineLoader adds to every mapping. Never an input name or a job id.
@@ -83,10 +51,7 @@ def _drop_line_key(mapping: object) -> dict:
 
 def call_inputs(doc: object) -> dict:
     """The `on.workflow_call.inputs` mapping of DOC, or {} when it declares none.
-
-    `on` is read through both spellings PyYAML can produce for it: the string
-    key, and the boolean True that the YAML 1.1 core schema resolves `on:` to.
-    """
+    PyYAML can read `on:` as the key True, so both keys are tried."""
     if not isinstance(doc, dict):
         return {}
     triggers = doc.get("on", doc.get(True))
@@ -99,11 +64,7 @@ def call_inputs(doc: object) -> dict:
 
 
 def local_callee(job: object) -> str | None:
-    """The repo-relative workflow path a job calls with `uses: ./…`, else None.
-
-    A `uses:` naming another repository carries an `@ref` and is not a call this
-    tree can resolve, so it names no local callee.
-    """
+    """The repo-relative workflow path a job calls with `uses: ./…`, else None."""
     if not isinstance(job, dict):
         return None
     uses = str(job.get("uses", "")).strip()
@@ -113,12 +74,8 @@ def local_callee(job: object) -> str | None:
 
 
 def calls(doc: object) -> list[tuple[str, set[str]]]:
-    """Every `uses: ./…` call DOC makes, as (callee path, names passed in `with`).
-
-    One entry per calling JOB, not per callee: two jobs may call the same
-    workflow and pass different inputs, and the union of what any caller passes
-    is what marks an input used.
-    """
+    """Every `uses: ./…` call DOC makes, as (callee path, names passed in `with`),
+    one entry per calling JOB."""
     if not isinstance(doc, dict):
         return []
     found = []
@@ -130,13 +87,8 @@ def calls(doc: object) -> list[tuple[str, set[str]]]:
 
 
 def key_line(text: str, child_line: int) -> int | None:
-    """The 1-based line of the key whose block starts at CHILD_LINE.
-
-    LineLoader tags a mapping with the line of its FIRST KEY, so an input's
-    parsed line is the first line of its `type:`/`default:` block, one below the
-    `alpha:` line a marker sits on. The key is the nearest line above it at a
-    smaller indent, which the parse guarantees exists for a nested mapping.
-    """
+    """The 1-based line of the key whose block starts at CHILD_LINE: the nearest
+    line above it at a smaller indent."""
     lines = text.splitlines()
     if not 1 <= child_line <= len(lines):
         return None
@@ -150,20 +102,8 @@ def key_line(text: str, child_line: int) -> int | None:
 
 
 def marker_window(text: str, line: int) -> list[str]:
-    """The COMMENTS a marker for the key at 1-based LINE may sit in.
-
-    Eligible are the key's own line and its DIRECT children — the block's
-    shallowest child indent, which is where a standalone comment beside the key
-    sits. Scoped by the key's parsed line rather than by re-matching its name,
-    because an input may share a name with a job or a step key elsewhere in the
-    file, and a marker read out of that other block would suppress a real
-    finding.
-
-    Indentation picks the lines, and a line scanner reads indentation exactly.
-    What those lines SAY comes from `yaml_comment_view`, so a `#` inside a
-    quoted value is content: `description: "# unused-input-ok: x"` marks
-    nothing. The returned strings keep their column offsets, so the reader's
-    end-of-line anchor still reads the end of the line.
+    """The COMMENTS a marker for the key at 1-based LINE may sit in: the key's
+    line and its DIRECT children, from `yaml_comment_view`, columns kept.
     """
     lines = text.splitlines()
     if not 1 <= line <= len(lines):
@@ -184,11 +124,8 @@ def marker_window(text: str, line: int) -> list[str]:
 
 
 def suppression(window: list[str]) -> tuple[str | None, str | None]:
-    """(reason, error) for the `# unused-input-ok:` marker on WINDOW.
-
-    Both are None when no marker is present. A marker stating no real reason
-    yields an error instead of a reason, so it suppresses nothing.
-    """
+    """(reason, error) for the `# unused-input-ok:` marker on WINDOW. A
+    placeholder reason yields an error."""
     details = []
     for line in window:
         match = _OPT_OUT.search(line)
@@ -243,8 +180,7 @@ def unused(doc: object, text: str, passed: set[str]) -> list[tuple[int | None, s
 
 
 class UnusedInputViolation(NamedTuple):
-    """One reported line: the file, the line number (0 when none applies), and
-    the message."""
+    """One reported line. LINE is 0 when no line applies."""
 
     path: Path
     line: int
@@ -252,12 +188,7 @@ class UnusedInputViolation(NamedTuple):
 
 
 def check_repo(workflows_dir: Path) -> list[UnusedInputViolation]:
-    """(path, line, message) for every unused input under WORKFLOWS_DIR.
-
-    Two passes, because a callee's verdict depends on every other workflow: the
-    first reads each file once and records what it declares and what it calls,
-    the second judges each callee against the union of what its callers pass.
-    """
+    """(path, line, message) for every unused input under WORKFLOWS_DIR."""
     parsed: dict[Path, tuple[object, str]] = {}
     unparseable: list[UnusedInputViolation] = []
     for path in workflow_files(workflows_dir):
@@ -289,9 +220,7 @@ def check_repo(workflows_dir: Path) -> list[UnusedInputViolation]:
         if not call_inputs(doc):
             continue
         rel = str(path.relative_to(workflows_dir.parent.parent))
-        # A callee nothing here calls may be called from another repository, and
-        # this tree cannot see those `with:` blocks. Reporting every one of its
-        # inputs would be a finding no reader could check.
+        # Another repository may call a callee that nothing here calls.
         if rel not in called:
             continue
         for line, message in unused(doc, text, passed.get(rel, set())):

@@ -1,26 +1,17 @@
 #!/usr/bin/env python3
-"""Round-trip the secret/var names workflows reference against a checked-in
-allowlist, so a typo'd or renamed secret can't silently degrade a workflow.
+"""Round-trip the secret and var names that workflows reference against a
+checked-in allowlist.
 
-`secrets.WRONG_NAME` is not an error on GitHub's side — the expression just
-evaluates empty, and whatever the secret fed (an API call, a changelog
-drafter, a release token) silently degrades. Real incidents: a workflow read
-`secrets.ANTHROPIC_API_KEY` while the configured secret was
-`GH_ACTION_ANTHROPIC_API_KEY`, and changelog drafting silently fell back to a
-plain commit list for a week; three renames of a release token each surfaced
-only at runtime.
+On GitHub, `secrets.WRONG_NAME` is not an error. The expression is empty, and
+the API call or release token that it fed fails quietly.
 
-The contract: every `secrets.<NAME>` / `vars.<NAME>` referenced under
-`.github/workflows/` and `.github/actions/` — inside an expression, not in a
-`#` comment or a file name merely holding one — must appear in
-`.github/workflow-secrets.txt` (one name per line, `#` comments allowed,
-sorted; a trailing comment may note repo/org scope), and every listed name
-must still be referenced — both directions, so the allowlist is a reviewed
-mirror of reality, not a graveyard. `GITHUB_TOKEN` (and the `github.token`
-context) is GitHub-provided, so it is always implicitly allowed and never
-listed. On any mismatch the corrected file content is printed, copy-paste
-ready. Globs every workflow like the other workflow lints; the passed file
-list is ignored.
+Each `secrets.<NAME>` or `vars.<NAME>` inside an expression under
+`.github/workflows/` or `.github/actions/` must be in
+`.github/workflow-secrets.txt`. Each listed name must still be referenced. The
+file holds one name per line, sorted, and `#` starts a comment. A name in a
+`#` comment is not a reference. `GITHUB_TOKEN` is always allowed and never
+listed. On a mismatch, the check prints the corrected file content. It ignores
+the passed file list.
 """
 
 import re
@@ -34,16 +25,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_linecheck import strip_yaml_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
-# The workflow lints anchor discovery at the repo being scanned. pre-commit runs
-# the hook from the consumer repo root, so cwd is that root; tests override these.
+# pre-commit runs the hook from the consumer repo root. Tests override these.
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
 ALLOWLIST = Path(".github") / "workflow-secrets.txt"
 
-# GitHub provisions this one itself; referencing it needs no configuration, so
-# it is implicitly allowed (as is the equivalent `github.token` context, which
-# the extraction regex never matches anyway).
+# GitHub provisions this secret itself, so it is implicitly allowed.
 IMPLICIT = frozenset({"GITHUB_TOKEN"})
 
 # GitHub evaluates a context only inside an expression: a `${{ … }}` span, or an
@@ -52,9 +40,8 @@ IMPLICIT = frozenset({"GITHUB_TOKEN"})
 _EXPRESSION = re.compile(r"\$\{\{(?P<body>.*?)\}\}", re.DOTALL)
 # An expression's string literal is single-quoted, with `''` as the escape.
 _STRING_LITERAL = re.compile(r"'(?:[^']|'')*'")
-# A `secrets.NAME` / `vars.NAME` context reference. The lookbehind rejects a
-# longer path (`inputs.vars.X`); names follow GitHub's secret-name grammar
-# (alnum + underscore, not leading digit).
+# A `secrets.NAME` or `vars.NAME` context reference. The lookbehind rejects a
+# longer path (`inputs.vars.X`).
 _REF = re.compile(r"(?<![\w.])(?:secrets|vars)\.(?P<name>[A-Za-z_][A-Za-z0-9_]*)")
 
 
@@ -73,10 +60,7 @@ def _if_conditions(node: object) -> Iterator[str]:
 
 def referenced_names(text: str) -> set[str]:
     """Every secret/var name TEXT's expressions reference, minus the implicit set.
-
-    Comments are stripped first: a name only *mentioned* in a comment is not a
-    reference, and demanding it be allowlisted would push a fake name into the
-    allowlist — blunting the round-trip that catches a misspelled secret.
+    A name in a comment is not a reference.
     """
     expressions = [
         m.group("body") for m in _EXPRESSION.finditer(strip_yaml_comments(text))
@@ -96,8 +80,7 @@ def referenced_names(text: str) -> set[str]:
 
 
 def parse_allowlist(text: str) -> set[str]:
-    """Names listed in an allowlist file: one per line, `#` starts a comment
-    (full-line or trailing), blank lines ignored."""
+    """Names listed in an allowlist file."""
     names: set[str] = set()
     for raw in text.splitlines():
         entry = raw.split("#", 1)[0].strip()
@@ -107,8 +90,7 @@ def parse_allowlist(text: str) -> set[str]:
 
 
 def corrected_content(referenced: set[str]) -> str:
-    """The exact allowlist file content matching REFERENCED, sorted and
-    copy-paste ready."""
+    """The exact allowlist file content matching REFERENCED."""
     header = (
         "# Secret/var names referenced by .github/workflows and .github/actions.\n"
         "# Kept in sync by check-workflow-secret-names; GITHUB_TOKEN is implicit.\n"

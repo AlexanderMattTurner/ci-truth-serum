@@ -1,29 +1,18 @@
 #!/usr/bin/env python3
 """Ban exit-code-masking pipes in GitHub Actions steps whose shell lacks pipefail.
 
-A pipeline's exit status is its LAST command's. `cmd | tee log` therefore exits
-with tee's status (0 almost always), so a failing `cmd` becomes a silent success
-and a required check reports green while broken. `set -o pipefail` makes the
-pipeline exit non-zero if ANY stage fails, surfacing the failure.
+A pipeline exits with its LAST command's status, so `cmd | tee log` hides a
+failed `cmd`. GitHub runs the default `run:` shell with `-eo pipefail`, so the
+check flags a pipe only where that wrapper is absent:
 
-GitHub already runs the DEFAULT `run:` shell as `bash --noprofile --norc -eo
-pipefail {0}`, so an ordinary `run:` pipe is safe and is NOT flagged. The gap this
-guards is the contexts that bypass that wrapper:
+  - a `runCmd:` (devcontainers/ci), which runs inside the container;
+  - a `run:` under a shell without pipefail (`shell: sh`, `bash -e {0}`), set on
+    the step, the job's `defaults.run` or the workflow's.
 
-  * `runCmd:` (devcontainers/ci and friends) — executed inside the container, not
-    through GitHub's pipefail-enabled shell, so a piped runCmd masks failures.
-  * a `run:` step under an explicit non-pipefail shell — `shell: sh` (`sh -e {0}`,
-    no pipefail) or a hand-rolled `shell: bash -e {0}` that drops `-o pipefail`,
-    whether set on the step, the job's `defaults.run`, or the workflow's.
-
-A script is SAFE when its effective shell already enables pipefail OR its executable
-code runs `set -o pipefail` (an actual command — a mention in a comment or heredoc
-body does not count). Quoted spans, comments, and heredoc bodies are ignored when
-scanning for pipes: a `|` there is data, not a pipeline. Non-shell steps
-(`shell: python`/`pwsh`/`node`/…) are skipped — their `|` is not a pipeline. Opt out
-a deliberate step with a `# allow-no-pipefail: <reason>` comment in the script body.
-
-Globs every workflow + composite action like check_pr_paths; argv is ignored.
+A script that runs `set -o pipefail` is safe. The bash grammar finds the real
+pipelines, and a non-shell step is skipped. Opt out with
+`# allow-no-pipefail: <reason>` in a comment in the script. The check ignores
+the passed file list.
 """
 
 import re
@@ -41,34 +30,28 @@ from _cts_linecheck import shell_program  # noqa: E402,I001  # pylint: disable=w
 from _cts_linecheck import LineLoader as _LineLoader  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
-# The workflow lints anchor discovery at the repo being scanned. pre-commit runs
-# the hook from the consumer repo root, so cwd is that root; tests override these.
+# pre-commit runs the hook from the consumer repo root. Tests override these.
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
 ALLOW = "allow-no-pipefail"
 
-# An actual `set -o pipefail` command (any flag bundle that includes `o`, e.g.
-# `-eo`/`-euo`), NOT a free "pipefail" substring and NOT `set +o` (which DISABLES
-# it). Applied only to real `command` nodes from the bash AST, so a "pipefail"
-# mention in a comment or a heredoc body — neither of which is a command node —
-# can never whitelist the script.
+# A `set -o pipefail` command with any `-` flag bundle that holds `o`. `set +o`
+# turns pipefail off.
 _SET_PIPEFAIL = re.compile(r"\bset\s+-\w*o\w*\s+pipefail\b")
 _SHELL_BASENAMES = {"bash", "sh", "dash", "zsh", "ksh"}
 
 
 def _is_posix_shell(shell: str | None) -> bool:
-    """True when the step's shell runs POSIX pipelines (so a `|` is a pipe). The
-    GitHub default (shell unset) is bash; an explicit python/pwsh/node is not."""
+    """True when the step's shell runs POSIX pipelines. An unset shell is bash."""
     if shell is None or not shell.strip():
         return True
     return shell_program(shell) in _SHELL_BASENAMES
 
 
 def _shell_has_pipefail(shell: str | None) -> bool:
-    """True when the effective shell enables pipefail without the body asking. The
-    GitHub default and a bare `shell: bash` both expand to `… -eo pipefail {0}`; any
-    other invocation (e.g. `sh`, `bash -e {0}`) only counts if it spells pipefail."""
+    """True when the effective shell enables pipefail: the default, a bare
+    `shell: bash`, or a template that spells pipefail."""
     if shell is None:
         return True
     s = shell.strip()
@@ -76,12 +59,7 @@ def _shell_has_pipefail(shell: str | None) -> bool:
 
 
 def _allow_optout(script: str) -> bool:
-    """True if the `allow-no-pipefail` marker appears in a real shell `#` comment.
-
-    The bash grammar decides what a comment IS, so the marker is honored only where
-    a human wrote a genuine `#` comment — never when it is buried in a string, a
-    piped command's data, or a heredoc body (all of which are non-`comment` nodes),
-    which would otherwise be a fail-open that disables the check on unrelated text."""
+    """True if the `allow-no-pipefail` marker appears in a real shell `#` comment."""
     marker = annotation_re(ALLOW)
     return any(
         marker.search(node.text.decode())
@@ -90,10 +68,7 @@ def _allow_optout(script: str) -> bool:
 
 
 def _sets_pipefail(script: str) -> bool:
-    """True if SCRIPT runs `set -o pipefail` as an actual command. Matched only on
-    `command` nodes, so a `pipefail` mention in a comment or heredoc body (data, not
-    a command) does not count, and `set +o pipefail` (which DISABLES it) is rejected
-    by the regex requiring a `-`-flag bundle."""
+    """True if SCRIPT runs `set -o pipefail` as an actual command."""
     return any(
         _SET_PIPEFAIL.search(node.text.decode())
         for node in iter_nodes(parse(script), "command")
@@ -101,13 +76,8 @@ def _sets_pipefail(script: str) -> bool:
 
 
 def _pipelines(script: str) -> list[str]:
-    """The first source line of every real pipeline (`a | b`, `a |& b`, an FD-glued
-    `a 2>&1| b`) in SCRIPT, in source order. A `|` inside a string, comment, heredoc
-    body, `||`, or a `>|` clobber redirect is not a pipeline node, so it never
-    appears here; a pipe inside `$(…)`/backticks is a real nested pipeline and does.
-    Each entry is the SOURCE line where its pipeline begins (not the node text,
-    whose span can interleave a heredoc body), stripped. Ordered by source position
-    so the caller reports the FIRST offending pipe."""
+    """The stripped first source line of every real `pipeline` node in SCRIPT,
+    in source order. A nested pipeline in `$(…)` counts."""
     lines = script.split("\n")
     nodes = sorted(iter_nodes(parse(script), "pipeline"), key=lambda n: n.start_byte)
     return [lines[node.start_point[0]].strip() for node in nodes]
@@ -146,8 +116,7 @@ class StepScript(NamedTuple):
 
 def _iter_steps(steps: object, workflow: dict, job: object) -> list[StepScript]:
     """Yield (line, script, effective_shell, kind) for every run/runCmd step in
-    STEPS. LINE is the step's 1-based source line (None if the doc was parsed
-    without line tags, e.g. a hand-built dict in a unit test)."""
+    STEPS. LINE is None without line tags."""
     out: list[StepScript] = []
     if not isinstance(steps, list):
         return out
@@ -194,12 +163,8 @@ def analyze(doc: object) -> list[tuple[int | None, str]]:
 
 
 def check_file(path: Path) -> list[tuple[int | None, str]]:
-    """(line, message) for every violation in PATH. A file this lint cannot parse
-    as YAML is itself reported as a violation (line ``None``) rather than
-    silently passed as clean: this lint's job is asserting pipefail safety, and
-    "no violations" on unparseable input would be exactly the silent lie the
-    tool exists to catch. (YAML *syntax* is actionlint's job — this only fires
-    when PyYAML can't build a document to analyze at all.)"""
+    """(line, message) for every violation in PATH. A file that PyYAML cannot
+    parse is a finding at line ``None``."""
     try:
         doc = yaml.load(path.read_text(encoding="utf-8"), Loader=_LineLoader)
     except yaml.YAMLError as err:

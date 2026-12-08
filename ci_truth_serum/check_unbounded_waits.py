@@ -1,58 +1,24 @@
 #!/usr/bin/env python3
 """Ban a bare remote `git` call, or a bare container `exec` in a loop condition.
 
-A `git` call to a remote (`ls-remote`, `fetch`, `clone`, `push`, `pull`) carries
-no time bound of its own: a wedged or unresponsive endpoint hangs the call
-FOREVER, worst inside a poll loop or a teardown window. Swallowing the error
-path (`|| true`, `check=False`) does not bound it — only a wall-clock bound does.
+A remote `git` call has no time bound, so a wedged endpoint hangs it forever.
+`|| true` and `check=False` do not bound it. Only a wall-clock bound does.
 
-RULE: fires on any `command` node whose word list holds a literal `git` token
-immediately followed by a literal remote subcommand (past a value-taking
-global option: `-C`, `-c`, `--git-dir`, `--work-tree`, `--namespace`,
-`--exec-path`, so the subcommand is still found past `git -C dir fetch`),
-UNLESS an earlier word in that same command is a BOUNDING WRAPPER — built in:
-`timeout`; extend it with `--bounding-wrapper NAME`, repeatable, for a
-project's own bounded helper (`sudo timeout 30 git fetch` is bounded because
-`timeout` sits before `git`; `sudo git fetch` is not, because nothing before
-`git` bounds it). A dynamic subcommand (`git "$@"`) is not a literal verb, so
-it is exempt: this check cannot know what it will run. A quoted or
-message-command word (`echo "run git fetch manually"`) never reaches this rule
-at all — a double-quoted string is ONE argument node in the bash grammar, not
-separate `git`/`fetch` tokens — and an UNQUOTED word list under a
-print-only command (`echo`, `printf`, `die`, …) is skipped outright, since the
-grammar cannot rule out that its words are prose rather than a call.
+- GIT RULE: a `command` holds `git`, then a remote verb (`ls-remote`, `fetch`,
+  `clone`, `push`, `pull`, or a `--remote-subcommand NAME`). Global options
+  such as `-C dir` come first.
+- EXEC RULE: a `<tool> exec` call sits in the condition of a `while` or `until`
+  loop. The tools are `docker`, `docker-compose`, `podman`, `nerdctl`,
+  `kubectl`, `sbx`, `lxc`, `incus`, and each `--exec-tool NAME`.
 
-EXEC RULE: a `<tool> exec` call (`docker`, `docker-compose`, `podman`,
-`nerdctl`, `kubectl`, `sbx`, `lxc`, `incus`; extend with `--exec-tool NAME`,
-repeatable) fires when it sits in the CONDITION of a `while` or `until` loop.
-That covers a `!` negation, an `&&`/`||` list, a pipeline, a `$(…)` and a
-redirect in the condition. One probe against a wedged runtime never returns, so
-the loop never tests its condition again. Global options and one `compose` or
-`container` group word before the verb are skipped (`kubectl -n ns exec`,
-`docker compose exec`). The same bounding-wrapper and annotation rules apply. A
-bound bounds each probe, not the loop: `until timeout 5 docker exec …` can
-still poll forever against a runtime that answers "no" every time.
+A call passes when a bounding wrapper comes before it in the same command:
+`timeout`, or a `--bounding-wrapper NAME`. Words compare by basename. A dynamic
+verb (`git "$@"`) and a print-only command's words do not count. A wrapper
+bounds each probe, not the loop. The check does not follow an `exec` in a loop
+body or in a function that the condition calls.
 
-Every tool and wrapper word is compared by its basename, so `/usr/bin/timeout`
-bounds a call and `/usr/bin/docker exec` fires.
-
-BLIND SPOT: an `exec` call OUTSIDE a loop condition is out of scope, the loop
-BODY included. So is an `exec` call hidden in a function the condition calls
-(`until is_ready; do`). Whether such a call needs a bound depends on runtime
-context this line-lint cannot see. A registered wrapper's OWN bound is trusted,
-never verified: `--bounding-wrapper NAME` is a claim the consumer makes, not a
-fact this check proves.
-
-The remote-verb set is built in (`ls-remote`, `fetch`, `clone`, `push`, `pull`);
-extend it with `--remote-subcommand NAME`, repeatable, for a project verb this
-pack does not know about.
-
-Opt a `git` call that genuinely must block (a clone from a LOCAL path) out with
-an `# allow-unbounded: <reason>` on the command's own line span, or the line
-above it.
-
-This check reads whatever shell files its caller passes on argv — scope it with
-a `files:` regex in the consumer's `.pre-commit-config.yaml`.
+Opt out with `# allow-unbounded: <reason>` on the command's lines or the line
+above, for example for a clone from a LOCAL path.
 """
 
 import argparse
@@ -88,19 +54,13 @@ MESSAGE = (
     "<reason>`."
 )
 
-# Command words that, appearing anywhere before a `git` token in the same
-# command, already bound it — so that occurrence is never inspected further.
+# Command words that bound a later `git` or `exec` in the same command.
 _BOUNDING_WRAPPERS = frozenset({"timeout"})
 
-# `git` subcommands that talk to a remote — the ones that hang on an
-# unresponsive endpoint. Local subcommands (`rev-parse`, `log`, `status`) never
-# wedge and are absent on purpose: an ALLOWLIST, since most of git's dozens of
-# subcommands are local and the remote handful is the exception.
+# `git` subcommands that talk to a remote. Local subcommands never wedge.
 _REMOTE_SUBCOMMANDS = frozenset({"ls-remote", "fetch", "clone", "push", "pull"})
 
-# `git` global options that sit BEFORE the subcommand and consume the following
-# token as their value, so the subcommand is still found past them
-# (`git -C dir fetch`, `git -c k=v push`).
+# `git` global options that take the next token as their value (`git -C dir`).
 _VALUE_OPTS = frozenset(
     {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 )
@@ -134,9 +94,7 @@ def _bounded_before(
 
 
 def _subcommand(words: tuple[str, ...]) -> str | None:
-    """The first non-option word of WORDS — `git`'s subcommand — skipping
-    flags and the values `_VALUE_OPTS` consumes. ``None`` when WORDS is all
-    options (or empty), which a bare `git` call with no verb reads as."""
+    """The first non-option word of WORDS, `git`'s subcommand, or ``None``."""
     index = 0
     while index < len(words):
         word = words[index]
@@ -170,12 +128,8 @@ def _unbounded_git_indices(
 
 
 def _runs_exec(words: tuple[str, ...]) -> bool:
-    """Whether WORDS (the words after a runtime tool) run its `exec` verb.
-
-    Leading options are skipped, and so is one value after an option with no
-    `=`, so `kubectl -n ns exec` still counts. So is one `_EXEC_GROUPS` word,
-    so `docker compose exec` counts. Any other word ends the search, so
-    `docker run img exec` does not count."""
+    """Whether WORDS (the words after a runtime tool) run its `exec` verb, past
+    options and one `_EXEC_GROUPS` word (`kubectl -n ns exec`)."""
     after_option = False
     group_seen = False
     for word in map(unquote, words):
