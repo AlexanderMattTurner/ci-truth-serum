@@ -20,10 +20,8 @@ from _cts_workflow import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
 )
 from _cts_yaml_views import READABLE_SHELLS, shell_program, yaml_comment_view  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
-# `# required-check: true` on a job key line or one of its direct-child lines —
-# the SSOT marker both check_required_reporter (which *requires* every always()
-# reporter to be classified) and the sync_required_checks apply step (which reads
-# the marker from ANY job) consume from the same scoped lines.
+# `# required-check: true` on a job key line or a direct-child line. Both
+# check_required_reporter and sync_required_checks read it from those lines.
 REQUIRED_MARKER = re.compile(r"#\s*required-check\s*:\s*true\b")
 # A `${{ matrix.KEY }}` reference inside a job `name:`.
 MATRIX_REF = re.compile(r"\$\{\{\s*matrix\.(?P<key>[A-Za-z_][\w-]*)\s*\}\}")
@@ -32,11 +30,9 @@ MATRIX_REF = re.compile(r"\$\{\{\s*matrix\.(?P<key>[A-Za-z_][\w-]*)\s*\}\}")
 def decide_gate_names(jobs: dict) -> set[str]:
     """The names of the decide gates a workflow declares.
 
-    Two spellings name a gate. A job that calls `decide-reusable.yaml` IS one,
-    under its own job name. A job conditioned on `needs.decide.outputs.*` names
-    the gate `decide` in the expression itself, so that name counts even when
-    the workflow declares no job by that name — a twin pointed at a gate job
-    that does not exist is a fail-open this set is what makes visible.
+    A job that calls `decide-reusable.yaml` is a gate under its own name. An
+    `if:` that reads `needs.decide.outputs.*` names the gate `decide`, even when
+    no job has that name, so a twin that points at a missing gate is visible.
     """
     names: set[str] = set()
     for name, job_cfg in jobs.items():
@@ -55,8 +51,7 @@ def has_decide_gate(jobs: dict) -> bool:
 
 
 def job_needs(job_cfg: dict) -> list[str]:
-    """A job's declared dependencies. GitHub accepts a scalar (`needs: decide`)
-    and a list (`needs: [decide, lint]`); both read the same here."""
+    """A job's `needs:`, as a list. GitHub accepts a scalar or a list."""
     needs = job_cfg.get("needs")
     if isinstance(needs, str):
         return [needs]
@@ -66,8 +61,7 @@ def job_needs(job_cfg: dict) -> list[str]:
 
 
 def gated_work_jobs(jobs: dict, gate_names: Iterable[str]) -> list[str]:
-    """The jobs a decide gate switches on and off — every job whose `if:` reads
-    `needs.<gate>.outputs`, excluding the gates themselves."""
+    """The jobs whose `if:` reads `needs.<gate>.outputs`, other than the gates."""
     gates = set(gate_names)
     tokens = {f"needs.{gate}.outputs" for gate in gates}
     return [
@@ -80,25 +74,23 @@ def gated_work_jobs(jobs: dict, gate_names: Iterable[str]) -> list[str]:
 
 
 def is_always_reporter(if_value: object) -> bool:
-    """True if a job `if:` value is an unconditional always() reporter.
+    """True if a job `if:` value is a bare `always()`, with or without `${{ }}`.
 
-    Accepts bare `always()` and the semantically identical `${{ always() }}`
-    wrapper (any inner spacing). A compound condition such as `always() && cond`
-    is intentionally rejected: it does not always run, so it is no reporter.
+    `always() && cond` is no reporter, because it does not always run.
     """
     return unwrap_expression(if_value) == "always()"
 
 
 def has_always_reporter(jobs: dict) -> bool:
-    """True if any job has an always() reporter `if:` — the required-check shape."""
+    """True if any job has an always() reporter `if:`, the required-check shape."""
     return any(
         isinstance(job_cfg, dict) and is_always_reporter(job_cfg.get("if", ""))
         for job_cfg in jobs.values()
     )
 
 
-# A fail-closed twin's condition tail: one `needs.<gate>.result != 'success'`
-# disjunct per gate, `||`-joined, optionally in one balanced paren group.
+# A twin's condition tail: `needs.<gate>.result != 'success'` disjuncts joined
+# by `||`, with one optional paren group.
 _TWIN_DISJUNCTS = (
     r"needs\.[A-Za-z0-9_-]+\.result\s*!=\s*'success'"
     r"(?:\s*\|\|\s*needs\.[A-Za-z0-9_-]+\.result\s*!=\s*'success')*"
@@ -109,10 +101,10 @@ _TWIN_REF = re.compile(r"needs\.(?P<gate>[A-Za-z0-9_-]+)\.result\s*!=\s*'success
 
 
 def twin_gate_refs(if_value: object) -> list[str] | None:
-    """The gate names a twin-shaped `if:` reads, or None when it is not twin-shaped.
+    """The gate names a twin-shaped `if:` reads, or None for another shape.
 
-    Shape: `always() && needs.<gate>.result != 'success'`, with `||` between
-    disjuncts when several gates share the twin.
+    The shape is `always() && needs.<gate>.result != 'success'`, with `||`
+    between the disjuncts when several gates share the twin.
     """
     expression = unwrap_expression(if_value)
     prefix, sep, rest = expression.partition("&&")
@@ -129,17 +121,10 @@ def is_fail_closed_twin(
 ) -> bool:
     """True if a job `if:` runs exactly when a decide gate did not succeed.
 
-    The zero-boot counterpart of a bare always() reporter. On a healthy run the
-    job is SKIPPED, which boots no runner and still satisfies a required check;
-    it runs (and must fail) only when a gate itself did not succeed — the one
-    case where every gated work job skips and a merge would otherwise green
-    over a broken gate.
-
-    With GATE_NAMES the disjuncts must cover exactly that set. Shape alone is
-    not enough to accept a twin: a twin naming only one of two gates leaves the
-    other free to fail unreported, and a twin naming a job that is no gate reds
-    every healthy run. Pass None to ask the shape question on its own, which is
-    what a caller that only CLASSIFIES the job wants.
+    On a healthy run the twin skips and boots no runner. It runs, and must fail,
+    only when a gate breaks. With GATE_NAMES, the disjuncts must name exactly
+    that set: a missing gate fails unreported, and an extra one reds every run.
+    Pass None to ask only the shape question.
     """
     refs = twin_gate_refs(if_value)
     if refs is None:
@@ -148,11 +133,10 @@ def is_fail_closed_twin(
 
 
 def has_fail_closed_twin(jobs: dict, gate_names: Iterable[str] | None = None) -> bool:
-    """True if any job is a fail-closed twin — the other required-check shape.
+    """True if any job is a fail-closed twin, the other required-check shape.
 
-    With GATE_NAMES the twin must also `needs:` every gate it names. A gate a
-    job does not depend on has an empty `result` in that job's expression, so
-    the disjunct never fires and the twin stays skipped when that gate breaks.
+    With GATE_NAMES, the twin must also `needs:` each gate. Otherwise that
+    gate's `result` reads as empty, and the twin stays skipped when it breaks.
     """
     gates = None if gate_names is None else set(gate_names)
     return any(
@@ -170,15 +154,9 @@ TWIN_SHAPE = "decide gate + fail-closed twin"
 def required_check_shape(jobs: dict, workflow: dict) -> str | None:
     """Which required-check shape a workflow's jobs form, or None for neither.
 
-    A gated workflow reports through a job that runs when the gate breaks. That
-    job is either an always() reporter or a fail-closed twin, and every lint
-    that asks "does this workflow back a required check?" must accept both — a
-    lint that knows only the reporter mis-reads a twin-shaped workflow as
-    ordinary and drops its protection.
-
-    A twin counts only when it is VALID. A twin that omits a gate, names a job
-    that is no gate, or exits 0 protects nothing, so reading it as a shape would
-    have every caller here defend a required check the workflow does not have.
+    Every lint that asks "does this workflow back a required check?" must
+    accept both shapes. A twin counts only when it is valid. A twin that omits
+    a gate, names a job that is no gate, or exits 0 protects nothing.
     """
     if not has_decide_gate(jobs):
         return None
@@ -268,11 +246,10 @@ def twin_defects(cfg: dict, gate_names: set[str], workflow: dict) -> list[str]:
 
 
 def continues_on_error(value: object) -> bool:
-    """True when a `continue-on-error:` value can divorce a status from the job's.
+    """True when a `continue-on-error:` value can hide a step's failure.
 
-    GitHub accepts an expression here, which no offline check can resolve, so
-    anything but a literal false counts — the twin is then refused rather than
-    accepted on a guess about what the expression evaluates to.
+    An expression cannot be resolved offline, so all values but a literal false
+    count.
     """
     if value is None or value is False:
         return False
@@ -280,13 +257,10 @@ def continues_on_error(value: object) -> bool:
 
 
 def last_run_step(job_cfg: dict) -> dict | None:
-    """A job's last `run:` step whose failure is GUARANTEED to fail the job.
+    """A job's last `run:` step whose failure always fails the job.
 
-    Two keys break that guarantee, so a step carrying either can never be what
-    makes a twin red. `continue-on-error` reports the step's failure as success.
-    A skippable `if:` can drop the step entirely, and a skipped step fails
-    nothing — so an earlier `run:` step has to decide, or the job runs none that
-    can.
+    `continue-on-error` reports a failure as success, and a skippable `if:` can
+    drop the step. A step with either key cannot make a twin red.
     """
     steps = job_cfg.get("steps")
     if not isinstance(steps, list):
@@ -302,10 +276,8 @@ def last_run_step(job_cfg: dict) -> dict | None:
     return runs[-1] if runs else None
 
 
-# The step `if:` conditions that cannot skip the step. `always()` runs it
-# whatever the earlier steps did, and `true` is the constant. Every other
-# condition can skip — `success()` and `!cancelled()` included — and so can any
-# expression this check cannot resolve offline.
+# The step `if:` conditions that cannot skip the step. All others can, which
+# includes `success()`, `!cancelled()` and an expression read offline.
 _UNSKIPPABLE_STEP_CONDITIONS = frozenset({"always()", "true"})
 
 
@@ -319,19 +291,16 @@ def step_always_runs(step: dict) -> bool:
     return text.lower() in _UNSKIPPABLE_STEP_CONDITIONS
 
 
-# The only two commands `script_ends_in_failure` reads as unconditional
-# failures, so the only two a shadowing definition can take away from it.
+# The only two commands that `script_ends_in_failure` reads as failures.
 _SHADOWABLE = frozenset({"false", "exit"})
 
 
 def template_runs_the_script(shell: str) -> bool:
-    """True when a custom `shell:` template hands GitHub's script to the program.
+    """True when a custom `shell:` template runs the step's script.
 
-    `{0}` is the path of the script GitHub writes from the step's `run:` body. A
-    template that passes `-c` runs its own command string instead and leaves
-    `{0}` as `$0`, so `bash -c true {0}` starts bash, runs `true`, and never
-    executes the step's `exit 1`. A value carrying no `{0}` is a keyword such as
-    `bash`, and GitHub always runs the script under those.
+    `{0}` is the script path. A template that passes `-c` runs its own string,
+    so `bash -c true {0}` never runs the `exit 1`. A value without `{0}` is a
+    keyword such as `bash`, which always runs the script.
     """
     words = shell.split()
     if "{0}" not in words:
@@ -343,25 +312,13 @@ def template_runs_the_script(shell: str) -> bool:
 
 
 def script_ends_in_failure(script: str) -> bool:
-    """True when SCRIPT's last statement exits nonzero however its earlier
-    commands went.
+    """True when SCRIPT's last statement exits nonzero in all cases.
 
-    A fail-closed twin runs only on a broken gate, so it has to FAIL there. A
-    twin whose script ends in `echo` exits 0 and greens the merge over the very
-    gate it exists to redden. The bash grammar answers this, never a regex:
-    `cmd && exit 1` always fails, `cmd || exit 1` fails only when `cmd` does
-    too, and only the parse tree tells the two apart
-    (.claude/rules/shell-lint-parsing.md).
-
-    A `${{ … }}` expression is GitHub Actions syntax, not bash, so each span is
-    replaced by an inert word of the same length before the parse. tree-sitter
-    recovers from a construct it cannot read by dropping nodes for the REST of
-    the input, so one un-neutralized expression on line 1 hides the `exit 1` on
-    line 2 and reports a compliant twin as failing open.
+    A twin that ends in `echo` exits 0 and greens a broken gate. Only the bash
+    grammar can tell `cmd && exit 1` (always fails) from `cmd || exit 1`. Each
+    `${{ }}` span becomes an inert word first: tree-sitter drops the rest of the
+    input after a construct that it cannot read.
     """
-    # Imported here, not at module scope: around fifty checks load this module
-    # and most are handed no shell at all — the same deferral
-    # `unparseable_shell_reason` above documents.
     from _cts_bash_ast import (  # pylint: disable=import-outside-toplevel
         command_words,
         unquote,
@@ -373,16 +330,10 @@ def script_ends_in_failure(script: str) -> bool:
     def defined_functions(node) -> set[str]:
         """The function names defined in NODE's OWN shell process, at any depth.
 
-        A script that defines `false` or `exit` redefines the only two commands
-        this analysis reads as unconditional failures, so neither is trusted
-        where the definition reaches. A definition inside a function body or a
-        `{ … }` group does reach, because neither forks. A `( … )` subshell does
-        fork, so its definitions die with it — those are collected again where
-        the subshell itself is judged.
-
-        An explicit stack, never recursion: a generated `run:` body nests deeply
-        enough to pass Python's recursion limit, and the callers handle only
-        `PathologicalInputError`.
+        A definition of `false` or `exit` removes the trust in that command. A
+        function body or `{ }` group does not fork, so it reaches; a `( )`
+        subshell forks, so it does not. A stack, not recursion, survives deep
+        nesting.
         """
         found: set[str] = set()
         stack = list(node.children)
@@ -406,8 +357,7 @@ def script_ends_in_failure(script: str) -> bool:
             return False
         if name == "false":
             return True
-        # Bare `exit` re-raises the previous command's status, so it fails only
-        # when that command did. `exit 256` wraps to 0 and is no failure either.
+        # Bare `exit` returns the previous status. `exit 256` wraps to 0.
         if name != "exit" or len(args) != 1 or not args[0].isdigit():
             return False
         return int(args[0]) % 256 != 0
@@ -421,13 +371,11 @@ def script_ends_in_failure(script: str) -> bool:
                 return False
             left, right = operands
             if any(child.type == "&&" for child in node.children):
-                # A failing left short-circuits to its own status; otherwise the
-                # right one decides. So either side failing always is enough.
+                # A failing left side short-circuits, so either side is enough.
                 return always_fails(left) or always_fails(right)
             return always_fails(left) and always_fails(right)
         if node.type == "subshell" and defined_functions(node) & _SHADOWABLE:
-            # Its own definitions shadow the commands this reads as failures,
-            # and they do not reach the enclosing script's `shadowed` set.
+            # Its own definitions do not reach the outer `shadowed` set.
             return False
         if node.type in ("subshell", "compound_statement"):
             inner = [child for child in node.children if child.is_named]
@@ -443,21 +391,15 @@ def script_ends_in_failure(script: str) -> bool:
 
 
 def _neutralized(script: str) -> str:
-    """SCRIPT with each `${{ … }}` span replaced by an inert word of its length.
-
-    A function replacer, never a built string: `re.sub` reads `\\1` and
-    `\\g<name>` in a string replacement (the check-replacement-expansion rule).
-    """
+    """SCRIPT with each `${{ … }}` span replaced by an inert word of its length."""
     return _EXPR_SPAN.sub(lambda match: "_" * len(match.group(0)), script)
 
 
 def unreadable_run_script(script: str) -> bool:
     """True when the bash grammar cannot read this `run:` body.
 
-    A twin whose script the grammar cannot read is refused as unverifiable, not
-    reported as ending in a passing command: those are different faults with
-    different fixes, and the misdiagnosis is what `unparseable_shell_reason`
-    exists to prevent for a whole file.
+    Such a twin is refused as unverifiable. A report that its script ends in a
+    passing command would name the wrong fault.
     """
     from _cts_bash_ast import (  # pylint: disable=import-outside-toplevel
         parse as bash_parse,
@@ -467,17 +409,11 @@ def unreadable_run_script(script: str) -> bool:
 
 
 def _classification_text(block: str) -> str:
-    """The COMMENTS of a job block where a classification marker may live: those
-    on the key line, and those on the job's direct-child lines (a trailing
-    comment on a child, or a standalone comment at the child indent). Deeper
-    step content is excluded, so a `# required-check:` buried in a step cannot
-    pass as a classification.
+    """The COMMENTS of a job block where a classification marker may live.
 
-    Indentation picks the eligible lines, and a line scanner reads indentation
-    exactly. What those lines SAY comes from `yaml_comment_view`, so a `#`
-    inside a quoted value on an eligible line is content and marks nothing —
-    see that function for the fail-open this closes. Column offsets survive, so
-    a matcher anchored on the end of a line still reads the end of that line.
+    Those are the key line and the job's direct-child lines, so a marker in a
+    step does not count. `yaml_comment_view` drops a `#` inside a quoted value.
+    Columns stay the same, so a match anchored on a line end still works.
     """
     lines = block.splitlines()
     if not lines:
@@ -499,10 +435,8 @@ def _classification_text(block: str) -> str:
 def _matrix_entries(value: object) -> list[dict]:
     """The `include:`/`exclude:` entries that bind keys readable without a run.
 
-    A dynamic `${{ fromJSON(...) }}` is a string, and a malformed entry is not
-    a mapping. Neither states a key that can be read here, so both drop out —
-    the same rule the axis filter applies to a dynamic axis value. Iterating
-    either would walk it one character (or one scalar) at a time.
+    A `${{ fromJSON(...) }}` string or a non-mapping entry states no key, so it
+    drops out.
     """
     if not isinstance(value, list):
         return []
@@ -510,11 +444,10 @@ def _matrix_entries(value: object) -> list[dict]:
 
 
 def github_string(value: object) -> str | None:
-    """VALUE cast to a string the way GitHub casts it. A null becomes an empty
-    string, a boolean `true`/`false`, and a whole number drops its `.0`. A large
-    float keeps its exponent (`1e+100`), as GitHub writes large numbers in
-    exponential form. An array or an object gets None, because this reader does
-    not model that cast."""
+    """VALUE cast to a string as GitHub casts it, or None for an array or object.
+
+    A null becomes "", a boolean `true`/`false`, and a whole number drops its
+    `.0`. A large float keeps its exponent (`1e+100`), as GitHub writes it."""
     if value is None:
         return ""
     if isinstance(value, bool):
@@ -527,9 +460,8 @@ def github_string(value: object) -> str | None:
 
 
 def matrix_value_equal(left: object, right: object) -> bool:
-    """GitHub's equality between two matrix values. Python's `==` says
-    `True == 1`, but GitHub keeps a boolean apart from a number, so a boolean
-    equals only a boolean. Arrays and objects compare item by item."""
+    """GitHub's equality between two matrix values. Unlike Python's `==`, a
+    boolean equals only a boolean. Arrays and objects compare item by item."""
     if left is right:  # a self-referencing YAML anchor would recurse forever
         return True
     if isinstance(left, dict) and isinstance(right, dict):
@@ -542,9 +474,8 @@ def matrix_value_equal(left: object, right: object) -> bool:
 
 
 def matrix_combinations(matrix: dict) -> list[dict]:
-    """Expand a job's `strategy.matrix` into the list of variable combinations
-    GitHub schedules — the Cartesian product of the axis lists, then `exclude`
-    removed and `include` entries extended-or-appended."""
+    """The variable combinations that GitHub schedules for a `strategy.matrix`:
+    the product of the axes, less `exclude`, then `include` merged or added."""
     axes = {
         k: v
         for k, v in matrix.items()
@@ -568,8 +499,7 @@ def matrix_combinations(matrix: dict) -> list[dict]:
 
     includes = _matrix_entries(matrix.get("include"))
     if not axes:
-        # No base matrix: each include entry is its own job (a bare matrix with
-        # only `include` schedules exactly those entries).
+        # With no axes, each include entry is its own job.
         return [dict(inc) for inc in includes] if includes else combos
 
     for inc in includes:
@@ -587,15 +517,13 @@ def matrix_combinations(matrix: dict) -> list[dict]:
 
 
 def _render_matrix_value(value: object) -> str:
-    """Render one matrix value for a check name as GitHub writes it. A name built
-    with `str()` instead (`True`, `None`, `1.0`) never matches the posted check."""
+    """One matrix value as GitHub writes it in a check name. `str()` does not."""
     text = github_string(value)
     return str(value) if text is None else text
 
 
 def expand_name(name: str, matrix: dict) -> list[str]:
-    """Resolve a job's `name:` into every concrete check context it produces,
-    substituting `${{ matrix.X }}` across the job's matrix."""
+    """Every check context that a job's `name:` makes over the job's matrix."""
     refs = set(MATRIX_REF.findall(name))
     if not refs:
         return [name]
@@ -615,12 +543,8 @@ def expand_name(name: str, matrix: dict) -> list[str]:
 def _marked_jobs(blocks: dict[str, tuple[int, str]], jobs: dict) -> list[str]:
     """The keys of JOBS whose block carries a `# required-check: true` marker.
 
-    PROBLEM CLASS — which jobs of this workflow declare a required status check?
-    Every consumer asks it here. The marker counts only on a job's key line or a
-    direct-child line (`_job_blocks` + `_classification_text`), so the same text
-    inside a step body is no classification. A lint that re-scans the blocks
-    itself gets a different subset of that scope rule wrong. Takes the blocks the
-    caller already computed, so no consumer pays a second scan of one file.
+    The marker counts only on a key line or a direct-child line. Every consumer
+    asks here, so all of them use one scope rule.
     """
     return [
         name
@@ -633,12 +557,8 @@ def _marked_jobs(blocks: dict[str, tuple[int, str]], jobs: dict) -> list[str]:
 def required_check_contexts(text: str) -> list[str]:
     """Every required-check context declared by one workflow's source.
 
-    Scans EVERY job (not only `always()` reporters) for a `# required-check: true`
-    marker, then expands each such job's `name:` across its own `strategy.matrix`
-    into concrete check contexts. This is the set a branch-protection ruleset must
-    require; the reporter lint enforces the stricter obligation that reporters be
-    classified, a superset of what is read here (a cheap always-run linter carries
-    the marker but is no reporter).
+    The scan reads EVERY job, not only `always()` reporters, and expands each
+    marked `name:` across its matrix. A branch ruleset must require this set.
     """
     doc = safe_load(text)
     if not isinstance(doc, dict):
@@ -653,8 +573,7 @@ def required_check_contexts(text: str) -> list[str]:
     return contexts
 
 
-# The events whose check runs a branch ruleset can wait on. A marked job in a
-# workflow that fires on none of them never posts a context to a pull request.
+# The events whose check runs a branch ruleset can wait on.
 PR_EVENTS = ("pull_request", "pull_request_target", "merge_group")
 LOCAL_CALL = re.compile(r"^\./\.github/workflows/(?P<file>[^/@]+)$")
 
@@ -688,8 +607,7 @@ def _condition_checks(node: object) -> Iterator[str]:
 
 
 def mergify_check_names(root: Path) -> frozenset[str]:
-    """Every check name a `.mergify.yml` queue rule names in its queue or merge
-    conditions. An over-approximation: any such name counts as gating, whatever
+    """Every check name in a `.mergify.yml` queue or merge condition, whatever
     `or:` or `base=` surrounds it. A missing or unreadable config names none."""
     try:
         config = safe_load((root / ".mergify.yml").read_text(encoding="utf-8"))
@@ -708,12 +626,10 @@ def mergify_check_names(root: Path) -> frozenset[str]:
 def gating_jobs(
     blocks: dict[str, tuple[int, str]], jobs: dict, names: Iterable[str] = ()
 ) -> list[str]:
-    """The keys of JOBS that carry a `# required-check: true` marker, or whose
-    check name (over its matrix) is one of NAMES, a Mergify config's gates.
+    """The keys of JOBS that carry the marker, or whose check name is in NAMES.
 
-    Each name also matches its `<caller>` half of `<caller> / <callee>` and its
-    stem before GitHub's default ` (<matrix values>)` suffix, so a reusable
-    workflow's caller and an unnamed matrix job still count as gating."""
+    A name also matches its `<caller>` half of `<caller> / <callee>`, and its
+    stem before a ` (<matrix values>)` suffix."""
     marked = set(_marked_jobs(blocks, jobs))
     wanted = {
         form
@@ -733,10 +649,8 @@ def _called_contexts(
 ) -> list[str]:
     """The contexts one workflow file posts when it runs, calls expanded.
 
-    GitHub names a job that a reusable workflow runs `<caller> / <callee>`, so a
-    marked callee job surfaces once per caller name, under that prefix. A job
-    that calls another workflow raises when it carries the marker itself: GitHub
-    posts no context under the caller's own name, so the marker would vanish.
+    A called job posts as `<caller> / <callee>`. A marked job that calls another
+    workflow raises, because GitHub posts no context under its own name.
     """
     if file not in sources:
         raise ValueError(
@@ -776,12 +690,10 @@ def _called_contexts(
 
 
 def tree_required_contexts(workflows_dir: Path) -> list[str]:
-    """The sorted required-check contexts GitHub posts on a pull request.
+    """The sorted required-check contexts that GitHub posts on a pull request.
 
-    Unlike `required_check_contexts`, which reads one file, this reads the whole
-    workflows directory. It starts only from workflows that fire on a
-    `PR_EVENTS` event, and it expands each local reusable-workflow call into the
-    `<caller> / <callee>` names GitHub posts.
+    It reads each workflow that fires on a `PR_EVENTS` event, and expands each
+    local reusable-workflow call into `<caller> / <callee>` names.
     """
     sources = {
         path.name: path.read_text(encoding="utf-8")

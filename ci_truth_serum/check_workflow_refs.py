@@ -102,8 +102,8 @@ def _tracked(*pathspec: str) -> list[str]:
 def _dangling(
     line: str, workflows: set[str], tracked: set[str], in_dot_github: bool
 ) -> str | None:
-    """The first reference in LINE naming a workflow absent from WORKFLOWS, or
-    None. See the module docstring for the four narrowing gates."""
+    """The first reference in LINE that names a workflow absent from
+    WORKFLOWS, or None."""
     url_spans = [m.span() for m in _URL_RE.finditer(line)]
     for match in _REF_RE.finditer(line):
         base, path = match.group("base"), match.group("path")

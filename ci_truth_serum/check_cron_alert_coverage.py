@@ -1,43 +1,26 @@
 #!/usr/bin/env python3
 """Fail a scheduled workflow whose failures reach nobody.
 
-A workflow that `on.schedule:` starts has no PR, no check run and no reviewer. Its
-failure shows only in the Actions tab, so a guard that fails for six weeks looks
-the same as a guard that passes. Each scheduled workflow must send its failures to
-a person, or carry an opt-out marker that states why nobody needs to know.
+A cron run has no PR, no check run and no reviewer, so its failure shows only in
+the Actions tab. Each scheduled workflow must send its failures to a person, or
+carry an opt-out that states why nobody needs to know. `_cts_failure_routing`
+decides, as it does for check_failure_notifier_coverage. A workflow passes when
+one of these is true:
 
-`_cts_failure_routing` decides "sends its failures to a person", so this check and
-check_failure_notifier_coverage cannot ask for opposite things. A scheduled
-workflow passes when one of these is true:
-
-  * It has its own notification step that a failure can REACH. A step that
-    `if: success()` gates, or a step in a job that `needs.build.result ==
-    'success'` gates, never runs on a failure. `_cts_failure_routing.gate_direction`
-    decides, and its docstring gives the full gate grammar.
+  * It has a notification step that a failure can REACH. A step behind
+    `if: success()`, or a job behind `needs.build.result == 'success'`, never
+    runs on a failure.
   * A failure-notifier workflow lists its `name:` in `on.workflow_run.workflows`.
-  * It carries a `# cron-alert: false  # <reason>` marker on the `schedule:` (or
-    `push:`) key line or on a direct child line. A missing reason, or a reason that
-    says nothing ("n/a", "none", "not needed"), is a failure.
+  * It carries `# cron-alert: false  # <reason>` on the `schedule:` (or `push:`)
+    key line or a direct child line. An empty reason, or "n/a", is a failure.
 
-A run on a pull request does not count here. A cron run has no pull request, so a
-green check on a PR says nothing about the run that failed at 3am.
+A notification step has a `uses:`, `name:` or `run:` that matches a pattern in
+`_cts_failure_routing.NOTIFIER_PATTERNS`, such as `slack`, `ntfy`, `webhook` or
+`gh issue create`. Each `--notifier-pattern REGEX` adds one.
 
-A notification step is a step whose `uses:`, `name:` or `run:` matches one of
-`_cts_failure_routing.NOTIFIER_PATTERNS`, case-insensitive:
-
-    notif  ntfy  slack  pagerduty  opsgenie  victorops  discord  telegram
-    mattermost  webhook  sms  smtp  send[-_]?e?mail  sendmail
-    gh issue create  <verb>-<...>-issue  issue_write
-
-Each `--notifier-pattern REGEX` (repeatable) adds a pattern to these defaults.
-
-The check fails closed. A repository that sends its cron failures nowhere by
-decision says so with `--allow-unrouted`. That flag only stops the finding for a
-scheduled workflow with no route at all. A malformed `# cron-alert:` marker, and a
-notifier that a success-only gate blocks, are still findings.
-
-The check reads every workflow, like the other workflow checks, and ignores the
-file list that it gets.
+`--allow-unrouted` stops the finding for a workflow with no route at all. A bad
+marker, or a notifier behind a success-only gate, is still a finding. The check
+reads every workflow and ignores its file list.
 """
 
 import argparse

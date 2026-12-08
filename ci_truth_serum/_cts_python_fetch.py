@@ -170,9 +170,9 @@ _MAX_ARGV_VARIANTS = 8
 
 
 class _PyScope(NamedTuple):
-    """What an expression in one Python function can be read against: the
-    module's CONSTANTS, the names the module binds to PATHS, the LOCAL
-    assignments of the function, and FILE, the module itself."""
+    """The context of one Python function. It holds the module's CONSTANTS,
+    the names that the module binds to PATHS, the LOCAL assignments of the
+    function, and FILE, the module itself."""
 
     constants: dict[str, ast.expr]
     paths: dict[str, Path]
@@ -293,9 +293,9 @@ def _bound_script(script: str, positionals: list[str]) -> str:
 
 
 def _subprocess_scripts(call: ast.Call, scope: _PyScope) -> list[str]:
-    """The shell text each argv of the subprocess CALL amounts to: the command
-    line of a curl or wget, or the `-c` script a shell runs with its
-    positional parameters bound."""
+    """The shell text that each argv of the subprocess CALL makes. It is the
+    command line of a curl or wget, or the `-c` script that a shell runs with
+    its positional parameters bound."""
     argv = call.args[0] if call.args else None
     argv = argv or next((k.value for k in call.keywords if k.arg == "args"), None)
     scripts = []
@@ -407,9 +407,9 @@ def _py_calls(path: Path) -> _PyCalls:
 
 
 def _names_used(path: Path, stems: set[str]) -> set[str]:
-    """The names the file PATH takes from a module named in STEMS:
-    `from STEM import x`, and `m.x` for each name `m` that an import binds to
-    a STEM."""
+    """The names that the file PATH takes from a module named in STEMS. They
+    are `from STEM import x`, and `m.x` for each name `m` that an import binds
+    to a STEM."""
     index = _py_names(path)
     names, bound = set(), set()
     for node in index.imports:
