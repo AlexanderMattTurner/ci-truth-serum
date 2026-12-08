@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Collect open security alerts (Dependabot, code scanning, secret scanning,
-# pnpm audit, Socket.dev) into a single Markdown report. Writes the report to
-# $REPORT_PATH and exports SECURITY_REPORT (first 50KB) to $GITHUB_ENV.
+# pnpm audit, Socket.dev) into one Markdown report at $REPORT_PATH. Export its
+# first 50KB as SECURITY_REPORT to $GITHUB_ENV.
 #
 # Inputs (env):
 #   GH_TOKEN       GitHub token. Dependabot and secret APIs need security_events scope.
@@ -9,8 +9,7 @@
 #   GITHUB_ENV     Path to GitHub Actions env file (optional outside CI).
 #   REPORT_PATH    Output report file (default: /tmp/security-report.md).
 
-# --jq arguments are literal jq expressions; $-tokens in jq strings (e.g.
-# `\(.number)`) are intentional and shouldn't be shell-expanded.
+# The --jq arguments are literal jq, so the shell must not expand them.
 # shellcheck disable=SC2016
 
 set -uo pipefail
@@ -20,24 +19,22 @@ set -uo pipefail
 GITHUB_ENV="${GITHUB_ENV:-/dev/null}"
 REPORT_PATH="${REPORT_PATH:-/tmp/security-report.md}"
 
-# Append a section heading and a `gh api` result to the report. $REPO reaches jq via
-# `--arg repo`, not interpolation, so special characters stay safe.
-# echo-fallback-ok: a best-effort, per-section aggregator. One failed alert source must not
-# abort the report. The fallback text names the failure, and the reader (a human or the
-# Claude triage step) reads it as "no signal", never as "no alerts".
+# Append a heading and a `gh api` result to the report.
+# echo-fallback-ok: one failed source must not stop the report. The fallback text
+# names the failure, so the reader sees "no signal", not "no alerts".
 gh_api_section() {
   local heading="$1" endpoint="$2" jq_expr="$3" fallback="$4"
   {
     echo ""
     echo "$heading"
   } >>"$REPORT_PATH"
-  # echo-fallback-ok: best-effort aggregator, see the function-level comment above.
+  # echo-fallback-ok: best-effort section, as above.
   gh api "$endpoint" --arg repo "$REPO" --jq "$jq_expr" \
     >>"$REPORT_PATH" 2>&1 || echo "$fallback" >>"$REPORT_PATH"
 }
 
 echo "## Dependabot Alerts" >"$REPORT_PATH"
-# echo-fallback-ok: same best-effort-section reasoning as gh_api_section above.
+# echo-fallback-ok: best-effort section, as in gh_api_section.
 gh api "repos/${REPO}/dependabot/alerts?state=open&per_page=100" \
   --arg repo "$REPO" \
   --jq '.[] | "- **\(.security_advisory.severity | ascii_upcase)**: [\(.security_advisory.summary)](https://github.com/\($repo)/security/dependabot/\(.number)) in `\(.dependency.package.name)` (\(.dependency.package.ecosystem))"' \
@@ -59,17 +56,14 @@ gh_api_section \
   echo ""
   echo "## pnpm audit"
 } >>"$REPORT_PATH"
-# Skip when there's no Node project — setup-base-env leaves pnpm uninstalled
-# in that case, and `pnpm audit` would error out instead of returning "clean".
+# Without a Node project, setup-base-env does not install pnpm.
 if [[ -f package.json ]]; then
-  # Read the status from pnpm itself, and cap the copy with awk, which reads to EOF.
-  # `head -100` would close the pipe early, SIGPIPE pnpm, and report a false error (141).
+  # awk reads to EOF; `head -100` can SIGPIPE the writer (exit 141).
   pnpm_output=$(pnpm audit 2>&1)
   pnpm_rc=$?
-  printf '%s\n' "$pnpm_output" | awk 'NR <= 100' >>"$REPORT_PATH" # stderr-merge-ok: copied verbatim into the report so a reader sees pnpm's own diagnostics; never parsed or compared
-  # Exit 0 = clean, exit 1 = vulnerabilities found (expected); higher = real error
-  # echo-fallback-ok: the string is prose in the report, and no code parses it. It STATES
-  # the incompleteness, and the GitHub advisory data stays worth triaging.
+  printf '%s\n' "$pnpm_output" | awk 'NR <= 100' >>"$REPORT_PATH" # stderr-merge-ok: copied verbatim into the report; never parsed
+  # Exit 0 = clean, 1 = vulnerabilities, higher = error.
+  # echo-fallback-ok: the report prose STATES the error, and no code parses it.
   [[ "${pnpm_rc:-0}" -le 1 ]] || echo "_pnpm audit encountered an error (exit code $pnpm_rc); output above may be incomplete._" >>"$REPORT_PATH"
 else
   echo "_Skipped: no package.json (not a Node project)._" >>"$REPORT_PATH"
@@ -80,28 +74,24 @@ fi
   echo "## Socket.dev Alerts"
 } >>"$REPORT_PATH"
 
-# Bot username is "socket-security[bot]" (as of 2025); if Socket changes
-# their bot name this will silently return no results.
+# If Socket renames "socket-security[bot]", this finds nothing.
 socket_found=false
 socket_tmp=$(mktemp)
 pr_list_tmp=$(mktemp)
 pr_list_err=$(mktemp)
 trap 'rm -f "$socket_tmp" "$pr_list_tmp" "$pr_list_err"' EXIT
 
-# Branch on the exit code of the PR-list fetch. A failed fetch must say "could not fetch",
-# and never yield an empty list that reads as "no alerts found".
+# A failed PR-list fetch must say "could not fetch", not "no alerts found".
 if gh api "repos/${REPO}/pulls?state=open&per_page=5" --jq '.[].number' \
   >"$pr_list_tmp" 2>"$pr_list_err"; then
   while IFS= read -r pr_num; do
     [[ -n "$pr_num" ]] || continue
-    # Fetch once into a temp file; avoids a second API call and command
-    # substitution (which strips trailing newlines and merges multi-comment output).
+    # A temp file keeps the trailing newlines that $(...) strips.
     if ! gh api "repos/${REPO}/issues/${pr_num}/comments?per_page=30" \
       --jq '.[] | select(.user.login == "socket-security[bot]") | .body' \
       >"$socket_tmp" 2>/dev/null; then
-      # Tolerate a single PR's comment fetch failing (permissions/transient API
-      # error) — it must not abort the whole security report. Reset to empty so a
-      # prior iteration's content can't leak into this PR's section.
+      # One failed PR fetch must not stop the report. Empty the file, so the
+      # last PR's comments do not leak.
       : >"$socket_tmp"
     fi
     if [[ -s "$socket_tmp" ]]; then
@@ -122,8 +112,8 @@ fi
 
 cat "$REPORT_PATH"
 
-# A random sentinel prevents delimiter injection. An attacker can craft report content
-# (advisory descriptions, bot comments) that holds a static sentinel and injects env vars.
+# A random sentinel blocks delimiter injection: report content (advisories, bot
+# comments) can hold a static sentinel and inject env vars.
 if [[ -r /proc/sys/kernel/random/uuid ]]; then
   report_sentinel="REPORT_EOF_$(cat /proc/sys/kernel/random/uuid)"
 elif command -v uuidgen >/dev/null 2>&1; then

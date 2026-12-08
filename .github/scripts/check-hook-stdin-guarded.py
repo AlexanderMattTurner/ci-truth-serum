@@ -1,28 +1,14 @@
 #!/usr/bin/env python3
 """Require a ``readStdinJson()`` call in a hook's ``isMain`` block to sit inside a ``try``.
 
-A hook's ``if (isMain(import.meta.url)) { ... }`` block is its CLI entry point.
-``await readStdinJson()`` there REJECTS on empty or malformed stdin; an
-unhandled rejection exits the process non-zero, which Claude Code treats as
-*non-blocking* — the guarded tool call then proceeds UNGUARDED (fail OPEN) with
-no verdict emitted. Wrapping the call in a ``try`` lets the hook take its
-declared failure posture (deny/ask for gates, silent exit for advisories)
-instead of crashing open.
+The call rejects on bad stdin, and the non-zero exit is non-blocking, so the
+tool call proceeds UNGUARDED (fail OPEN). ``runJudgeCli`` owns a try, so a call
+through it passes. A bare reference such as ``main(readStdinJson, …)`` is not a call.
 
-The compliant hooks either route stdin through ``runJudgeCli`` (which owns the
-try) or wrap ``readStdinJson()`` directly. This lint accepts EITHER: a
-``readStdinJson()`` CALL inside the isMain block is a violation only when it is
-not lexically within a ``try {``. Passing ``readStdinJson`` as a bare reference
-(``main(readStdinJson, …)``) is not a call and is never flagged.
+LIMITATION: a token scan tracks braces and ``try``, so one in a string or
+comment can skew the depth. Only the FIRST isMain block is read.
 
-HEURISTIC / LIMITATION: brace/``try`` tracking is by lexical token scan, so a
-``{``, ``}``, or the word ``try`` appearing inside a string literal or comment
-within the isMain block could mis-track depth. It dogfoods clean on the real
-tree; the accompanying test pins both the true-positive and true-negative
-shapes. It only inspects the FIRST isMain block in a file.
-
-Usage: ``check-hook-stdin-guarded.py <hook.mjs> ...`` (pre-commit passes the
-matched ``.claude/hooks/*.mjs`` non-test files).
+Usage: ``check-hook-stdin-guarded.py <hook.mjs> ...``
 """
 
 import re
@@ -34,8 +20,7 @@ from _linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-posi
 )
 
 _IS_MAIN = re.compile(r"isMain\s*\(\s*import\.meta\.url\s*\)")
-# A CALL to readStdinJson: the identifier immediately followed by `(`. Excludes a
-# bare reference (`readStdinJson,`) and the function's own definition line.
+# A CALL: the identifier then `(`. _DEF excludes the definition line.
 _CALL = re.compile(r"\breadStdinJson\s*\(")
 _DEF = re.compile(r"\bfunction\s+readStdinJson\b")
 _TOKENS = re.compile(r"\btry\b|\{|\}")
@@ -50,13 +35,12 @@ def violations(text: str) -> list[int]:
 
     hits: list[int] = []
     depth = 0
-    # Brace depths at which a `try` body is currently open; non-empty ⇒ inside a try.
+    # Brace depths of the open `try` bodies.
     try_depths: list[int] = []
     pending_try = False
     for i in range(main_idx, len(lines)):
         line = lines[i]
-        # Evaluate a call against the try state ENTERING this line — in the real
-        # hooks a `readStdinJson()` call never shares its line with a `try {`.
+        # Use the try state at the start of the line; no call shares a `try {` line.
         if (
             _CALL.search(line)
             and not _DEF.search(line)

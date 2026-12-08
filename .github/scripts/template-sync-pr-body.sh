@@ -1,23 +1,15 @@
 #!/usr/bin/env bash
 # Render the sync pull request's body.
 #
-# Extracted from template-sync.yaml, where it was ~60 lines of nested
-# `format()` expressions: invisible to shellcheck, untestable, and impossible
-# to read a conditional out of. The body it produced led with a
-# space-joined blob of every changed path and a raw `git log` of the whole
-# template, so a reader could not tell which commit explains which file.
+# The order is deliberate: what changed and why comes first, then the warnings
+# that need a human (loudest first), then the bookkeeping.
 #
-# The order is deliberate. What changed and why comes first; the warnings that
-# need a human come next, loudest first; the bookkeeping comes last.
+# Env, from template-sync.sh's step outputs. Required: TEMPLATE_REPO,
+# TEMPLATE_SHA_SHORT, PR_BODY_PATH. Optional: CHANGED_FILES, CHANGELOG,
+# DOWNGRADE_REPORT, AUTO_MERGED_FILES, DECLINED_FILES, INERT_ENTRIES,
+# DELETED_FILES, CONFLICT_REPORT, MARKERLESS_FILES, CHANGED_COUNT.
 #
-# Env, all optional except the first three, and all from template-sync.sh's
-# step outputs: TEMPLATE_REPO, TEMPLATE_SHA_SHORT, PR_BODY_PATH; then
-# CHANGED_FILES, CHANGELOG, DOWNGRADE_REPORT, AUTO_MERGED_FILES,
-# DECLINED_FILES, INERT_ENTRIES, DELETED_FILES, CONFLICT_REPORT, MARKERLESS_FILES,
-# CHANGED_COUNT.
-#
-# This script's output is markdown, so a backtick in a single-quoted format
-# string is a code span, never a command substitution.
+# The output is markdown, so a backtick in a single-quoted string is a code span.
 # shellcheck disable=SC2016
 set -euo pipefail
 
@@ -25,16 +17,13 @@ set -euo pipefail
 : "${TEMPLATE_SHA_SHORT:?TEMPLATE_SHA_SHORT required}"
 : "${PR_BODY_PATH:?PR_BODY_PATH required — the file to write the body to}"
 
-# Every step output is a space-joined list, which `read -ra` splits into an array, as in
-# template-sync-automerge.sh. shellharden would quote `for x in $list` and kill the split,
-# and `mapfile` is missing from the bash 3.2 on macOS.
+# `read -ra` splits each space-joined list. shellharden quotes `for x in $list`, and
+# bash 3.2 on macOS has no `mapfile`.
 
-# One bullet per entry, so a long path list stays readable.
 bullets() {
   local list="${1:-}" note=""
-  # cap_body_field puts its truncation note after a blank line, and `read -ra` below consumes only
-  # the first line. Split the note off first: otherwise the note vanishes and the shortened list
-  # reads as complete, which is the one thing a truncation notice exists to prevent.
+  # cap_body_field puts its truncation note after a blank line, and `read -ra` reads only the
+  # first line. Split the note off first, or the shortened list reads as complete.
   if [[ "$list" == *$'\n\n'* ]]; then
     note="${list#*$'\n\n'}"
     list="${list%%$'\n\n'*}"
@@ -55,8 +44,7 @@ count() {
 }
 
 {
-  # CHANGED_COUNT, not a count of CHANGED_FILES: that list takes the truncation cap, so counting it
-  # would report the cap's size as the number of files this sync changed.
+  # Use CHANGED_COUNT: CHANGED_FILES can be truncated, so its count can be the cap's size.
   printf 'Syncs %s file(s) from [%s](https://github.com/%s) at `%s`.\n' \
     "${CHANGED_COUNT:-$(count "${CHANGED_FILES:-}")}" "$TEMPLATE_REPO" "$TEMPLATE_REPO" "$TEMPLATE_SHA_SHORT"
 
@@ -78,8 +66,7 @@ $DOWNGRADE_REPORT
 EOF
   fi
 
-  # These files carry no markers, so nothing on the branch shows a decision is outstanding.
-  # The per-file entry in the conflict report says why each one was kept.
+  # These files carry no markers, so nothing on the branch shows an open decision.
   if [[ -n "${MARKERLESS_FILES:-}" ]]; then
     printf '\n## Kept local, no markers on the branch\n\nThe sync kept this repo'"'"'s version of these files and applied no template change. Port each one by hand from its entry in the conflict report below.\n\n%s\n' \
       "$(bullets "$MARKERLESS_FILES")"
@@ -105,7 +92,7 @@ EOF
       "$(bullets "$INERT_ENTRIES")"
   fi
 
-  # Last: a reviewer who needs this already knows to look for it.
+  # Last: bookkeeping.
   if [[ -n "${AUTO_MERGED_FILES:-}" ]]; then
     printf '\n<details>\n<summary>%s file(s) merged with no conflict</summary>\n\n%s\n\n</details>\n' \
       "$(count "$AUTO_MERGED_FILES")" "$(bullets "$AUTO_MERGED_FILES")"

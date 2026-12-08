@@ -1,26 +1,18 @@
 #!/usr/bin/env bash
-# Fetch the untrusted PR diff + metadata and run them through the
-# agent-input-sanitizer (sanitize-pr-input.mjs) BEFORE the review agent sees
-# them. The agent reads only the sanitized files this writes — never the raw
-# `gh pr diff` — so an injection payload hidden in the diff (zero-width control
-# text, ANSI escapes, exfil beacons) cannot reach the agent intact.
+# Sanitize the untrusted PR diff and metadata (sanitize-pr-input.mjs). The review
+# agent reads only the sanitized files.
 #
-# Oversized-diff guard: the base-only checkout means diff.txt is the ONLY source
-# of the PR's changes — the agent cannot reconstruct them from the trusted base
-# tree, so an enormous diff (a mega-merge, a vendored/generated dump) would be
-# ingested whole into an Opus read that is slow, costly, and low-signal. Above
-# MAX_DIFF_LINES lines this skips the review, emitting oversized=true so the
-# caller posts a "please review manually" notice instead of spending the read.
+# A diff above MAX_DIFF_LINES lines skips the review with oversized=true, and the
+# caller asks for a manual review.
 #
-# Requires: gh authenticated (GH_TOKEN/GH_REPO), node + `pnpm install` done
-# (agent-input-sanitizer on the module path). Emits to GITHUB_OUTPUT:
-#   oversized=true|false       — whether the review was skipped for size
-#   diff_lines=<n>             — the diff's line count (only when oversized)
-# Writes into $PR_INPUT_DIR (only when NOT oversized):
-#   diff.txt / meta.txt        — sanitized diff and PR metadata
-#   sanitizer-report.txt       — what was neutralized (never empty; says so)
-# and, only when oversized:
-#   oversized-notice.txt       — the human-review notice body for the caller
+# Requires: gh authenticated (GH_TOKEN/GH_REPO), node + `pnpm install` done.
+# Emits to GITHUB_OUTPUT:
+#   - oversized=true|false
+#   - diff_lines=<n> (only when oversized)
+# Writes into $PR_INPUT_DIR:
+#   - diff.txt, meta.txt: sanitized diff and PR metadata (not oversized)
+#   - sanitizer-report.txt: what was neutralized, never empty (not oversized)
+#   - oversized-notice.txt: the manual-review notice (oversized)
 set -euo pipefail
 
 # shellcheck source=.github/scripts/lib-ci-retry.sh
@@ -43,14 +35,10 @@ emit_output() {
   fi
 }
 
-# Materialize the raw diff OUTSIDE the agent-readable input dir (the review step
-# grants the agent read over PR_INPUT_DIR via --add-dir), so only the SANITIZED
-# diff.txt ever reaches the reviewer.
+# Keep the raw diff outside PR_INPUT_DIR, which the agent can read (--add-dir).
 raw_diff="$(mktemp)"
 trap 'rm -f "$raw_diff"' EXIT
-# retry_stdout via a command substitution: a transient blip re-fetches the whole
-# diff and only the succeeding attempt's bytes land in raw_diff. A plain `retry
-# … >"$raw_diff"` would leak a failing attempt's error body into the file.
+# A plain `retry … >"$raw_diff"` keeps a failed attempt's error body.
 raw_diff_content="$(retry_stdout gh pr diff "$PR")"
 printf '%s\n' "$raw_diff_content" >"$raw_diff"
 
@@ -69,14 +57,8 @@ emit_output "oversized=false"
 sanitize() { node .github/scripts/sanitize-pr-input.mjs; }
 
 sanitize <"$raw_diff" >"${PR_INPUT_DIR}/diff.txt" 2>"${PR_INPUT_DIR}/diff.report.txt"
-# Capture the metadata JSON with retry_stdout, THEN pipe the clean result into
-# the sanitizer — retrying gh directly inside the `| sanitize` pipe is unsafe (a
-# failing attempt would stream partial JSON into the sanitizer, and a SIGPIPE if
-# it exited early would trip pipefail).
-# title/body/author are single fields, not a paginated connection; `files` is
-# omitted deliberately — gh caps that connection at 100 with no cursor, and the
-# full changed-file list is already in diff.txt, which the oversized-diff guard
-# above already bounds.
+# Capture first: a retry inside the pipe can send partial JSON.
+# gh caps `files` at 100, and diff.txt has the list.
 meta_json="$(retry_stdout gh pr view "$PR" --json title,body,author)"
 printf '%s' "$meta_json" |
   sanitize >"${PR_INPUT_DIR}/meta.txt" 2>"${PR_INPUT_DIR}/meta.report.txt"
