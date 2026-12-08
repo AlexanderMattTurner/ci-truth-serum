@@ -220,10 +220,9 @@ def iter_nodes(node: Node, *types: str):
 def is_arithmetic_command(node: Node) -> bool:
     """True for an arithmetic `(( … ))` command.
 
-    The grammar gives `(( … ))` and a brace group `{ …; }` the same node type, and
-    the two fail differently: an arithmetic command fails with a constant 1, and
-    a brace group fails with the status of its last command. The opening token
-    tells them apart.
+    The grammar gives `(( … ))` and a brace group `{ …; }` the same node type.
+    An arithmetic command fails with a constant 1. A brace group fails with the
+    status of its last command. The opening token tells them apart.
     """
     return (
         node.type == "compound_statement"
