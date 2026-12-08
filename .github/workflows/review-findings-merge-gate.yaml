@@ -1,24 +1,9 @@
 name: Review-findings merge gate
 
-# The merge queue's leg of the review-findings gate. The queue runs the required
-# checks on its own temporary sha, so the same predicate must report there too,
-# and this job's own result is that report. review-findings-gate.yaml describes
-# the predicate.
-#
-# This file must NEVER gain a pull-request trigger. A required check's job in a
-# workflow that also fires on pull-request events reports `skipped` on those
-# runs, and GitHub counts `skipped` as a pass. A stray label or review comment
-# would then replace a red gate with a green one.
-#
-# This job also carries the required-check CONTEXT NAME. sync-required-checks
-# reads the `# required-check: true` marker below and registers the job's
-# `name:` in the ruleset. The pull-request leg posts its commit status under the
-# same name. This repository has no merge queue, so the job does not run today,
-# and the status on the pull-request head is the only report.
-#
-# The gate script and its batch loop come from AlexanderMattTurner/agent-review,
-# cloned at the commit claude-review.yaml pins, so a queued pull request cannot
-# rewrite the code that judges it.
+# The merge queue's leg of the review-findings gate (see review-findings-gate.yaml).
+# NEVER add a pull-request trigger: the job would report `skipped`, which GitHub counts as a pass.
+# sync-required-checks registers this job's `name:` from the marker below.
+# The gate code comes from agent-review at claude-review.yaml's pin, so a PR cannot rewrite it.
 
 on:
   merge_group:
@@ -27,8 +12,7 @@ permissions: {}
 
 jobs:
   merge_gate:
-    # BYTE-IDENTICAL to `gate_context` in config/review-severities.json and to
-    # `status-context` in review-findings-gate.yaml.
+    # Byte-identical to `status-context` in review-findings-gate.yaml.
     name: Review findings resolved # required-check: true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -39,12 +23,9 @@ jobs:
       - name: Check out the default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The DEFAULT BRANCH, never the queued commit: the batch carries
-          # pull-request code, and the gate that judges it must not come from it.
+          # Never the queued commit: it carries PR code.
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-          # agent-review-dir.sh reads the pin from claude-review.yaml, and
-          # review-gate-env.sh reads the skip set and the severity config.
           sparse-checkout: |
             .github/workflows/claude-review.yaml
             .github/scripts
@@ -60,12 +41,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           REVIEWER_ROOT: ${{ steps.reviewer.outputs.dir }}
-          # Through the environment, never spliced into the script body: a
-          # `${{ }}` expansion inside `run:` is textual substitution.
+          # Through env: `${{ }}` in `run:` is text substitution.
           MG_REF: ${{ github.event.merge_group.head_ref }}
           MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
-          # The BASE BRANCH, never merge_group.base_sha: in a batch that field is
-          # the previous queue entry, so a range from it covers only the last
-          # pull request.
+          # In a batch, merge_group.base_sha is the previous queue entry.
           MG_BASE_REF: ${{ github.event.merge_group.base_ref }}
         run: bash .github/scripts/review-gate-env.sh bash "${REVIEWER_ROOT}/.github/reviewer/merge-group-gate.sh"

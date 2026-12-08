@@ -1,10 +1,8 @@
 name: PR meta
 
-# One trigger fan-out for the cheap PR gates and reports, because a workflow per job
-# multiplies the runs on a capped runner pool. Each job's `if:` scopes it to its own events.
-# Every job runs on the UNPRIVILEGED pull_request trigger. The jobs that need a write token
-# for a fork live in pr-meta-privileged.yaml, because CodeQL judges a privileged trigger per file.
-# Concurrency is per job, with a group prefix per job, so the jobs never cancel each other.
+# The cheap PR jobs share one workflow, to save runs. Each job's `if:` selects its events.
+# Jobs that need a write token on a fork PR live in pr-meta-privileged.yaml.
+# Each job has its own concurrency group, so the jobs never cancel each other.
 
 on:
   pull_request:
@@ -14,8 +12,7 @@ permissions: {}
 
 jobs:
   # ── verify: PR description accuracy ──────────────────────────────────────
-  # On merge, Claude checks the PR title and body, the permanent record, against the final
-  # diff and corrects them when stale. Only merged same-repo PRs: a fork PR gets no secrets.
+  # On merge, Claude corrects a stale PR title and body. A fork PR gets no secrets.
   verify:
     name: Verify PR description accuracy
     if: >-
@@ -25,14 +22,10 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # GH_TOKEN authenticates the `gh` CLI that the prompt drives in the Claude step.
-    # The action authenticates only its own tools, not the shell's gh. A step-level env
-    # on a composite-action `uses:` step never reaches the inner steps, so this is job level.
+    # For the shell's `gh`. A step env on a composite `uses:` never reaches its inner steps.
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-    # pull-requests:write is the real privilege boundary — even a prompt-injected
-    # run can only edit this repo's PRs, not push code (contents:read) or reach
-    # issues/other scopes. id-token:write is for the action's OIDC auth.
+    # An injected prompt can only edit this repo's PRs. id-token is for OIDC.
     permissions:
       contents: read
       pull-requests: write
@@ -50,10 +43,7 @@ jobs:
       - name: Verify and correct the merged PR title/description
         uses: ./.github/actions/claude-run
         with:
-          # CLAUDE_CODE_OAUTH_TOKEN fills the LAST tier: it is the account an
-          # operator already has, so CI spends every token provisioned for CI
-          # first. A tier left unset is skipped, so a setup that configures only
-          # that one secret reaches it with no wasted attempt.
+          # The operator's own token is the last tier. An unset tier is skipped.
           oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK }}
           fallback_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_2 }}
           fallback_oauth_token_2: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_3 }}
@@ -86,9 +76,8 @@ jobs:
             change nothing other than this PR's title and body — do not push commits or post comments.
 
   # ── no-dropped-commits: history integrity ────────────────────────────────
-  # Catches a force-push, rebase or squash that DROPS a commit that the PR branch had.
-  # Only `synchronize` carries the before and after SHAs. So this informational guard
-  # cannot be a required check, because `opened` has no prior head.
+  # Catches a push that drops a commit of the PR branch. Only `synchronize` has
+  # the prior head, so this cannot be a required check.
   no-dropped-commits:
     name: No dropped commits on force-push
     if: github.event_name == 'pull_request' && github.event.action == 'synchronize'
@@ -100,12 +89,11 @@ jobs:
     permissions:
       contents: read
     steps:
-      # persist-credentials stays on (artipacked ignored): this job uploads no artifacts.
-      # The script needs the token to `git fetch` an orphaned pre-push SHA from a private repo.
+      # The script fetches an orphaned SHA with the token. This job uploads no artifacts.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
         with:
           fetch-depth: 0
-          # A private copy can refuse the lazy blob fetch, so it gets no filter.
+          # A private copy can refuse the lazy blob fetch.
           filter: "${{ !github.event.repository.private && 'blob:none' || '' }}"
       - name: Check the push dropped no prior commit
         env:
@@ -114,10 +102,8 @@ jobs:
         run: bash .github/scripts/check-history-integrity.sh "$BEFORE" "$AFTER"
 
   # ── report_render / report_comment: remerge diff report ──────────────────
-  # Posts each hand-authored merge-resolution delta as a sticky comment and a job summary.
-  # An "evil merge" hides there from a normal diff review. It is NOT a required check.
-  # SECURITY: rendering runs PR-head scripts, so report_render holds no write token. The
-  # comment job runs remerge-diff-comment.sh from a trusted ref and never runs PR code.
+  # Posts each hand-made merge resolution as a comment. Not a required check.
+  # SECURITY: report_render runs PR code with no write token. report_comment runs no PR code.
   report_render: # full-blobs-ok: in a blobless clone, git show --remerge-diff asks the server for an object its own re-merge made, and fails with "not our ref"
     name: Surface hand-authored merge-resolution deltas (render)
     if: >-
@@ -131,9 +117,7 @@ jobs:
       group: remerge-diff-${{ github.event.pull_request.head.repo.full_name }}-${{ github.head_ref }}-${{ (github.event_name == 'pull_request' && contains(fromJSON('["opened", "synchronize", "reopened"]'), github.event.action)) && 'shared' || format('inert-{0}', github.run_id) }}
       cancel-in-progress: true
     steps:
-      # The PR HEAD, not the merge ref: refs/pull/N/merge does not exist for a conflicted
-      # PR, and merge commits collect on conflicted PRs. Remerge needs both parents' trees,
-      # so the fetch takes the full history.
+      # The PR HEAD: a conflicted PR has no merge ref. Remerge needs the full history.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # frozen-head-ok: this ref: selects which commit to fetch. The run: step
@@ -143,9 +127,8 @@ jobs:
           persist-credentials: false
       - name: Render the report
         env:
-          # base.sha is the CURRENT base tip. After main moves past the fork point,
-          # `base..HEAD` aborts with exit 128. The compare API gives the true merge-base,
-          # with no base-branch fetch, as a commit that the checkout already contains.
+          # base.sha is the current base tip, so `base..HEAD` can exit 128.
+          # The compare API gives the true merge-base.
           GH_TOKEN: ${{ github.token }}
         run: |
           BASE_SHA="$(bash .github/scripts/precommit-range-base.sh | sed -n 's/^base=//p')"
@@ -178,9 +161,8 @@ jobs:
       group: remerge-diff-comment-${{ github.event.pull_request.head.repo.full_name }}-${{ github.head_ref }}-${{ (github.event_name == 'pull_request' && contains(fromJSON('["opened", "synchronize", "reopened"]'), github.event.action) && github.event.pull_request.head.repo.full_name == github.repository) && 'shared' || format('inert-{0}', github.run_id) }}
       cancel-in-progress: true
     steps:
-      # SECURITY: the DEFAULT branch, never the PR head or base.sha, because this job can write.
-      # A PR's base is any branch, so an author who opens a PR onto their own branch controls
-      # base.sha. Only same-repo PRs reach this job, and their authors can push branches.
+      # SECURITY: the DEFAULT branch, because this job can write. A PR author controls
+      # base.sha when the PR targets their own branch.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
