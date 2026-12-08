@@ -30,10 +30,9 @@ _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 
 @functools.lru_cache(maxsize=4096)
 def _pin_in_key(pin: str) -> re.Pattern[str]:
-    """PIN as it can appear in a cache key. A version or digest is a literal
-    token (`tool-2.7.0`). A variable name is a reference to a value the job
-    sets: `env.TOOL_VERSION`, `vars.…`, `matrix.…` or `inputs.…`. A bare word
-    in a key is text, so `version` in `deps-version-1` names no variable."""
+    """PIN as a cache key can hold it: a version or digest as a literal token
+    (`tool-2.7.0`), a variable name as `env.`, `vars.`, `matrix.` or `inputs.`
+    plus the name. A bare word such as `version` in `deps-version-1` is text."""
     if _IDENTIFIER.fullmatch(pin) and not _DIGEST_LITERAL.fullmatch(pin):
         return re.compile(rf"\b(?:env|vars|matrix|inputs)\.{re.escape(pin)}(?!\w)")
     return re.compile(rf"(?<![\w.])v?{re.escape(pin)}(?!\w|\.\w)")
@@ -54,9 +53,9 @@ def _shell_files(root: Path) -> tuple[str, ...]:
 
 @functools.lru_cache(maxsize=1024)
 def _hashed_assignments(root: Path, pattern: str) -> frozenset[str]:
-    """The variables the shell files a `hashFiles()` PATTERN matches assign. A
-    key that hashes the file that sets a pin names that pin, even when the
-    walk cannot tell which file a call like `source_pins "$1"` reads."""
+    """The variables that the shell files a `hashFiles()` PATTERN matches assign.
+    A key that hashes the file that sets a pin names that pin. This holds even
+    when the walk cannot tell which file `source_pins "$1"` reads."""
     names: set[str] = set()
     if not pattern or pattern.startswith(("/", "!")):
         return frozenset()
@@ -74,14 +73,10 @@ def _hashed_assignments(root: Path, pattern: str) -> frozenset[str]:
 
 @functools.lru_cache(maxsize=1024)
 def _assigned_literals(root: Path, name: str, files: frozenset[str]) -> frozenset[str]:
-    """The literal values that FILES, repo-relative shell files, assign NAME: the
-    assigned text, where it holds no expansion. FILES are the ones the fetch reads,
-    so only the value the download uses counts. A generated file such as
-    `tool-versions.sh` carries the value its source file holds, which is how a key
-    that hashes the source (`config/tool-pins/k3s.json`) names the pin.
-
-    A file the parser refuses gives no value, which leaves the fetch uncovered:
-    the safe direction."""
+    """The literal values (no expansion) that FILES assign NAME. FILES are the
+    shell files the fetch reads. A generated `tool-versions.sh` holds the value of
+    its source, so a key that hashes `config/tool-pins/k3s.json` names the pin.
+    A file the parser refuses gives no value and leaves the fetch uncovered."""
     values: set[str] = set()
     for rel in sorted(files):
         try:
@@ -98,7 +93,7 @@ def _assigned_literals(root: Path, name: str, files: frozenset[str]) -> frozense
 
 @functools.lru_cache(maxsize=4)
 def _repo_files(root: Path) -> tuple[tuple[str, Path], ...]:
-    """(repo-relative path, path) of every file under ROOT, `.git` left out."""
+    """(repo-relative path, path) of every file under ROOT except `.git`."""
     found = []
     for directory, subdirectories, names in os.walk(root):
         subdirectories[:] = sorted(d for d in subdirectories if d != ".git")
@@ -110,7 +105,7 @@ def _repo_files(root: Path) -> tuple[tuple[str, Path], ...]:
 
 @functools.lru_cache(maxsize=1024)
 def _hashed_text(root: Path, pattern: str) -> str:
-    """The text of every file under ROOT that a `hashFiles()` PATTERN matches."""
+    """The text of the files under ROOT that a `hashFiles()` PATTERN matches."""
     if not pattern or pattern.startswith(("/", "!")):
         return ""
     matcher = glob_to_regex(pattern)
@@ -140,11 +135,10 @@ def _fixed_head(path: str) -> tuple[list[str], bool]:
 
 
 def _may_hold(scope: CacheScope, fetch: Fetch) -> bool:
-    """True when a path of SCOPE can hold an output of FETCH. A computed part
-    can take any value, so only the leading parts the text fixes compare. An
-    installer writes where its own settings say, which the text does not show.
-    So an installer fetch, a fetch with no output the text can read, and a
-    cache with no path the text fixes compare as able to hold it."""
+    """True when a path of SCOPE can hold an output of FETCH. Only the leading
+    parts that the text fixes compare. An installer writes where its settings say.
+    So an installer, a fetch with no readable output, and a cache with no
+    fixed path can hold it."""
     if fetch.installer or fetch.output_names or not fetch.outputs or not scope.paths:
         return True
     for out in fetch.outputs:
@@ -169,10 +163,9 @@ def _holds(scope: CacheScope, fetch: Fetch) -> bool:
                 path.rstrip("/") + "/**"
             ).match(out):
                 return True
-    # A relative output in a directory the text does not fix: a cache path
-    # that ends in it, or in one of its leading directories, can hold it.
-    # `bin/tool` after a `cd` is held by `sub/bin`, but not by a bare `bin` or
-    # `bin/tool`, which name the directory the shell left.
+    # A cache path that ends in an unfixed relative output, or in one of the
+    # leading directories, can hold it. After a `cd`, `sub/bin` holds `bin/tool`.
+    # A bare `bin` names the directory that the shell left.
     return any(
         path.endswith("/" + head)
         for name in fetch.output_names
