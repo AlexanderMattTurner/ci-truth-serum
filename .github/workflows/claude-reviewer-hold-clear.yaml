@@ -1,26 +1,13 @@
 name: Claude reviewer-hold sweeper
 
-# Twice an hour, re-check every open pull request for the two pieces of reviewer
-# state that no workflow event re-checks:
-#   * the reviewer's hold — clear it once every reviewer thread is resolved;
-#   * the `Review findings resolved` status — post it again from the live state.
-# GitHub fires no workflow event when a review thread is resolved
-# (`pull_request_review_thread` is not a valid `on:` event). So a thread that a
-# person resolves with no push would leave a stale hold and a stale red status.
-#
-# The sweep script and both scripts it calls come from
-# AlexanderMattTurner/agent-review, cloned at the commit claude-review.yaml pins.
-# Each one reads the live thread and review state, so a sweep never approves
-# twice and never posts a verdict the state does not support.
-#
-# SECURITY — schedule and workflow_dispatch run from the DEFAULT branch with the
-# base repository's GITHUB_TOKEN. The job runs no pull-request code: it reads
-# thread and review state through the API, and it can only post a review or a
-# commit status.
+# On each open PR, clear the reviewer's hold when all its threads are resolved, and post the
+# `Review findings resolved` status again. No event fires when a thread is resolved.
+# The scripts come from agent-review at the commit that claude-review.yaml pins.
+# SECURITY: the job runs no PR code. It can only post a review or a commit status.
 
 on:
   schedule:
-    # Twice hourly, offset off the top of the hour to dodge the scheduler rush.
+    # Off the hour, when the scheduler is less busy.
     - cron: "23,53 * * * *"
   workflow_dispatch:
 
@@ -38,19 +25,14 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
-      # The only rung of the approval script's token ladder. GitHub refuses an
-      # approval from the Actions token, so the sweep clears a hold by
-      # dismissing it.
+      # GitHub refuses an approval from this token, so the sweep dismisses the hold.
       GH_TOKEN_ACTIONS: ${{ secrets.GITHUB_TOKEN }}
-      # The gate links its status back to the run that posted it.
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Check out the default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # agent-review-dir.sh reads the pin from claude-review.yaml, and
-          # review-gate-env.sh reads the skip set and the severity config.
           sparse-checkout: |
             .github/workflows/claude-review.yaml
             .github/scripts
@@ -64,9 +46,7 @@ jobs:
       - name: Sweep open PRs, clear any cleared hold, post the gate again
         env:
           REVIEWER_ROOT: ${{ steps.reviewer.outputs.dir }}
-        # The sweep reads the severity config from its own clone's `config/`,
-        # so this repository's copy replaces it there first. The clone is
-        # scratch space that nothing else reads.
+        # The sweep reads the severity config from its clone, so copy this repo's file there.
         run: |
           cp config/review-severities.json "${REVIEWER_ROOT}/config/review-severities.json"
           bash .github/scripts/review-gate-env.sh bash "${REVIEWER_ROOT}/.github/scripts/sweep-reviewer-holds.sh"

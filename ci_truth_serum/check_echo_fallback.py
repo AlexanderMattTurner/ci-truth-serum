@@ -2,8 +2,7 @@
 """Ban `|| echo "fallback"`, which turns a failure into a parseable string.
 
 `$(cmd || echo fallback)` hands the caller a well-formed value, as if the
-command succeeded. The check flags a `||` that `echo` or
-`printf` follows:
+command succeeded. The check flags `|| echo` and `|| printf`:
 - when a substitution captures the fallback and the script keeps it, tests it,
   runs it, or reads it as data;
 - as a bare statement, `cmd || echo oops`, where the echo is the whole recovery.

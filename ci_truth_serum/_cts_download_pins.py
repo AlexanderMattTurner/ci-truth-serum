@@ -59,12 +59,10 @@ _HASH_OUTPUT_PATH = frozenset(
 _COMPARE_OPERATORS = frozenset({"==", "=", "!="})
 
 # The short flags of curl and wget that take no value. Only these may come
-# before a value flag in one word: in `-Ttool.tgz` the letters after `-T`
-# are its value, so the word holds no `-o`.
+# before a value flag in one word. In `-Ttool.tgz`, `tool.tgz` is the value.
 _CURL_BARE = "fsSLkqvIiOjJgN46l0123nRpZ#GBaMV:"
 _WGET_BARE = "qvcNrkKmpbxSdF46EHLV"
-# curl's and wget's flags that name the file the download writes. A short flag
-# closes a cluster (`-fsSLo FILE`) or carries its value (`-o/tmp/t`, `-qO-`).
+# The flags that name the output file: `-fsSLo FILE`, `-o/tmp/t`, `-qO-`.
 _OUTPUT_FLAGS = {
     "curl": (re.compile(rf"^-[{_CURL_BARE}]*o(?P<value>.*)$"), "--output"),
     "wget": (re.compile(rf"^-[{_WGET_BARE}]*O(?P<value>.*)$"), "--output-document"),
@@ -77,16 +75,10 @@ _COMPUTED_WORDS = frozenset(
 
 
 class Fetch(NamedTuple):
-    """One download a step causes.
-
-    WHAT names it for the message. PINS are the words a cache key may carry to
-    name it: variable names, versions, digests. SOURCES are the repo-relative
-    files a `hashFiles()` key may hash to name it. OUTPUTS are the paths the
-    bytes land at, as far as the text fixes them. OUTPUT_NAMES are the
-    relative paths the bytes land at in a directory the text does not fix.
-    INSTALLER is the package manager that makes the fetch, empty for a
-    download. MOVING is True for an install from a moving index, which has
-    no pin."""
+    """One download. PINS: the words a cache key may carry to name it.
+    SOURCES: the files a `hashFiles()` key may hash. OUTPUTS: the fixed paths of
+    the bytes. OUTPUT_NAMES: relative paths in a directory that is not fixed.
+    INSTALLER: the package manager, or empty. MOVING: an install with no pin."""
 
     what: str
     pins: frozenset[str]
@@ -98,8 +90,7 @@ class Fetch(NamedTuple):
 
 
 def _callees(namespace: Namespace) -> dict[str, frozenset[str]]:
-    """Each function the namespace defines, mapped to the functions its body
-    may call."""
+    """Each function, mapped to the functions that its body may call."""
     defined = namespace.functions.keys()
     return {
         name: frozenset().union(*(_body_words(body) & defined for body, _ in bodies))
@@ -109,8 +100,7 @@ def _callees(namespace: Namespace) -> dict[str, frozenset[str]]:
 
 @functools.cache
 def _body_words(body: Node) -> frozenset[str]:
-    """The words the commands a function BODY runs may call a function by,
-    read once per body: a shared file's functions sit in many namespaces."""
+    """The words that may call a function in BODY. The cache serves shared files."""
     return frozenset(
         word for command in _executed(body) for word in callable_words(command)
     )
@@ -144,9 +134,7 @@ class _BodyTest(Protocol):
 def _functions_running(
     namespace: Namespace, callees: dict[str, frozenset[str]], runs: _BodyTest
 ) -> frozenset[str]:
-    """The functions with a body that RUNS accepts, directly or through
-    another such function. With `_body_downloads`,
-    `pinned_curl() { curl … "$url"; }` is one."""
+    """The functions with a body that RUNS accepts, directly or through a call."""
     seeds = {
         name
         for name, bodies in namespace.functions.items()
@@ -163,9 +151,7 @@ def _body_downloads(body: Node) -> bool:
 
 @functools.cache
 def _body_hashing(body: Node) -> tuple[bool, tuple[Node, ...]]:
-    """Whether a command the function BODY runs names a checksum tool, and
-    the commands whose program is an expansion, which only a namespace can
-    read. Read once per body."""
+    """Whether BODY names a checksum tool, and its commands with an expanded program."""
     named, expanded = False, []
     for command in _executed(body):
         args = command_arguments(command)
@@ -192,8 +178,7 @@ def _enclosing_function(node: Node) -> str | None:
 
 
 def _downloads(command: Node, downloaders: frozenset[str]) -> bool:
-    """True when COMMAND runs curl or wget, or calls a function DOWNLOADERS
-    names."""
+    """True when COMMAND runs curl or wget, or calls one of DOWNLOADERS."""
     return _runs_downloader(command) or not downloaders.isdisjoint(
         callable_words(command)
     )
@@ -201,8 +186,7 @@ def _downloads(command: Node, downloaders: frozenset[str]) -> bool:
 
 @functools.lru_cache(maxsize=65536)
 def _runs_downloader(command: Node) -> bool:
-    """True when COMMAND holds a curl or wget word at any position, so a
-    leading wrapper (`sudo curl …`, `retry wget …`) does not hide it."""
+    """True when COMMAND holds curl or wget anywhere, so `sudo curl` counts."""
     return any(program_name(word) in _DOWNLOADERS for word in tokens(command))
 
 
@@ -223,14 +207,12 @@ def _literals(text: str) -> set[str]:
 
 
 def _is_pin_name(name: str, value: str | None) -> bool:
-    """True when the variable NAME holds a pin: its name says so, or VALUE, its
-    fixed value, carries a version or digest."""
+    """True when NAME says pin, or its fixed VALUE holds a version or digest."""
     return bool(_PIN_NAME.search(name)) or bool(value and _literals(value))
 
 
 def _followed(nodes: list[Node], namespace: Namespace) -> set[str]:
-    """The variables NODES expand, and each variable an assignment of one of
-    them expands, to a fixed point."""
+    """The variables NODES expand, followed through their assignments."""
     names: set[str] = set()
     pending = [name for node in nodes for name in _expanded_names(node)]
     while pending:
@@ -244,10 +226,8 @@ def _followed(nodes: list[Node], namespace: Namespace) -> set[str]:
 
 
 def _pins_of(nodes: list[Node], namespace: Namespace, unit: Unit) -> set[str]:
-    """The words a cache key may carry to name what NODES pin: each version or
-    digest written in them, and each pin variable they expand. A variable
-    assigned from another one adds that one too, so `version="${TOOL_VERSION#v}"`
-    lets a key name `TOOL_VERSION`."""
+    """The versions, digests and pin variables in NODES that a cache key may carry.
+    `version="${TOOL_VERSION#v}"` also lets a key name `TOOL_VERSION`."""
     names = _followed(nodes, namespace)
     values = {name: namespace.variable(name, unit) for name in names}
     pins = {name for name, value in values.items() if _is_pin_name(name, value)}
@@ -260,9 +240,7 @@ def _pins_of(nodes: list[Node], namespace: Namespace, unit: Unit) -> set[str]:
 
 
 def _reads(value: Node | None) -> list[tuple[Node | None, list[Node]]]:
-    """Each command in VALUE with the words that may name a file it reads, its
-    arguments and its `<` targets. A `$(<f)` runs no command, so it pairs
-    None with its target."""
+    """Each command in VALUE with its arguments and `<` targets. `$(<f)` pairs None."""
     if value is None:
         return []
     found: list[tuple[Node | None, list[Node]]] = [
@@ -293,10 +271,8 @@ def _expansion_word(word: Node) -> Node | None:
 
 
 def _array_programs(word: Node, namespace: Namespace) -> set[str] | None:
-    """The programs a command word that expands one array may name:
-    `"${SHA_ARGV[@]}"` names `sha256sum` when each assignment of `SHA_ARGV` is
-    an array that starts with it. A `+=` only appends options, so it names no
-    program. None when the word is anything else."""
+    """The programs that an array word such as `"${SHA_ARGV[@]}"` names, or None.
+    Each assignment must start with the program. A `+=` only appends options."""
     word = _expansion_word(word)
     if word is None:
         return None
@@ -314,8 +290,7 @@ def _array_programs(word: Node, namespace: Namespace) -> set[str] | None:
 
 
 def _hashes_in(namespace: Namespace) -> _BodyTest:
-    """A `_BodyTest`: True when the function body runs a checksum tool, read
-    as `_runs_digest_tool` reads a command in NAMESPACE."""
+    """A `_BodyTest`: True when the body runs a checksum tool."""
 
     def test(body: Node) -> bool:
         named, expanded = _body_hashing(body)
@@ -332,8 +307,7 @@ def _names_digest_tool(command: Node) -> bool:
 
 
 def _runs_digest_tool(command: Node, namespace: Namespace) -> bool:
-    """True when COMMAND runs a checksum tool: by name, or through an array
-    that holds the tool and its options."""
+    """True when COMMAND runs a checksum tool by name or through an array."""
     if _names_digest_tool(command):
         return True
     args = command_arguments(command)
@@ -344,26 +318,19 @@ def _runs_digest_tool(command: Node, namespace: Namespace) -> bool:
 
 
 class _Floats:
-    """Asks whether a value comes from a download. A digest that the run
-    downloads (`want="$(curl …/latest/t.sha256)"`, `$(cat t.sha256)` after a
-    curl writes that file, or `$(gh api …)`) changes with the bytes it vouches
-    for, so a check against it pins nothing. A digest read from a committed
-    file (`want="$(pinned_sha256 kata)"`) is fixed by the tree, and stays a
-    pin. A variable is followed through each assignment it takes its value
-    from, so `sha="${line%% *}"` floats when `line` does. A variable that is
-    only an argument inside a substitution (`$(pinned_sha256 "$tool")`) is
-    no part of the value, so it is not followed."""
+    """Asks whether a value comes from a download, such as `$(curl …/t.sha256)`.
+    Such a digest changes with the bytes, so a check against it pins nothing.
+    A digest from a committed file stays a pin. Assignments are followed, but
+    an argument inside a substitution is no part of the value."""
 
     def __init__(self, namespace: Namespace, downloaders: frozenset[str]):
         self.namespace = namespace
         self.downloaders = downloaders
         # A command no walk runs (in a function nothing calls) reads nothing.
         self.units = {command.id: unit for command, unit in namespace.executed}
-        # Only curl and wget count: an argument of a downloader function
-        # (`fetch_verified kata …`) names a tool as often as a file. A name
-        # only the run decides matches by the variable that holds it
-        # (`-o "$sums"` and `grep x "$sums"`), and a positional parameter
-        # matches nothing, since `$2` in two functions is two values.
+        # Only curl and wget count, because a downloader function's argument
+        # often names a tool. A computed name matches by its variable (`"$sums"`).
+        # A positional parameter matches nothing: `$2` differs per function.
         self.downloaded = {
             name
             for name in _written_names(namespace.executed, namespace, frozenset())
@@ -393,8 +360,7 @@ class _Floats:
         )
 
     def _substitution_reads(self, substitution: Node, unit: Unit) -> bool:
-        """True when SUBSTITUTION reads a download: through a command it runs,
-        or as `$(<f)`, which runs none and reads F."""
+        """True when SUBSTITUTION reads a download, by a command or as `$(<f)`."""
         files = _substituted_files(substitution)
         return self._names_a_download(files, unit) or any(
             self._reads_a_download(command, owner)
@@ -403,15 +369,13 @@ class _Floats:
         )
 
     def _reads_a_download(self, command: Node, unit: Unit) -> bool:
-        """True when COMMAND downloads, asks a remote, or reads a file a
-        download writes."""
+        """True when COMMAND downloads, asks a remote, or reads a downloaded file."""
         if _downloads(command, self.downloaders) or _asks_a_remote(command):
             return True
         return self._names_a_download(_file_words(command, ("<",), "0"), unit)
 
     def _names_a_download(self, nodes: list[Node], unit: Unit) -> bool:
-        """True when one of NODES names a file a download writes. A URL names
-        no file on disk, though its last segment may match one."""
+        """True when one of NODES names a downloaded file. A URL names no file."""
         files = [
             node
             for node in nodes
@@ -421,12 +385,9 @@ class _Floats:
         return bool(names & self.downloaded)
 
     def feeds(self, checker: Node, scope: Node, unit: Unit) -> bool:
-        """True when the digests the `sha256sum -c` CHECKER reads come from a
-        download. SCOPE is the pipeline or redirected statement around it.
-        They do when the checksum file it names is one a download writes,
-        when a command that pipes into it reads a download, or when a printed
-        line or a here-string carries a value that floats. A printed line
-        names the file it checks too, so only its values are followed."""
+        """True when the digests that the `sha256sum -c` CHECKER reads in SCOPE float.
+        The checksum file, a command that pipes in, a printed line or a here-string
+        can carry them. Only the values of a printed line are followed."""
         if self._names_a_download(_file_words(checker, ("<",), "0"), unit):
             return True
         for command in iter_nodes(scope, "command"):
@@ -448,17 +409,15 @@ class _Floats:
 def _file_words(
     command: Node, operators: tuple[str, ...], descriptor: str
 ) -> list[Node]:
-    """COMMAND's argument words and the targets of its redirects with one of
-    OPERATORS on DESCRIPTOR: the words that may name a file it touches."""
+    """The arguments and redirect targets of COMMAND that may name a file."""
     return command_arguments(command)[1:] + _redirect_targets(
         command, operators, descriptor
     )
 
 
 def _output_words(command: Node) -> list[Node]:
-    """The words that name the file the curl or wget COMMAND writes: the value
-    after a separate output flag (`-o "$sums"`), and each stdout redirect
-    target. A value attached to its flag is never one whole variable."""
+    """The words after a separate output flag of COMMAND, and its stdout targets.
+    A value attached to its flag is never one whole variable."""
     words = tokens(command)
     program = next((p for w in words if (p := program_name(w)) in _OUTPUT_FLAGS), "")
     if not program:
@@ -474,8 +433,7 @@ def _output_words(command: Node) -> list[Node]:
 
 
 def _direct_names(node: Node) -> set[str]:
-    """The variables NODE expands outside every command substitution in it:
-    the ones its value is made of."""
+    """The variables NODE expands outside every command substitution."""
     names = set()
     for expansion in iter_nodes(node, "simple_expansion", "expansion"):
         between, parent = [], expansion.parent
@@ -488,8 +446,7 @@ def _direct_names(node: Node) -> set[str]:
 
 
 def _held_variables(nodes: list[Node]) -> set[str]:
-    """`$NAME` for each of NODES that is one whole named variable (`"$sums"`,
-    `${sums}`). Positional and special parameters are left out."""
+    """`$NAME` for each of NODES that is one whole named variable."""
     held = set()
     for node in nodes:
         if node.type == "string" and len(node.named_children) == 1:
@@ -505,18 +462,15 @@ def _held_variables(nodes: list[Node]) -> set[str]:
 
 
 def _asks_a_remote(command: Node) -> bool:
-    """True when COMMAND reads a remote: every `gh` subcommand asks GitHub,
-    and `git ls-remote` asks a remote which commit a ref names now."""
+    """True when COMMAND reads a remote: any `gh` command, or `git ls-remote`."""
     words = _launched(tokens(command))
     name = program_name(words[0] or "") if words else ""
     return name == "gh" or (name == "git" and "ls-remote" in words[1:])
 
 
 def _against_a_value(expression: Node, hashed: _NodeTest, floats: _NodeTest) -> bool:
-    """True when EXPRESSION compares, with `==`, `=` or `!=`, a side that
-    HASHED accepts against a fixed value. `!= ""` accepts every file a
-    checksum tool prints a line for, and a value that FLOATS changes with
-    the download, so neither is a digest check."""
+    """True when EXPRESSION compares a HASHED side with a fixed value.
+    Neither `!= ""` nor a value that FLOATS is a digest check."""
     operator = expression.child_by_field_name("operator")
     if operator is None or operator.type not in _COMPARE_OPERATORS:
         return False
@@ -531,8 +485,7 @@ def _against_a_value(expression: Node, hashed: _NodeTest, floats: _NodeTest) -> 
 
 
 def _compares(test: Node, name: str, floats: _NodeTest) -> bool:
-    """True when the `[[ ]]` or `[ ]` TEST compares the variable NAME with a
-    fixed value."""
+    """True when TEST compares the variable NAME with a fixed value."""
     return any(
         _against_a_value(expression, lambda side: name in _expanded_names(side), floats)
         for expression in iter_nodes(test, "binary_expression")
@@ -540,12 +493,9 @@ def _compares(test: Node, name: str, floats: _NodeTest) -> bool:
 
 
 def _comparison_scopes(command: Node, unit: Unit, floats: _NodeTest) -> list[Node]:
-    """The nodes that compare what the hashing COMMAND prints, with the node
-    that names its input file first. Two shapes count:
-    `[[ "$(sha256sum <f)" == "$want" ]]` comes back as its test, and
-    `got="$(sha256sum f)"` comes back as that assignment and each test that
-    compares `$got` and runs where the assignment runs: in the same function
-    body, or at the top level of the same file."""
+    """The nodes that compare the output of COMMAND, the input file's node first.
+    `[[ "$(sha256sum <f)" == "$want" ]]` gives its test. `got="$(sha256sum f)"`
+    gives the assignment, then each test of `$got` in the same body or file."""
     node, substituted = command, False
     while node.parent is not None and node.parent.type in _HASH_OUTPUT_PATH:
         node = node.parent
@@ -573,13 +523,9 @@ def _comparison_scopes(command: Node, unit: Unit, floats: _NodeTest) -> list[Nod
 def _digest_checks(
     namespace: Namespace, hashers: frozenset[str], floats: _Floats
 ) -> list[tuple[Node, Unit]]:
-    """The digest checks the namespace runs, each as the nodes that hold its
-    digest and its file name:
-      * a `sha256sum -c` style command, as the pipeline or redirected statement
-        around it, since the digest and the file name usually arrive on stdin;
-      * a comparison of what a checksum tool, or a function HASHERS names,
-        prints for a file with a value that does not FLOAT
-        (`_comparison_scopes` lists the two shapes)."""
+    """The digest checks, each as the nodes that hold its digest and file name.
+    A `sha256sum -c` check is its pipeline, because stdin carries both. A
+    comparison of a hash from a tool or HASHERS needs a value that does not FLOAT."""
     found = []
     for command, unit in namespace.executed:
         words = tokens(command)
@@ -602,11 +548,8 @@ def _digest_checks(
 
 
 def _checked_names(checks: list[tuple[Node, Unit]], namespace: Namespace) -> set[str]:
-    """The base names of the files the digest checks name, as far as the text
-    fixes them, from argument words, here-strings and stdin redirects:
-    `echo "$SHA  tool" | sha256sum -c -` names `tool`,
-    `sha256sum -c tool.tgz.sha256` names `tool.tgz` through its checksum file,
-    and `[[ "$(sha256sum <tool)" == "$SHA" ]]` names `tool`."""
+    """The base names of the files the checks name, in arguments, here-strings and
+    stdin. `sha256sum -c tool.tgz.sha256` names `tool.tgz` too."""
     names = set()
     for scope, unit in checks:
         nodes = [
@@ -650,13 +593,9 @@ def _spelled(
     following: frozenset[str] = frozenset(),
     unknown: str | None = None,
 ) -> str:
-    """NODE's value when the text fixes it. Otherwise its text after quote
-    removal. A variable with one assignment spells that assignment, so
-    `D="$HOME/bin"` makes `$D/tool` read `$HOME/bin/tool`. A loop variable
-    whose every item is a URL spells its first item. Any other expansion
-    is spelled `$NAME`, so one variable reads the same in an output flag and
-    in a here-string, or UNKNOWN when it is set. FOLLOWING holds the names
-    being spelled, to stop a cycle."""
+    """NODE's fixed value, else its unquoted text. A variable with one assignment
+    spells it. A loop over URLs spells its first item. Any other expansion is
+    `$NAME`, or UNKNOWN when it is set. FOLLOWING stops a cycle."""
     value = namespace.value(node, unit)
     if value is not None:
         return value
@@ -700,9 +639,7 @@ def _spelled(
 
 
 def _unset_default(expansion: Node) -> list[Node] | None:
-    """The parts of the default in `${X:-default}` or `${X-default}`, or None
-    for any other expansion. The shell uses the default when no file assigns X
-    and the step environment does not set it."""
+    """The parts of the default in `${X:-default}` or `${X-default}`, or None."""
     inner = expansion.children[1:-1]
     if (
         len(inner) < 2
@@ -719,9 +656,8 @@ _WRITE_OPERATORS = (">", ">>", ">|")
 def _redirect_targets(
     command: Node, operators: tuple[str, ...], descriptor: str
 ) -> list[Node]:
-    """The files COMMAND's redirects name, for each redirect with one of
-    OPERATORS on the stream DESCRIPTOR names (that number, or none written):
-    `<f` reads stdin ("0") and `>f` writes stdout ("1")."""
+    """The targets of the redirects of COMMAND with OPERATORS on DESCRIPTOR.
+    A redirect with no number written counts too."""
     parent = command.parent
     if parent is None or parent.type != "redirected_statement":
         return []
@@ -745,12 +681,8 @@ def _stdout_redirects(command: Node) -> set[str]:
 
 
 class _Shell(NamedTuple):
-    """What a namespace knows that every command in it shares: the functions
-    each function calls, its downloader functions, the functions whose own
-    body downloads a file and checks its digest, those functions with every
-    function that calls them, the pins its digest checks read (all of them,
-    and by the function whose body holds the check), and the base names of
-    the files those checks name."""
+    """The facts that every command in a namespace shares. VERIFIERS download and
+    check a digest in one body, and CHECKED_DOWNLOADERS adds their callers."""
 
     namespace: Namespace
     callees: dict[str, frozenset[str]]
@@ -765,10 +697,8 @@ class _Shell(NamedTuple):
 def _written_names(
     commands: list[tuple[Node, Unit]], namespace: Namespace, downloaders: frozenset[str]
 ) -> set[str]:
-    """The base names of the files the downloads among COMMANDS may write:
-    each argument word of a command that runs curl or wget or calls a
-    function DOWNLOADERS names, and each file its stdout goes to. They are
-    spelled as `_checked_names` spells a check's files, so the two compare."""
+    """The base names that the downloads in COMMANDS may write, in arguments or
+    stdout. They are spelled as `_checked_names` spells them, so the two compare."""
     return {
         name
         for command, unit in commands
@@ -801,10 +731,8 @@ def _shell_context(namespace: Namespace) -> _Shell:
             checked.setdefault(name, set()).update(
                 _checked_names([(node, unit)], namespace)
             )
-    # The check names a file that a download in the same body writes, so a
-    # check of some other file, in that body or a sibling, pins nothing. Every
-    # caller of such a function also downloads, so the closure stays inside
-    # DOWNLOADERS.
+    # The check must name a file that a download in the same body writes.
+    # Every caller also downloads, so the closure stays inside DOWNLOADERS.
     verifiers = frozenset(
         name
         for name, names in checked.items()
@@ -824,10 +752,8 @@ def _shell_context(namespace: Namespace) -> _Shell:
 
 
 def _digest_pinned(url: str, outputs: frozenset[str], shell: _Shell) -> bool:
-    """True when the namespace checks a digest that can be this download's: the
-    URL is an http(s) address, and a check names the file the download writes.
-    A download with no output the text can read (`curl … | jq`, or a call to a
-    downloader function that writes where its body decides) pins nothing."""
+    """True when URL is http(s) and a digest check names the download's file.
+    A download with no readable output, such as `curl … | jq`, pins nothing."""
     if not _URL.match(url):
         return False
     names = {posixpath.basename(output) for output in outputs}
@@ -835,9 +761,7 @@ def _digest_pinned(url: str, outputs: frozenset[str], shell: _Shell) -> bool:
 
 
 class _CheckedCall(NamedTuple):
-    """A command that calls a downloader function that checks a digest: the
-    checking functions it CALLS, the PINS its arguments carry, and the
-    function whose body holds it (None at the top level)."""
+    """A call of a checking downloader function. ENCLOSING is None at top level."""
 
     command: Node
     unit: Unit
@@ -847,9 +771,7 @@ class _CheckedCall(NamedTuple):
 
 
 class _CallChains:
-    """The checked calls of one namespace, indexed by each function they call
-    and by the function whose body holds them. CHECKING names the downloader
-    functions that check a digest."""
+    """The checked calls, indexed by callee and by holder. CHECKING: the checkers."""
 
     def __init__(self, calls: list[_CheckedCall], checking: frozenset[str]):
         self.checking = checking
@@ -863,8 +785,7 @@ class _CallChains:
         self._covered: dict[frozenset[str], bool] = {}
 
     def pinned_above(self, name: str | None) -> bool:
-        """True when a call of the checking function NAME, or of a checking
-        function that holds such a call, carries a pin."""
+        """True when a call of NAME, or of a checker above it, carries a pin."""
         if name not in self.checking:
             return False
         if name not in self._above:
@@ -876,9 +797,7 @@ class _CallChains:
         return self._above[name]
 
     def covered(self, call: _CheckedCall) -> bool:
-        """True when CALL names the pin of each download under it: it carries
-        a pin itself, or the functions it calls hold checked calls and every
-        one of them is covered."""
+        """True when CALL carries a pin, or each checked call under it is covered."""
         if call.pins:
             return True
         if call.called not in self._covered:
@@ -890,9 +809,8 @@ class _CallChains:
         return self._covered[call.called]
 
     def reports(self, call: _CheckedCall) -> bool:
-        """True when CALL is the site that reports its download: no call above
-        it names a pin, and it carries a pin itself, or it is the outermost
-        call and some download under it has no call that names a pin."""
+        """True when CALL reports its download. No call above it carries a pin. It
+        carries one, or it is outermost and a download under it lacks a pin."""
         if self.pinned_above(call.enclosing):
             return False
         if call.pins:

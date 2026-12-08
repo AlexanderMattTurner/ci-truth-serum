@@ -1,10 +1,7 @@
 name: Startup failure scan
 
-# Weekly sensor for a workflow file that the Actions loader rejects. GitHub creates a failed
-# run with zero jobs. So `on.workflow_run` notifiers have no job to name, an always() reporter
-# never runs, and a required check waits at `Expected — Waiting`. PyYAML parses the file, so
-# the lints miss it too. The scan reads the whole window of run history for each workflow.
-# Nothing can report this workflow's own startup failure, so review its changes with care.
+# Weekly: find a workflow that GitHub rejects, which makes a run with zero jobs and no alert.
+# Nothing reports this workflow's own startup failure, so review its changes with care.
 
 on:
   schedule:
@@ -12,8 +9,6 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # Keyed per ref so a dispatch during a scheduled run does not cancel a report
-  # that is already half-written.
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
@@ -27,7 +22,6 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      # The runs and jobs listings the scan reads.
       actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,15 +31,12 @@ jobs:
       - name: Setup base environment
         uses: ./.github/actions/setup-base-env
 
-      # The scan is a `uv run` console script, so the job must install uv.
       - name: Install uv
         uses: ./.github/actions/setup-uv
         with:
           install-python: "true"
 
-      # The report goes to the run summary whatever the verdict, and the exit
-      # status decides whether the run is red. Writing the summary first is what
-      # makes a red run explain itself without opening a log.
+      # The summary gets the report whatever the verdict.
       - name: Scan
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -69,7 +69,7 @@ def _names_sigkill(value: str) -> bool:
 
 
 def _is_duration(word: str) -> bool:
-    """True when WORD can be timeout's deadline: a literal or a computed value."""
+    """True when WORD can be timeout's deadline, literal or computed."""
     return bool(_DURATION.match(unquote(word)) or "$" in word or "`" in word)
 
 
@@ -104,7 +104,7 @@ def _read_short_options(words: list[str], index: int) -> tuple[bool, int]:
 
 def _read_bound(words: list[str]) -> _Bound:
     """The `timeout` call WORDS spell, WORDS being the tokens after its name.
-    Reading stops at the duration, as later words belong to the bounded command."""
+    Reading stops at the duration; later words are the bounded command."""
     escalates = False
     index = 0
     while index < len(words):
@@ -139,7 +139,7 @@ def _word_nodes(node: Node) -> list[Node]:
 
 def _soft_bounds(node: Node, needs_command: bool) -> list[Node]:
     """The `timeout` words in NODE whose call schedules no SIGKILL. NEEDS_COMMAND
-    demands a command word past the duration when `timeout` is not first."""
+    demands a command word after the duration."""
     words = _word_nodes(node)
     texts = [node_text(word) for word in words]
     hits = []

@@ -1,10 +1,7 @@
 name: Auto version bump and publish
 
-# On each push to the default branch, version-bump.sh decides a Conventional-Commits bump and
-# publishes to npm with OIDC provenance. A package.json with "private": true skips the release.
-# Adopt this only in a published repo with no publisher of its own. Two publishers race the
-# same bump, and the loser fails with an npm E404. template-sync lists it in opt-in-paths, so
-# the sync never introduces it, and a delete opts out.
+# version-bump.sh bumps the version and publishes to npm. "private": true skips it.
+# Use it only in a repo with no other publisher. template-sync treats it as opt-in.
 
 on:
   push:
@@ -16,7 +13,7 @@ concurrency:
 
 permissions:
   contents: write
-  # Required for npm OIDC trusted publishing (`pnpm publish --provenance`).
+  # npm OIDC publishing.
   id-token: write
 
 jobs:
@@ -26,36 +23,26 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        # Credentials stay persisted: version-bump.sh pushes the docs commit and the tag.
-        # On an unprotected default branch, GITHUB_TOKEN's `contents: write` can push.
-        # A ruleset with required checks rejects that push with GH013, and npm publishes with
-        # no tag, so the next run bumps again. Then set RELEASE_BYPASS_TOKEN to a bypass-actor
-        # PAT of THIS repo's owner. A PAT of another owner gets a 403, with the same result.
+        # The script pushes a commit and a tag. A ruleset rejects GITHUB_TOKEN (GH013):
+        # then set RELEASE_BYPASS_TOKEN to a bypass PAT of this repo's owner.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
         with:
-          # Need full history so `git describe`/`git log` can find the last tag.
+          # `git describe` needs the last tag.
           fetch-depth: 0
-          # A private copy can refuse the lazy blob fetch, so it gets no filter.
           filter: "${{ !github.event.repository.private && 'blob:none' || '' }}"
-          # Both rungs are credentials of this repo, so the push identity never crosses accounts.
           # token-fallback-ok: GITHUB_TOKEN is the correct default, not a degraded stand-in.
           token: ${{ secrets.RELEASE_BYPASS_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Setup base environment
         uses: ./.github/actions/setup-base-env
         with:
-          # Pin the publish runtime explicitly (npm OIDC trusted publishing needs
-          # a recent npm) and point it at the npm registry so provenance works.
+          # OIDC publishing needs a recent npm.
           node-version: 24
           registry-url: https://registry.npmjs.org
-          # uv, so .hooks/pre-push can run pre-commit over the `docs: release`
-          # commit this job pushes. Without it the hook refuses that push and the
-          # release publishes to npm with its CHANGELOG section stranded.
+          # .hooks/pre-push needs uv for the release commit.
           setup-python: true
 
       - name: Bump version and publish if commits warrant a release
-        # The changelog-prose call walks the claude-oauth-ladder.bash
-        # subscription tokens; there is no metered API-key rung.
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           CLAUDE_CODE_OAUTH_TOKEN_FALLBACK: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK }}

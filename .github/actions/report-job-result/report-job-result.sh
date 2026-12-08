@@ -1,20 +1,16 @@
 #!/usr/bin/env bash
-# Required-check reporter verdict: decide whether the reporting job passes.
+# Decide whether a required-check reporter job passes.
 #
-# Exit 0 (green) when the gated work job was skipped (decide=false) or succeeded, else
-# exit 1 (red). A `cancelled` decide or work result is benign ONLY when a newer push
-# superseded this run's commit. Branch protection then judges the new head. On the current
-# head, or when supersession is unknown, a cancelled result stays RED.
+# Exit 0 when the work job was skipped (decide=false) or succeeded, else exit 1.
+# A `cancelled` result passes ONLY when a newer push superseded this run's commit.
 #
-# Env (injected from the composite action's inputs + the github context):
+# Env (from the composite action's inputs and the github context):
 #   RUN, RESULT, DECIDE_RESULT, SKIP_MESSAGE, TREAT_SKIPPED_AS_SUCCESS — inputs.
 #   EVENT_NAME, COMMIT_SHA, REF_NAME, REPOSITORY, PR_HEAD_SHA, PR_HEAD_REF,
 #   PR_HEAD_REPO, GH_TOKEN — the run's commit/branch and a contents:read token.
 set -euo pipefail
 
-# The commit this run verified, and the branch whose tip to compare. For a pull_request this
-# is the PR head commit, because github.sha is the ephemeral merge commit. For other events it
-# is github.sha on github.ref_name.
+# For a pull_request, use the PR head, because github.sha is a temporary merge commit.
 case "${EVENT_NAME:-}" in
 pull_request | pull_request_target)
   run_sha="${PR_HEAD_SHA:-}"
@@ -28,8 +24,7 @@ pull_request | pull_request_target)
   ;;
 esac
 
-# Print the tip commit SHA of the branch under test. Return non-zero on ANY failure, so the
-# caller fails closed and never reads a lookup failure as supersession.
+# Print the branch tip SHA. Return non-zero on ANY failure, so the caller fails closed.
 fetch_tip_sha() {
   [[ -n "$tip_repo" && -n "$tip_branch" && -n "${GH_TOKEN:-}" ]] || return 1
   local api_url body
@@ -42,8 +37,6 @@ fetch_tip_sha() {
   printf '%s' "$body" | jq -er '.sha'
 }
 
-# Judge a `cancelled` result: exit 0 when a newer commit superseded this run's commit, else
-# exit 1. A still-current head, or an unknown tip, fails closed.
 resolve_cancelled() {
   local what="$1" tip
   if [[ -z "$run_sha" ]]; then
@@ -62,10 +55,8 @@ resolve_cancelled() {
   exit 1
 }
 
-# A crashed or cancelled decide job leaves `run` empty, and the skip branch below would read
-# that as GREEN. So judge a cancelled decide for supersession first. Only a clean 'success'
-# or 'skipped' decide goes on, and any other result is RED. An empty value means the caller
-# did not wire needs.<decide>.result.
+# A failed decide job leaves `run` empty, which the skip branch reads as GREEN. So only a
+# 'success' or 'skipped' decide continues. An empty value means needs.<decide>.result is unset.
 if [[ "${DECIDE_RESULT:-}" == "cancelled" ]]; then
   resolve_cancelled "decide gate"
 elif [[ "${DECIDE_RESULT:-}" != "success" && "${DECIDE_RESULT:-}" != "skipped" ]]; then

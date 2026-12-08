@@ -1,18 +1,9 @@
 name: Sync from Template
 
-# Syncs updates from the template repository: weekly, or from the "Run workflow" button.
-#
+# Merges the template weekly. Deletions never sync.
 # allow-workflow-ref: template-sync-reusable.yaml lives in the template repository.
-# That workflow holds the sync job and its scripts, so a stale local copy cannot break the sync.
-#
-# The sync merges local edits with the template, and asks @claude to resolve the conflicts left.
-# It never restores a file that this repo deleted, and never applies a deletion in the template.
-# After the template moves a file, delete the old local copy and repoint its users. Add
-# `.github/actions/**/*.test.mjs` to the `node --test` glob in package.json, or action tests never run.
-# Exclude a composite action as its directory. Exclude a file that this repo GENERATES, or the
-# merge and the generator revert each other each week.
-# SYNC_PATHS delivers no root file, such as package.json. Gate a synced step that needs one on
-# `hashFiles('<file>') != ''`, or the step fails in each repo that does not have the file.
+# Gate root-file steps on `hashFiles()`. Add `.github/actions/**/*.test.mjs` to package.json's
+# `node --test` glob, or action tests never run.
 
 on:
   workflow_dispatch:
@@ -26,17 +17,13 @@ on:
         default: false
         type: boolean
   schedule:
-    # Run weekly on Mondays at 9am UTC
     - cron: "0 9 * * 1"
 
 env:
-  # The sync reads this list from the TEMPLATE's copy of this file, so an edit here has no
-  # effect. Narrow it with exclude-paths below. The sync copies only files the template has.
-  # A FILE entry is a data file outside the synced directories that a synced script reads:
-  #   .github/tool-versions.sh                 <- .github/scripts/install-mergiraf.sh
-  #   .github/claude-cli-default               <- .github/scripts/install-claude-cli.sh
-  #   config/javascript/commitlint.config.js   <- .hooks/commit-msg
-  # A repo pins its own CLI version in .github/claude-cli/package.json, which never syncs.
+  # The sync reads the TEMPLATE's copy: edit exclude-paths. File entries feed:
+  #   .github/tool-versions.sh               <- install-mergiraf.sh
+  #   .github/claude-cli-default             <- install-claude-cli.sh
+  #   config/javascript/commitlint.config.js <- .hooks/commit-msg
   SYNC_PATHS: ".claude .hooks .github/actions .github/scripts .github/workflows .github/prompts .github/tool-versions.sh .github/claude-cli-default config/javascript/commitlint.config.js"
 
 concurrency:
@@ -48,17 +35,13 @@ permissions: {}
 jobs:
   sync:
     name: Sync from template
-    # The ceiling for the called jobs. A called job can request only what this
-    # job grants, and granting less ends the run in `startup_failure`.
+    # Less is `startup_failure`.
     permissions:
       contents: write
       pull-requests: write
-    # `@main` runs the template's current sync tooling. To review each change to that tooling,
-    # pin a commit SHA here and pass the same SHA as `template-ref`. A `uses:` line cannot
-    # read TEMPLATE_SYNC_ORG, so a fork that hosts its own template edits the owner here too.
-    uses: AlexanderMattTurner/claude-automation-template/.github/workflows/template-sync-reusable.yaml@main # zizmor: ignore[unpinned-uses] — the moving ref is the design (see above)
-    # The secrets are named one by one. `secrets: inherit` reaches no caller outside the
-    # template owner's organization or enterprise. It also gives the template every secret here.
+    # To review the tooling, pin a SHA here and in `template-ref`.
+    uses: AlexanderMattTurner/claude-automation-template/.github/workflows/template-sync-reusable.yaml@main # zizmor: ignore[unpinned-uses] — the moving ref is the design
+    # `secrets: inherit` fails outside the owner's org and leaks every secret.
     secrets:
       TEMPLATE_SYNC_TOKEN_ORG: ${{ secrets.TEMPLATE_SYNC_TOKEN_ORG }}
       CLAUDE_CODE_OAUTH_TOKEN_FALLBACK: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK }}
@@ -71,6 +54,8 @@ jobs:
       # The review and resolver files call AlexanderMattTurner/agent-review and
       # agent-resolve-merge-conflicts at pins that this repository moves.
       # So the template's copies of those files never apply here.
+      # Also exclude a file this repo GENERATES, or the merge and the generator undo each
+      # other every week.
       exclude-paths: >-
         .github/workflows/security-vulnerability-scan.yaml
         .github/prompts/security-vulnerability-scan.md

@@ -1,9 +1,8 @@
 name: Node tests
 
-# No paths filter: node-tests-passed is a required status check, so the workflow
-# must always fire and report — a path-gated required check hangs at
-# "Expected — Waiting" forever when a PR doesn't touch the filtered paths. The
-# test job no-ops when no test script is configured, so it stays cheap.
+# No paths filter: node-tests-passed is a required check, so the workflow must always report.
+# A path-gated required check hangs at "Expected — Waiting" on a PR outside its paths.
+# The test job does nothing when no test script is configured.
 on:
   push:
     branches: ["main"]

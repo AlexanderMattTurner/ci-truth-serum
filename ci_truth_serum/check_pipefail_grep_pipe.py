@@ -267,7 +267,7 @@ def _scan(text: str, root) -> list[int]:
         negated = stages[0].type == "negated_command"
         if not _status_read(pipeline, negated):
             continue
-        # Only the LAST stage decides the pipeline's answer.
+        # Only the LAST stage decides the answer.
         reader = stages[-1]
         if not _exits_before_draining(reader) or _producer_is_bounded(stages[-2]):
             continue

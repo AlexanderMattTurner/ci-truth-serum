@@ -1,15 +1,8 @@
-// Fold one Haiku thread-resolution run's cost into the reviewer's cost footnote.
-//
-// Reads the reviewer review's current body on stdin and this run's execution log
-// (EXECUTION_FILE); writes the updated body on stdout. It keeps a running tally
-// of follow-up Haiku cost in a hidden `haiku-cost` marker on the body, adds this
-// run to it, and recomputes the final "how many PRs fit in a Max 20x plan" line
-// from the combined reviewer + Haiku cost — so every Haiku run updates the same
-// footnote in place rather than posting a new comment.
-//
-// State lives in the body itself (two hidden markers), so no external store:
-//   <!-- review-cost usd=… -->   the reviewer's own cost (written by the reviewer)
-//   <!-- haiku-cost total=… runs=… -->   the follow-up tally this script maintains
+// Fold one Haiku thread-resolution run's cost into the reviewer's cost footnote, in place.
+// Stdin: the review body. EXECUTION_FILE: this run's log. Stdout: the updated body.
+// State lives in two hidden markers in the body:
+//   <!-- review-cost usd=… -->   the reviewer's own cost
+//   <!-- haiku-cost total=… runs=… -->   the follow-up tally that this script keeps
 import {
   readRunCost,
   formatDollars,
@@ -21,14 +14,12 @@ const chunks = [];
 for await (const chunk of process.stdin) chunks.push(chunk);
 const body = Buffer.concat(chunks).toString("utf8");
 
-// This run's cost (0 when the log is missing/unreadable — the run still counts).
+// A missing or unreadable log costs 0, but the run still counts.
 const { cost } = readRunCost();
 const thisCost =
   typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? cost : 0;
 
-// The reviewer's own cost: prefer the machine-readable marker, fall back to the
-// dollar figure in the visible "This review cost **$X**" line for a review posted
-// before the marker existed. 0 if neither is present.
+// The reviewer's cost: the marker, else the visible "This review cost **$X**" line, else 0.
 function reviewerCost() {
   const marked = body.match(/<!-- review-cost usd=([0-9]*\.?[0-9]+) -->/);
   if (marked) return Number.parseFloat(marked[1]);
@@ -36,7 +27,7 @@ function reviewerCost() {
   return text ? Number.parseFloat(text[1]) : 0;
 }
 
-// Prior follow-up tally from the haiku-cost marker (default 0 total / 0 runs).
+// The prior follow-up tally (0 when the marker is absent).
 const prior = body.match(
   /<!-- haiku-cost total=([0-9]*\.?[0-9]+) runs=([0-9]+) -->/,
 );
@@ -52,9 +43,7 @@ const haikuBlock =
   `<!-- haiku-cost total=${haikuTotal} runs=${runs} -->\n` +
   `<sub>🔁 Follow-up Haiku checks: **$${formatDollars(haikuTotal)}** across ${runs} run${runs === 1 ? "" : "s"}.</sub>`;
 
-// Strip the previous Haiku block and the previous plans line (each is rebuilt),
-// then append the fresh Haiku block and — as the final line — the recomputed
-// plans line. The reviewer's marker + cost line stay in place above.
+// Rebuild the Haiku block and the plans line. The plans line stays last.
 const stripped = body
   .replace(/\n*<!-- haiku-cost [^>]*-->\n<sub>🔁[^\n]*<\/sub>/g, "")
   .replace(/\n*<sub>📉[^\n]*<\/sub>/g, "")

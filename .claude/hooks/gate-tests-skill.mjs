@@ -1,30 +1,15 @@
 /**
- * PreToolUse reminder: editing a test file requires the `writing-tests` skill to
- * have been invoked in this session.
- *
- * The gate exists because the rule it enforces — CLAUDE.md's "invoke it whenever
- * you touch tests" — is one an agent misses precisely when it matters. Tests
- * usually arrive as a BYPRODUCT of some other task ("fix this bug"), a few lines
- * at a time in a file already open for another reason, so nothing in the session
- * ever presents itself as "I am writing tests now" and the trigger passes unread.
- *
- * A REMINDER, not a containment boundary. It checks that the Skill tool was
- * called, not that the tests that follow are any good, and it covers the two
- * file-writing tools. Deliberately out of scope, named so nobody reads this as
- * covering them: a heredoc or `sed -i` through Bash, an MCP filesystem writer, an
- * editor outside the session. Matching those means matching arbitrary programs,
- * and this is a nudge at the moment of writing rather than a wall around the
- * files. The deny text claims only what it covers.
+ * PreToolUse reminder: a test edit needs the `writing-tests` skill in this session.
+ * Tests often come as a side effect of another task. A reminder, not a boundary:
+ * Bash and MCP writes are out of scope.
  */
 import { createSkillGate } from "./lib-skill-gate.mjs";
 
-/** The skill whose invocation this reminder requires. */
+/** The skill this reminder requires. */
 export const REQUIRED_SKILL = "writing-tests";
 
 /**
- * What counts as a test file: each entry is a NAMING CONVENTION that this repo's suites use.
- * Each matches the path's tail per segment, so a prefix cannot defeat it, and `test_x.py`
- * never matches `pretest_x.py`. The test file iterates this SSOT list.
+ * The test-file naming conventions. Each matches whole path segments.
  * @type {ReadonlyArray<{name: string, re: RegExp}>}
  */
 export const TEST_FILE_PATTERNS = Object.freeze([
@@ -32,21 +17,14 @@ export const TEST_FILE_PATTERNS = Object.freeze([
   { name: "pytest module, suffix spelling", re: /(?:^|\/)[^/]*_test\.py$/ },
   { name: "node test module", re: /(?:^|\/)[^/]*\.test\.mjs$/ },
   { name: "pytest conftest", re: /(?:^|\/)conftest\.py$/ },
-  // tests/_helpers.py, tests/_fake_gh.py: the harness modules the suites import.
-  // A change here reaches every suite at once, which is more than any single
-  // test file does.
+  // The harness modules that every suite imports.
   { name: "test harness module", re: /(?:^|\/)tests\/_[^/]*\.py$/ },
 ]);
 
-/**
- * The tools that write a file's contents. `NotebookEdit` is deliberately absent:
- * no convention above names a `.ipynb`, and this repo tracks no notebooks, so
- * including it would advertise coverage the gate does not have.
- */
+/** No `NotebookEdit`: no convention names one. */
 const WRITE_TOOLS = new Set(["Write", "Edit"]);
 
 /**
- * Is this path one of the repo's test files?
  * @param {unknown} filePath @returns {boolean}
  */
 export function isTestFile(filePath) {
@@ -55,7 +33,6 @@ export function isTestFile(filePath) {
 }
 
 /**
- * Does this payload write a test file?
  * @param {any} payload @returns {boolean}
  */
 export function editsTestFile(payload) {
@@ -65,8 +42,7 @@ export function editsTestFile(payload) {
 }
 
 /**
- * The deny text. It names the step to take and nothing else: a message that also
- * names a way around the gate hands a workaround to the agent it just blocked.
+ * The deny text names only the next step, never a way around the gate.
  * @param {string} toolName @returns {string}
  */
 export function denyReason(toolName) {
@@ -80,7 +56,6 @@ export function denyReason(toolName) {
 }
 
 /**
- * A deny reason for this payload, or null to pass.
  * @type {(payload: any) => string|null}
  */
 export const judgeTestsSkill = createSkillGate({

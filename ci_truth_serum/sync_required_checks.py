@@ -13,9 +13,9 @@ Modes:
             non-zero on any drift WITHOUT mutating anything (PR-safe gate).
   (default) PUT the ruleset so its required checks equal the desired set.
 
-The mutation path needs a token (`GH_TOKEN` / `GITHUB_TOKEN`) with
-`administration: write` on the repo. It fails loud when the token is missing.
-It also fails loud when it finds no single writable branch ruleset.
+The apply mode needs a token (`GH_TOKEN` / `GITHUB_TOKEN`) with
+`administration: write` on the repo. It fails loud when the token is missing or
+when no single writable branch ruleset exists.
 """
 
 import argparse
@@ -45,9 +45,9 @@ WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 def github_request(method: str, url: str, token: str, body: dict | None = None) -> dict:
     """One authenticated GitHub REST call; returns the parsed JSON body ({} on 204).
 
-    An HTTP error exits with the method, the endpoint, the status and GitHub's
-    message. A WRITE that answers 403 or 404 also names the missing grant.
-    GitHub answers 404 for an admin endpoint that the token can read but not write.
+    An HTTP error exits with the method, endpoint, status and GitHub's message.
+    A WRITE that answers 403 or 404 also names the missing grant. GitHub answers
+    404 for an admin endpoint that the token can read but not write.
     """
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method)
@@ -101,8 +101,7 @@ def find_branch_ruleset(
         counts += f", {len(candidates)} left after matching the default branch"
     if len(candidates) == 1:
         return candidates[0]["id"]
-    # --ruleset-id names one of several candidates. It is no remedy when the
-    # count is zero: naming an organization-owned id re-creates the same 404.
+    # --ruleset-id cannot fix a zero count: an organization-owned id gets the same 404.
     if need_write and branch and not repo_owned:
         raise SystemExit(
             f"No writable branch ruleset on {repo}: {counts}. An "
@@ -167,9 +166,8 @@ def _find_checks_rule(ruleset: dict) -> dict | None:
 
 
 def _new_checks_rule() -> dict:
-    """A fresh, empty required_status_checks rule for a ruleset that has none.
-    GitHub requires `strict_required_status_checks_policy`. False lets a branch
-    merge when it is behind."""
+    """An empty required_status_checks rule. GitHub requires
+    `strict_required_status_checks_policy`; False lets a branch merge when behind."""
     return {
         "type": "required_status_checks",
         "parameters": {
@@ -180,8 +178,7 @@ def _new_checks_rule() -> dict:
 
 
 def current_contexts(rule: dict | None) -> list[str]:
-    """Sorted contexts the rule already requires; [] when the ruleset has no
-    required_status_checks rule yet."""
+    """Sorted contexts that RULE requires; [] when RULE is None."""
     if rule is None:
         return []
     checks = rule["parameters"]["required_status_checks"]
@@ -189,9 +186,8 @@ def current_contexts(rule: dict | None) -> list[str]:
 
 
 def _integration_id(rule: dict | None) -> int | None:
-    """The CI app id carried on existing checks, reused for newly-added contexts
-    so they bind to the same Actions integration rather than any provider. None
-    when the rule is absent or carries no bound checks."""
+    """The CI app id on the existing checks, or None. New contexts reuse it, so
+    they bind to the same Actions integration and not to any provider."""
     if rule is None:
         return None
     for check in rule["parameters"]["required_status_checks"]:
@@ -203,9 +199,8 @@ def _integration_id(rule: dict | None) -> int | None:
 def apply_contexts(
     repo: str, ruleset_id: int, ruleset: dict, want: list[str], token: str
 ) -> None:
-    """PUT the ruleset so its required_status_checks equal `want` exactly,
-    preserving every other rule and each check's integration binding. Creates
-    the required_status_checks rule when the ruleset doesn't already have one."""
+    """PUT the ruleset so its required checks equal `want` exactly. Every other
+    rule and the integration binding stay. Add the checks rule if it is absent."""
     rule = _find_checks_rule(ruleset)
     if rule is None:
         rule = _new_checks_rule()

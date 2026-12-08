@@ -75,8 +75,8 @@ def _redirect_lists(root: Node) -> Iterator[list[Node]]:
 
 
 def _exposed_open(nodes: list[Node]) -> Node | None:
-    """The first input redirect in NODES (in source order) that prints before
-    the list silences stderr, or None."""
+    """The first input redirect in NODES that prints before the list silences
+    stderr, or None."""
     streams = {"1": "", "2": ""}
     exposed = None
     for node in nodes:

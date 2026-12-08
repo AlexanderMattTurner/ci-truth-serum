@@ -1,28 +1,16 @@
 name: PR meta (privileged)
 
-# The two PR-bot jobs that need a WRITE-scoped token even from fork PRs:
-#   * cancel — cancel a closed PR's orphaned in-flight runs (actions: write).
-#   * label  — label open PRs that have merge conflicts (pull-requests/issues: write).
-# Both run on pull_request_target so the token is write-capable from forks, and
-# both run NO PR-authored code: each sparse-checks-out only the trusted BASE
-# repo's .github/scripts at the base ref with persist-credentials:false, so the
-# elevated token never touches fork content.
-#
-# These are kept in a SEPARATE file from the pr-meta gates on purpose: co-locating
-# a pull_request_target trigger with those gates would trip CodeQL's
-# untrusted-checkout-in-privileged-context query, which is file-scoped and cannot
-# see the per-job event gating.
-#
-# Concurrency is declared PER JOB (never workflow-level): each former workflow had
-# its own group with its own cancel-in-progress, and a shared static group would
-# make the jobs cancel each other.
+# The PR jobs that need a write token on a fork PR. Both run NO PR code: each checks out
+# only the base repo's .github/scripts, with no persisted credentials.
+# It is apart from pr-meta.yaml because CodeQL judges a privileged trigger per file.
+# Per-job concurrency: the jobs never cancel each other.
 
 on:
-  pull_request_target: # zizmor: ignore[dangerous-triggers] — base-only sparse checkouts, no PR code run; see cancel/label job headers
+  pull_request_target: # zizmor: ignore[dangerous-triggers] — see the header
     types: [opened, synchronize, reopened, closed]
   schedule:
     - cron: "23 */6 * * *"
-  # push-ungated: a push to main is the event that creates conflicts - every open PR needs re-checking (merge-conflict labeler)
+  # push-ungated: a push to main conflicts open PRs, so the labeler re-checks them.
   push:
     branches: [main]
   workflow_dispatch:
@@ -31,14 +19,8 @@ permissions: {}
 
 jobs:
   # ── cancel: orphaned runs on PR close ────────────────────────────────────
-  # SECURITY — pull_request_target is safe here because this job runs NO PR-authored
-  # code. The only checkout is a sparse checkout of the BASE repo's own
-  # .github/scripts at the trusted base ref (pull_request_target checks out the base,
-  # never the PR head — persist-credentials: false), so the fork's head tree is never
-  # fetched or executed. The script then calls `gh` against the Actions API with the
-  # base token, using GitHub-provided (unspoofable) head ref/SHA passed through the
-  # environment — never interpolated into a shell command. A fork PR therefore cannot
-  # influence anything beyond which of its OWN runs get cancelled.
+  # SECURITY: the head ref and SHA come from GitHub through env, never into shell text.
+  # A fork PR can only cancel its own runs.
   cancel:
     name: Cancel orphaned runs for the closed PR
     if: github.event_name == 'pull_request_target' && github.event.action == 'closed'
@@ -48,13 +30,9 @@ jobs:
       actions: write
       contents: read
     concurrency:
-      # Per-PR: a second close event (rare) queues behind the first rather than
-      # racing it. Static-but-per-PR key, and this is never a required check.
       group: cancel-superseded-pr-runs-${{ github.event.pull_request.number }}-${{ (github.event_name == 'pull_request_target' && github.event.action == 'closed') && 'shared' || format('inert-{0}', github.run_id) }}
       cancel-in-progress: false
     steps:
-      # Sparse-checkout only the base repo's own scripts (the trusted base ref for
-      # pull_request_target, never the PR head), so cancel-pr-runs.sh is present.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/scripts
@@ -69,13 +47,7 @@ jobs:
         run: bash .github/scripts/cancel-pr-runs.sh
 
   # ── label: merge-conflict labeler ────────────────────────────────────────
-  # pull_request_target (not pull_request) so the label write has a write-scoped
-  # token even from forks; it checks out only base-repo `.github/scripts` with no
-  # persisted credentials and runs no PR-authored code, so the elevated token
-  # touches nothing the PR controls. Fires on schedule (6-hourly backstop for
-  # lazily-computed UNKNOWN mergeability), push to main (the base moved → every
-  # open PR can flip), pull_request_target open/sync/reopen (one PR moved), and
-  # workflow_dispatch. NOT a required status check: purely advisory labeling.
+  # Not a required check. The schedule catches a PR whose mergeability was still UNKNOWN.
   label:
     name: Label open PRs that have merge conflicts
     if: >-
@@ -91,14 +63,9 @@ jobs:
       pull-requests: write
       issues: write # PR labels ride the issues API
     concurrency:
-      # Per-PR for PR events (pull_request_target's github.ref is the base ref
-      # refs/heads/main, so keying on it alone would drop every scoped PR sync into
-      # the same group as the push/schedule full scans and cancel them). push and
-      # schedule carry no pull_request payload → fall back to github.ref, so
-      # redundant full scans of the same base still supersede each other.
-      # collapsing-group-ok: that supersession is the point on a scheduled run — two
-      # scheduled full scans read the same base, so the newer one replaces the
-      # older rather than cancelling unrelated work.
+      # Per PR for a PR event, where github.ref is the base ref. A key of github.ref alone
+      # would put each PR sync in the full scans' group and cancel it.
+      # collapsing-group-ok: two full scans read the same base, so the newer one wins.
       group: merge-conflict-labeler-${{ github.event.pull_request.number || github.ref }}-${{ (github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request_target' && contains(fromJSON('["opened", "synchronize", "reopened"]'), github.event.action))) && 'shared' || format('inert-{0}', github.run_id) }}
       cancel-in-progress: true
     steps:
@@ -110,10 +77,8 @@ jobs:
             .github/workflows/auto-resolve-conflicts.yaml
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      # The labeler ships WITH the resolver it triggers, so no repository keeps a
-      # copy of it to drift from the label the resolver reads. The clone is
-      # pinned to the commit auto-resolve-conflicts.yaml calls, never a moving
-      # branch whose owner could change what runs beside this write token.
+      # The labeler ships with the resolver, cloned at auto-resolve-conflicts.yaml's pin,
+      # never a moving branch whose owner could change what runs beside this write token.
       - name: Check out the resolver that provides the labeler
         id: resolver
         env:
@@ -125,12 +90,9 @@ jobs:
           RESOLVER_DIR: ${{ steps.resolver.outputs.dir }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          # Present only on a PR event → the script syncs that one PR; empty on
-          # push/schedule/dispatch → it scans every open PR.
+          # Empty off a PR event, so the script scans every open PR.
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          # Reactive events poll harder to wait out GitHub's lazy UNKNOWN: a
-          # single PR is cheap to re-query, a base push invalidates many PRs at
-          # once, and the cron is only a backstop that the next event supersedes.
+          # More passes wait out GitHub's lazy UNKNOWN.
           MAX_PASSES: >-
             ${{ github.event_name == 'pull_request_target' && '6'
              || github.event_name == 'push' && '4'

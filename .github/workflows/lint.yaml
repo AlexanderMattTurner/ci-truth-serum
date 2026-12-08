@@ -1,9 +1,7 @@
 name: Lint
 
-# No paths filter: lint-passed is a required status check, so the workflow must
-# always fire and report — a path-gated required check hangs at
-# "Expected — Waiting" forever when a PR doesn't touch the filtered paths. The
-# lint job no-ops when no lint/check script is configured, so it stays cheap.
+# No paths filter: lint-passed is a required check, so the workflow must always report.
+# A path-gated required check hangs at "Expected — Waiting" on a PR outside the paths.
 on:
   push:
     branches: ["main"]

@@ -1,17 +1,12 @@
 #!/usr/bin/env bash
-# manage-release-failure-issue.sh <open|resolve> — keep ONE tracking issue in sync
-# with whether the automated release run is currently failing, so a broken release
-# pipeline is a durable, visible signal instead of a red scheduled run nobody sees.
+# manage-release-failure-issue.sh <open|resolve> — keep ONE tracking issue open while
+# the automated release run fails, so a broken release pipeline stays visible.
 #
-#   open     the release run failed — open a tracking issue, or comment on the
-#            existing open one (never spawn duplicates).
-#   resolve  the release run succeeded — close any open tracking issue, so its
-#            open/closed state tracks the pipeline's actual health.
+#   open     the run failed: open the tracking issue, or comment on the open one.
+#   resolve  the run succeeded: close any open tracking issue.
 #
-# Idempotent via a hidden body marker: at most one open tracking issue exists at a
-# time, and a recurrence adds a comment rather than a second issue. Needs GH_TOKEN
-# with issues:write. No-op outside CI or without a repo slug / token, so a local or
-# fork run never touches issues.
+# A hidden body marker keeps one issue at most. Needs GH_TOKEN with issues:write.
+# It does nothing outside CI or without a repo slug or token.
 set -euo pipefail
 
 mode="${1:?usage: manage-release-failure-issue.sh <open|resolve>}"
@@ -21,8 +16,7 @@ repo="${GITHUB_REPOSITORY:-}"
 [[ -n "$repo" ]] || exit 0
 [[ -n "${GH_TOKEN:-}" ]] || exit 0
 
-# The marker lives in the body (not the title) so a maintainer renaming the issue
-# cannot make the next run spawn a duplicate.
+# The marker is in the body, so a renamed issue does not cause a duplicate.
 MARKER="<!-- release-readiness-failure-tracker -->"
 TITLE="Automated release run is failing"
 RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/$repo/actions/runs/${GITHUB_RUN_ID:-0}"
@@ -32,16 +26,12 @@ find_open_issue() {
   gh issue list --state open --search "$MARKER in:body" --json number --jq '.[0].number // empty'
 }
 
-# The actual failure reason, extracted from the run log the workflow tee'd to
-# RELEASE_LOG, so the issue names what really broke (a 403 push credential, a
-# rejected API key, an exhausted usage cap, …) instead of guessing one cause. The
-# script already prints these on distinct, distinctive lines; take the last few.
+# The last error lines of the run log in RELEASE_LOG name the real cause.
 failure_reason() {
   local log="${RELEASE_LOG:-}" pat='^(Error:|API error:|Claude API call failed)'
   [[ -n "$log" && -r "$log" ]] || return 0
-  # No matching line is a valid "no reason found". grep exits 1 on no match, and under set -e
-  # that would abort the caller's reason=$(failure_reason) BEFORE the issue exists. A git push
-  # 403, for example, prints only remote:/fatal: lines. -q makes a no-match an empty reason.
+  # A log with no match (a git push 403 prints only remote:/fatal: lines) gives an
+  # empty reason. A bare grep exits 1 there, and set -e aborts before the issue exists.
   grep -qE "$pat" "$log" && grep -E "$pat" "$log" | tail -5
   return 0
 }

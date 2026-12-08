@@ -1,24 +1,15 @@
 // Promote the `## Unreleased` block in CHANGELOG.md to a dated version section.
 //
-// Invoked from `.github/scripts/version-bump.sh` after a successful
-// `pnpm publish`. Reads the drafted release notes from environment variables so
-// commit-message content is never interpolated into a shell heredoc:
+// version-bump.sh calls it after `pnpm publish`. The release notes come from
+// environment variables, so commit text never enters a shell heredoc:
 //
 //   NEW_VERSION        — the semver string, e.g. "1.2.3"
 //   RELEASE_DATE       — "YYYY-MM-DD" in UTC
 //   CHANGELOG_SECTION  — markdown body for the new dated section
 //
-// Behavior:
-// - Writes diagnostics to stderr, successes to stdout.
-// - Unexpected errors are logged and the process still exits 0. `pnpm publish`
-//   has already succeeded by this point, and a CHANGELOG failure must not abort
-//   the surrounding bash script (which still needs to create and push the git
-//   tag).
-// - File write is atomic (temp file + rename) so a crash mid-write leaves the
-//   original CHANGELOG intact.
-//
-// Self-contained on purpose (node builtins only): the release workflow may run
-// a trusted copy of this file, which only works if it imports nothing in-repo.
+// An error is logged and the exit is still 0, so the caller still pushes the tag.
+// The script imports node builtins only: the release workflow may run a trusted
+// copy of this file.
 
 import { writeFileSync, readFileSync, renameSync } from "node:fs";
 import { dirname, basename, join } from "node:path";
@@ -33,8 +24,7 @@ function warn(message) {
 }
 
 /**
- * Write `contents` to `path` atomically: write a sibling temp file, then rename
- * it over the target. A crash mid-write leaves the original file intact.
+ * Write `contents` to `path` atomically through a temp file and a rename.
  * @param {string} path
  * @param {string} contents
  */
@@ -66,9 +56,8 @@ function readEnv() {
 }
 
 /**
- * Strip a leading "## [vX.Y.Z]" heading the model may have emitted despite
- * being told "body only", then trim trailing whitespace. Returns the empty
- * string if nothing substantive is left.
+ * Strip a leading "## [vX.Y.Z]" heading that the model can emit, and trim
+ * trailing whitespace. The result can be empty.
  * @param {string} raw
  * @returns {string}
  */
@@ -77,9 +66,8 @@ function normalizeBody(raw) {
 }
 
 /**
- * Locate the `## Unreleased` block and return the text before it and the text
- * after it (starting at the next `## ` heading). Returns null if there is no
- * Unreleased heading.
+ * Return the text before the `## Unreleased` block and the text from the next
+ * `## ` heading on. Returns null with no Unreleased heading.
  * @param {string} source
  * @returns {{before: string, afterBlock: string} | null}
  */
@@ -129,9 +117,7 @@ function promoteUnreleased() {
 try {
   promoteUnreleased();
 } catch (err) {
-  // Exit 0 deliberately: pnpm publish has already succeeded at this point in
-  // the release flow; a CHANGELOG hiccup must not abort the surrounding bash
-  // script and skip the tag push.
+  // Exit 0: pnpm publish already succeeded, and the caller must push the tag.
   warn(
     `failed: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`,
   );

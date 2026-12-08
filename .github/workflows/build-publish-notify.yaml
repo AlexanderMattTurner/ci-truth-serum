@@ -1,23 +1,18 @@
 name: Build/publish failure notify
 
-# Send an ntfy phone notification when a build or publish workflow fails outside a PR, where
-# nobody would see it. `workflows:` binds by workflow NAME, so each repo lists its own
-# publishers; a release workflow with another name notifies nobody. GH_NTFY_SUBJECT opts in,
-# and GH_NTFY_URL picks a self-hosted server. SECURITY: the job checks out only its own
-# default-branch action dir, with no credentials, and runs no repo code.
+# Send an ntfy alert when a publish fails outside a PR. `workflows:` binds by NAME, so list
+# each publisher. GH_NTFY_SUBJECT opts in. The job runs no repo code.
 on: # zizmor: ignore[dangerous-triggers]
   workflow_run:
     types: [completed]
-    # Both watched workflows publish from the default branch, so another branch is a manual
-    # dispatch that its author watches. Without the filter, each completion on each branch
-    # starts a run that does nothing: see check-workflow-run-branch-filter.
+    # Both publishers run on the default branch: see check-workflow-run-branch-filter.
     branches: [main, master]
     workflows:
       - Auto version bump and publish
       - Release canary
 
 concurrency:
-  # Keyed per triggering workflow, so alerts never queue; never cancel, or an alert drops.
+  # Never cancel, or an alert drops.
   group: ${{ github.workflow }}-${{ github.event.workflow_run.name }}
   cancel-in-progress: false
 
@@ -27,9 +22,7 @@ permissions:
 jobs:
   notify:
     name: Notify on build/publish failure
-    # The conclusion set is the whole terminal-red set
-    # check-conclusion-coverage declares: a publish that times out, or that
-    # GitHub never started, is as red as one that failed.
+    # The full red set that check-conclusion-coverage declares.
     if: >-
       contains(fromJSON('["failure","timed_out","startup_failure","action_required"]'),
       github.event.workflow_run.conclusion) &&
@@ -37,7 +30,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      # workflow_run always runs from the default branch, so this fetches the vetted action.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/actions/notify-ntfy
@@ -46,8 +38,7 @@ jobs:
       - name: Notify ntfy
         uses: ./.github/actions/notify-ntfy
         with:
-          # 4 (high), not the default 5 (max), which bypasses do-not-disturb. A failed
-          # publish breaks nothing that shipped, so it can wait for the morning.
+          # Not 5, which bypasses do-not-disturb.
           priority: "4"
           topic: ${{ secrets.GH_NTFY_SUBJECT }}
           base-url: ${{ secrets.GH_NTFY_URL }}

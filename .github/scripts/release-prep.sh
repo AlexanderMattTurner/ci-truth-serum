@@ -1,28 +1,19 @@
 #!/usr/bin/env bash
-# Pre-merge release prep. When a PR is labeled `release`, classify the pending
-# changelog.d/ fragments as a conservative semver bump (patch or minor — never
-# major), then bump package.json and roll the assembled CHANGELOG on the PR branch
-# and push that commit. Because the bump rides in on the PR, main's latest commit
-# stays the real merge/squash commit — no post-merge release commit, no
-# force-push. The matching vX.Y.Z tag is created post-merge by tag-release.sh.
+# Pre-merge release prep for a PR labeled `release`. Classify the pending
+# changelog.d/ fragments as a patch or minor bump, never major. Bump package.json,
+# roll the CHANGELOG, and push that commit to the PR branch. main's latest commit
+# then stays the merge commit. tag-release.sh creates the vX.Y.Z tag after merge.
 #
-# Conservative by design:
-#   * Bumps only when there are pending changelog.d/ fragments to release.
-#   * Never bumps major automatically; a breaking release stays a human decision.
-#   * Idempotent: re-labeling a PR whose package.json already moved past the base
-#     version is a no-op, so the CHANGELOG is never double-rolled.
+# A PR whose package.json already moved past the base version is a no-op.
 set -euo pipefail
-# The workflow runs a copy of this script from $RUNNER_TEMP, so a PR cannot alter the trusted
-# base-branch logic. So the repo root comes from the working directory. The libraries come
-# from the trusted base copies in $RETRY_LIB and $MODEL_CALL_LIB, and the in-tree path is
-# only a bootstrap for the PR that first adds them.
+# The workflow runs a trusted base copy from $RUNNER_TEMP, so the repo root is the working
+# directory. $RETRY_LIB and $MODEL_CALL_LIB are base copies; the in-tree path is a bootstrap.
 # shellcheck source=lib/retry.bash disable=SC1091
 source "${RETRY_LIB:-$(git rev-parse --show-toplevel)/.github/scripts/lib/retry.bash}"
 # shellcheck source=../../bin/lib/release-model-call.bash disable=SC1091
 source "${MODEL_CALL_LIB:-$(git rev-parse --show-toplevel)/bin/lib/release-model-call.bash}"
 
-# The model credentials have no guard here: anthropic_call walks its own ladder. An exhausted
-# ladder fails this script loudly, because a mechanical bump would land unreviewed.
+# anthropic_call walks its own credential ladder. An exhausted ladder fails this script.
 : "${BASE_REF:?BASE_REF (the PR base branch) is not set.}"
 : "${HEAD_REF:?HEAD_REF (the PR head branch) is not set.}"
 
@@ -31,16 +22,14 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 read_version() { node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0, "utf8")).version)'; }
 
-# Strip control chars and cap the length before the model sees the changelog section, which
-# is untrusted text. Truncate with parameter expansion, NOT `| head -c`: under pipefail,
-# SIGPIPE fails the pipeline when the fragments exceed 4 KB.
+# The changelog section is untrusted: strip control chars and cap the length. `| head -c`
+# would fail with SIGPIPE under pipefail past 4 KB.
 sanitize_changelog_section() {
   local text
   text=$(printf '%s' "$1" | tr -cd '[:print:]\n')
   printf '%s' "${text:0:4000}"
 }
 
-# Baseline = the released version on the PR's base branch.
 timeout --kill-after=15 60 git fetch --quiet origin "$BASE_REF"
 BASE_VERSION=$(git show FETCH_HEAD:package.json | read_version)
 CURRENT_VERSION=$(read_version <package.json)
@@ -52,20 +41,15 @@ for v in "$BASE_VERSION" "$CURRENT_VERSION"; do
   fi
 done
 
-# Idempotency: a branch already bumped past base needs no second roll.
 if [[ "$CURRENT_VERSION" != "$BASE_VERSION" ]]; then
   echo "package.json already bumped on this branch ($CURRENT_VERSION, base $BASE_VERSION). Nothing to do."
   exit 0
 fi
 echo "Base version: $BASE_VERSION"
 
-# The release signal is the set of pending changelog.d/ fragments: the assembler
-# renders them to the same markdown that will land in the version block (empty
-# output = nothing pending). Run the trusted base-branch copy the workflow stages
-# in $ASSEMBLE_CHANGELOG, falling back to the in-tree path only to bootstrap the
-# very PR that first adds the script (base has no copy yet).
+# The assembler renders the pending fragments; empty output means nothing to release.
+# Run the base copy in $ASSEMBLE_CHANGELOG; the in-tree path is a bootstrap.
 ASSEMBLE_CHANGELOG="${ASSEMBLE_CHANGELOG:-scripts/assemble-changelog.mjs}"
-# The version setter is staged from the base branch the same way as the assembler.
 SET_PACKAGE_VERSION="${SET_PACKAGE_VERSION:-.github/scripts/set-package-version.mjs}"
 UNRELEASED=$(node "$ASSEMBLE_CHANGELOG" --draft)
 
@@ -147,8 +131,7 @@ case "$BUMP" in
 minor) NEW_VERSION="${MAJOR}.$((MINOR + 1)).0" ;;
 patch) NEW_VERSION="${MAJOR}.${MINOR}.$((PATCH_NUM + 1))" ;;
 *)
-  # Unreachable after the guard above, but a silent fallthrough here would
-  # leave NEW_VERSION empty and let the release continue on garbage.
+  # Unreachable, but a fallthrough would leave NEW_VERSION empty.
   echo "Error: unhandled bump type: $BUMP" >&2
   exit 1
   ;;
@@ -157,37 +140,29 @@ echo "New version: $NEW_VERSION"
 
 RELEASE_DATE=$(date -u +%Y-%m-%d)
 
-# Bump package.json (matching prettier's 2-space + trailing newline).
+# Match prettier: 2-space indent and a trailing newline.
 NEW_VERSION="$NEW_VERSION" node "$SET_PACKAGE_VERSION" package.json
 
-# Point the README's `rev:` pins at the tag this release will cut. The pins are
-# a consumer's copy-paste config, so a bump that leaves them behind ships a
-# README whose rev does not resolve; tests/cts/test_readme_rev.py fails the
-# release for exactly that.
+# Point the README's `rev:` pins at the new tag; tests/cts/test_readme_rev.py checks them.
 PIN_README_REV="${PIN_README_REV:-scripts/pin-readme-rev.mjs}"
 node "$PIN_README_REV" "$NEW_VERSION"
 
-# Roll the CHANGELOG: assemble the pending changelog.d/ fragments into a new
-# "## [version] - date" section below the release marker and delete the consumed
-# fragments. "## Unreleased" stays an empty static header above the marker.
+# Roll the fragments into a "## [version] - date" section below the release marker.
+# "## Unreleased" stays an empty header above the marker.
 node "$ASSEMBLE_CHANGELOG" --release "$NEW_VERSION" --date "$RELEASE_DATE"
 echo "Bumped package.json and rolled CHANGELOG to $NEW_VERSION"
 
 git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-# `git add changelog.d` stages the fragment deletions alongside the edits.
 git add -A -- package.json CHANGELOG.md changelog.d
-# README.md is staged only when it exists: `git add` exits 128 on a pathspec
-# that matches nothing, and a downstream repo without the file must still
-# release (the pinner treats it as a no-op for the same reason).
+# `git add` exits 128 on a missing path, and a repo with no README.md must still release.
 if [[ -f README.md ]]; then
   git add -A -- README.md
 fi
 git commit -m "chore(release): v$NEW_VERSION"
 
-# Push the bump to the PR head branch (ordinary push, no force). Retried with
-# backoff; a failure fails the job loudly.
+# Push to the PR head branch with no force. A failure after the retries fails the job.
 if ! retry_cmd 4 2 timeout --kill-after=15 60 git push origin "HEAD:$HEAD_REF"; then
   echo "Error: failed to push release bump to $HEAD_REF after 4 attempts" >&2
   exit 1

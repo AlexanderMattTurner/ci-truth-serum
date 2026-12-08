@@ -1,7 +1,6 @@
 name: Hook lifecycle
 
-# Runs the full Claude hook lifecycle (session setup -> pre-commit -> pre-push) on a clean
-# checkout. CI then catches a broken hook before a session meets it.
+# Runs the hook lifecycle on a clean checkout, to catch a broken hook.
 
 on:
   push:
@@ -16,8 +15,6 @@ permissions:
   contents: read
 
 jobs:
-  # Path gate: runs unconditionally so the hook-lifecycle-passed reporter always
-  # reports, then opens only when hook/setup/dependency sources change on a PR.
   decide:
     permissions:
       contents: read # the reusable gate checks out the tree
@@ -25,18 +22,13 @@ jobs:
       actions: read # its memo shadow lists this workflow's past runs (needed in a private fork)
     uses: ./.github/workflows/decide-reusable.yaml
     with:
-      # The decide job DERIVES most of the watched set from the entry point below. The regex
-      # holds what the derivation cannot see: unnamed tool inputs, a script behind a variable,
-      # and the YAML composite actions. It also holds this repo's ci_truth_serum hook sources.
-      # POSIX ERE, read by `grep -E` — no PCRE escapes (\d, \w, (?:…)).
+      # The decide job derives most paths from shell-targets. This POSIX ERE adds the rest.
       paths-regex: '^(\.claude/hooks/|\.hooks/|\.claude/ci_truth_serum/|\.ci_truth_serum/|setup\.sh$|package\.json$|pnpm-lock\.yaml$|pyproject\.toml$|uv\.lock$|\.pre-commit-config\.yaml$|\.github/actions/setup-base-env/|\.github/actions/setup-uv/|\.github/workflows/hook-lifecycle\.yaml$|\.github/workflows/decide-reusable\.yaml$|\.gitattributes$|\.github/tool-versions\.sh$|\.github/scripts/install-mergiraf\.sh$)'
       # path-gate-ok: .github/scripts/run-hook-lifecycle.sh it is the shell-targets entry point below, so the decide job derives it and everything it reaches
       shell-targets: .github/scripts/run-hook-lifecycle.sh
-      # The lifecycle run is a behavior test, so a comment-only change cannot change it.
-      # Never set this on a lint/format/type gate, where a directive comment IS behavior.
+      # Safe for a behavior test only. On a lint gate, a directive comment is behavior.
       ignore-comment-only-changes: true
-      # Anchor the memo shadow on the work job. The reporter concludes success on a skip,
-      # so it would read an inherited green as a verified tree.
+      # The reporter passes on a skip, so it cannot be the anchor.
       memoize-anchor-jobs: "^hook-lifecycle$"
 
   hook-lifecycle:
@@ -60,8 +52,6 @@ jobs:
       - name: Run hook lifecycle
         run: bash .github/scripts/run-hook-lifecycle.sh
 
-  # Stable Required check: runs even when `hook-lifecycle` is cancelled/skipped,
-  # so a protected branch never gets stuck on a check that never reports.
   hook-lifecycle-passed: # required-check: true
     if: always()
     needs: [decide, hook-lifecycle]

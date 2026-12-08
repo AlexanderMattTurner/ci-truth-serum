@@ -1,33 +1,22 @@
 #!/usr/bin/env python3
-"""
-Forbid a static, cancellable workflow-level concurrency lock on a workflow that
-declares a required status check.
+"""Forbid a static, cancellable workflow-level concurrency lock on a required check.
 
-`check-static-concurrency` flags a static workflow-level group only on one shape of
-required check: a decide gate plus an `always()` reporter. A workflow can also
-declare a required check with the `# required-check: true` marker alone, or through
-a `check-success=<name>` condition in `.mergify.yml`. This check covers those too.
+`check-static-concurrency` covers a decide gate plus an `always()` reporter. This
+check also covers a `# required-check: true` marker alone, and a
+`check-success=<name>` condition in `.mergify.yml`.
 
-The defect needs both of these conditions:
-  * The group is STATIC: it has no per-ref key, or its per-ref key has no distinct
-    value on one of the events of the workflow.
-  * The group is CANCELLABLE: `cancel-in-progress` is true.
+The defect needs both:
+  * STATIC: the group has no per-ref key, or the key is constant on one event.
+  * CANCELLABLE: `cancel-in-progress` is true.
 
-A run of a different ref then takes the one static slot and cancels this run. The
-block is at the workflow level, so the cancel stops every job, the `always()`
-reporter too. No status gets to the head of this ref, so the required check shows
-"Expected — Waiting for status to be reported" forever. A per-ref group, a
-`concurrency:` block on the expensive job, or `cancel-in-progress: false` each
-prevents this.
+A run of another ref then cancels every job of this run, the reporter too. The
+required check then shows "Expected — Waiting for status to be reported" forever.
 
-GitHub sets no `github.head_ref` outside a pull-request event. On an event with no
-ref of its own, it sets `github.ref` to the default branch. So
-`${{ github.workflow }}-${{ github.head_ref || github.ref }}` is per-PR on a
-pull-request run and one fixed string on each `schedule` run. The message names the
-event that makes the group static (`_cts_concurrency.group_collapse_event`).
+Outside a pull-request event, `github.head_ref` is empty. On an event with no ref
+of its own, `github.ref` is the default branch. So `github.head_ref || github.ref`
+is constant on a `schedule` run, and the message names that event.
 
-Opt out with "# cancellable-required-check-ok" when a static cancellable group is
-deliberate and safe.
+Opt out with "# cancellable-required-check-ok" for a deliberate, safe group.
 """
 
 import re
@@ -50,7 +39,7 @@ WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 
 
 def _concurrency_line(text: str) -> int:
-    """Return the 1-based line number of the top-level `concurrency:` key."""
+    """The 1-based line of the top-level `concurrency:` key."""
     for num, line in enumerate(text.splitlines(), 1):
         if re.match(r"^concurrency\s*:", line):
             return num
@@ -58,15 +47,14 @@ def _concurrency_line(text: str) -> int:
 
 
 def _opted_out(text: str) -> bool:
-    """True only when the opt-out token sits in a real `#` comment."""
+    """True when a real `#` comment holds the opt-out token."""
     return opted_out(text, OPT_OUT)
 
 
 def _is_cancellable(value: object) -> bool:
-    """True if a `cancel-in-progress` value can evaluate to cancel-on-supersede.
+    """True if a `cancel-in-progress` value can be true.
 
-    An absent field (None) defaults to false. An expression string can be true at
-    runtime, so it counts as cancellable."""
+    None (absent) means false. An expression can be true at runtime, so it counts."""
     if value is None or value is False:
         return False
     if value is True:
@@ -77,10 +65,10 @@ def _is_cancellable(value: object) -> bool:
 def check_file(
     path: Path, names: frozenset[str] = frozenset()
 ) -> tuple[int | None, str] | None:
-    """Return (line, message) if PATH declares a required check and has a static,
-    cancellable workflow-level group. NAMES holds the Mergify check names.
+    """(line, message) when PATH is a required check with a static, cancellable
+    workflow-level group. NAMES holds the Mergify check names.
 
-    A file that is not valid YAML is a violation with line ``None``."""
+    Invalid YAML is a violation at line ``None``."""
     text = path.read_text(encoding="utf-8")
     try:
         doc = safe_load(text)
@@ -103,11 +91,11 @@ def check_file(
     group = str(conc.get("group", ""))
     events = declared_events(doc)
     if group_is_per_ref(group, events):
-        return None  # per-ref / per-PR group — only superseded by its own ref
+        return None  # only its own ref can supersede it
     if not _is_cancellable(conc.get("cancel-in-progress")):
-        return None  # not cancel-on-supersede — nothing tears down the reporter
+        return None  # nothing cancels the reporter
 
-    # Only a workflow that declares a required check can be stranded.
+    # Only a required-check workflow can be stranded.
     jobs = doc.get("jobs")
     if not isinstance(jobs, dict) or not gating_jobs(_job_blocks(text), jobs, names):
         return None

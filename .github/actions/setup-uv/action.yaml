@@ -20,9 +20,8 @@ runs:
       shell: bash
       env:
         UV_DEST: ${{ runner.temp }}/uv-bin
-      # The PATH entry is a fixed runner.temp subdirectory holding the two
-      # binaries this action just checksum-verified, so nothing a workflow or a
-      # pull request controls reaches GITHUB_PATH here.
+      # The PATH entry is a fixed runner.temp directory with two verified binaries.
+      # Nothing that a workflow or a pull request controls reaches GITHUB_PATH.
       run: | # zizmor: ignore[github-env]
         bash "${GITHUB_ACTION_PATH}/install-uv.sh"
         echo "${UV_DEST}" >> "$GITHUB_PATH"

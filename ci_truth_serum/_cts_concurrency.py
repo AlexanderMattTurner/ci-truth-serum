@@ -11,14 +11,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_workflow import _EXPR_SPAN, unwrap_expression, workflow_triggers  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 
-# A concurrency group keyed by any of these is per-ref / per-PR / per-run, so a
-# run is only ever superseded by a *newer run of the same ref* — whose own
-# reporter then posts the check. Without one of these the group is static and a
-# sibling ref's run can cancel this one with no replacement report. Shared by
-# the concurrency lints (check_static_concurrency, which flags a static group on
-# the decide+always() shape, and check_cancellable_required_check, which flags a
-# static *cancellable* group on any required-check-marked workflow) so the
-# per-ref definition is one SSOT, not two copies that could drift.
+# A group keyed by one of these is per-ref, per-PR, or per-run. Only a newer run
+# of the same ref can cancel the run, and that run posts the check. A group with
+# none of them is static: a run of another ref can cancel it with no report.
 PER_REF_CONCURRENCY_KEYS = (
     "github.ref",
     "github.ref_name",
@@ -29,14 +24,11 @@ PER_REF_CONCURRENCY_KEYS = (
     "github.event.number",
 )
 
-# A single-quoted string literal inside an expression; GitHub escapes a quote
-# inside one by doubling it. `${{ 'github.ref' }}` is the fixed TEXT
-# "github.ref", not a reference to the ref, so a key name found here names
-# nothing and the group is static.
+# A single-quoted literal in an expression; a doubled quote escapes a quote.
+# `${{ 'github.ref' }}` is fixed TEXT, so a key name in it names nothing.
 _LITERAL_SPAN = re.compile(r"'(?:[^']|'')*'")
 
-# The events that dispatch a run against the ref the run is FOR, so `github.ref`
-# and `github.ref_name` name that ref and tell one run from another.
+# On these events `github.ref` names the ref the run is for.
 REF_VARYING_EVENTS = frozenset(
     {
         "push",
@@ -48,12 +40,9 @@ REF_VARYING_EVENTS = frozenset(
     }
 )
 
-# The events that pin `github.ref` to ONE string for every run. Most of them get
-# the default branch, because the event names no ref of its own.
-# `pull_request_target` is the trap in this set: it runs in the BASE repo, so
-# `github.ref` is the base branch. Every open PR onto `main` shares
-# `refs/heads/main` there, exactly as two scheduled runs do — `github.head_ref`
-# and the PR number are the only per-PR keys that event offers.
+# On these events `github.ref` is ONE string for every run, usually the default
+# branch. `pull_request_target` runs in the BASE repo, so every PR onto `main`
+# gets `refs/heads/main`. Its only per-PR keys are `github.head_ref` and the PR number.
 REF_CONSTANT_EVENTS = frozenset(
     {
         "pull_request_target",
@@ -80,30 +69,23 @@ REF_CONSTANT_EVENTS = frozenset(
     }
 )
 
-# `github.head_ref` is set on a pull-request event and is EMPTY on every other
-# event.
+# `github.head_ref` is EMPTY off these events.
 HEAD_REF_EVENTS = frozenset({"pull_request", "pull_request_target"})
 
-# The events whose payload carries the pull request, so `…pull_request.number`
-# is set. `github.event.number` is the top-level PR number, which only the two
-# pull-request events themselves carry.
+# The events whose payload sets `…pull_request.number`. Only the two
+# pull-request events set `github.event.number`.
 PR_PAYLOAD_EVENTS = HEAD_REF_EVENTS | {
     "pull_request_review",
     "pull_request_review_comment",
 }
 
-# The events this table models at all. An event outside it — a new GitHub event,
-# or a `workflow_call` whose context belongs to the CALLER — leaves every key
-# UNKNOWN, so the group stays unflagged. An event INSIDE it can still leave one
-# key unknown: `deployment` and `deployment_status` are absent because their
-# `github.ref` is whatever the deployment named (a branch, a tag, or nothing for
-# a raw SHA), and the review events are here for their PR number while their
-# `github.ref` falls through to UNKNOWN.
+# The events this table models. Any other event, such as `workflow_call` or a
+# `deployment` whose ref can be anything, leaves every key UNKNOWN and unflagged.
+# The review events are here only for their PR number; their `github.ref` is UNKNOWN.
 _KNOWN_EVENTS = REF_VARYING_EVENTS | REF_CONSTANT_EVENTS | PR_PAYLOAD_EVENTS
 
-# Contexts that hold one value for the whole workflow. A group made only of
-# these is static, whatever the event. The list is short on purpose: an
-# unlisted context reads as UNKNOWN below, which keeps the group unflagged.
+# Contexts with one value for the whole workflow. An unlisted context is UNKNOWN,
+# which keeps the group unflagged.
 _CONSTANT_CONTEXTS = frozenset(
     {
         "github.workflow",
@@ -118,21 +100,18 @@ _CONSTANT_CONTEXTS = frozenset(
     }
 )
 
-# How a context behaves on one event: VARYING gives each ref its own group,
-# CONSTANT gives every run of that event the same group, EMPTY drops out of an
-# `||` chain, and UNKNOWN means this code cannot tell.
+# VARYING gives each ref its own group; CONSTANT gives all runs one group; EMPTY
+# drops out of an `||` chain; UNKNOWN means this code cannot tell.
 _VARYING, _CONSTANT, _EMPTY, _UNKNOWN = "varying", "constant", "empty", "unknown"
 
-# One operand of an `||` chain: a dotted context path, or a single-quoted
-# literal (GitHub escapes a quote inside a literal by doubling it).
+# One `||` operand: a dotted context path, or a single-quoted literal.
 _CONTEXT_ATOM = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*$")
 _LITERAL_ATOM = re.compile(r"^'(?:[^']|'')*'$")
 
 
 def declared_events(doc: object) -> frozenset[str]:
-    """The event names a workflow's `on:` declares, for every `on:` spelling: a
-    scalar (`on: push`), a list (`on: [push, schedule]`), and a mapping. An
-    empty set means the triggers could not be read."""
+    """The event names a workflow's `on:` declares, in any spelling. Empty when
+    the triggers cannot be read."""
     triggers = workflow_triggers(doc)
     if isinstance(triggers, str):
         return frozenset({triggers})
@@ -156,8 +135,7 @@ def _atom_state(atom: str, event: str) -> str:
     if atom in ("github.ref", "github.ref_name"):
         if event in REF_VARYING_EVENTS:
             return _VARYING
-        # A known event can still leave the ref unknown: the review events are
-        # modelled for their PR number alone. Decline rather than guess.
+        # The review events model only the PR number, so their ref is unknown.
         return _CONSTANT if event in REF_CONSTANT_EVENTS else _UNKNOWN
     if atom == "github.head_ref":
         return _VARYING if event in HEAD_REF_EVENTS else _EMPTY
@@ -169,12 +147,9 @@ def _atom_state(atom: str, event: str) -> str:
 
 
 def _or_atoms(expr: str) -> list[str] | None:
-    """The operands of EXPR when it is a plain `||` chain, else None.
+    """The operands of EXPR when it is a plain `||` chain, else None (UNKNOWN).
 
-    Only the chain shape is recognized. Any other expression — a comparison, a
-    function call, `&&`, a parenthesis — returns None, which the caller reads as
-    UNKNOWN and leaves alone. This is a recognizer, not a parser of GitHub's
-    expression grammar: it either sees the one shape it knows or it declines.
+    This is a recognizer of one shape, not a parser of GitHub's expressions.
     """
     atoms: list[str] = []
     current: list[str] = []
@@ -201,9 +176,8 @@ def _or_atoms(expr: str) -> list[str] | None:
 
 
 def _span_state(expr: str, event: str) -> str:
-    """How one `${{ … }}` span behaves on EVENT. An `||` chain takes the value of
-    its FIRST operand that is not empty, so the walk stops on the first operand
-    that is set."""
+    """How one `${{ … }}` span behaves on EVENT. An `||` chain takes its first
+    operand that is not empty."""
     atoms = _or_atoms(expr)
     if atoms is None:
         return _UNKNOWN
@@ -223,11 +197,8 @@ def _group_varies_on(group: str, event: str) -> bool:
 
 
 def group_has_per_ref_key(group: str) -> bool:
-    """True if GROUP names a per-ref/per-PR/per-run key INSIDE a `${{ … }}`
-    expression span. Outside a span the key is a literal: a group named
-    `"github.ref-shared"` is one static string for every ref, so a bare
-    substring match would fail open exactly on the workflows this guard exists
-    to flag."""
+    """True if GROUP names a per-ref key INSIDE a `${{ … }}` span. Outside a span,
+    `"github.ref-shared"` is one static string for every ref."""
     return any(
         key in _LITERAL_SPAN.sub(" ", span.group("expr"))
         for span in _EXPR_SPAN.finditer(group)
@@ -238,21 +209,9 @@ def group_has_per_ref_key(group: str) -> bool:
 def group_collapse_event(group: str, events: Iterable[str]) -> str | None:
     """The first declared event under which GROUP stops naming the ref, else None.
 
-    A key inside the group is not the same as a key that HOLDS a value. GitHub
-    leaves `github.head_ref` empty off a pull-request event. GitHub sets
-    `github.ref` to the default branch on an event that carries no ref of its
-    own, such as `workflow_run`, `issue_comment`, or `schedule`.
-
-    Take the house group `${{ github.workflow }}-${{ github.head_ref ||
-    github.ref }}` on a workflow that fires on `pull_request` and on
-    `workflow_run`. A pull-request run puts the PR branch in the group. A
-    `workflow_run` run puts `refs/heads/main` there, and so does every other
-    `workflow_run` run of that workflow. Those runs all share one slot, which is
-    the static-group hazard the caller reports.
-
-    Three cases count as varying, so a group is only reported when its collapse
-    is certain: an operand this code cannot classify, an expression that is not
-    a plain `||` chain, and an event outside the table above.
+    `${{ github.head_ref || github.ref }}` holds `refs/heads/main` on every
+    `workflow_run` run, so those runs share one slot. An unclassified operand,
+    shape, or event counts as varying, so only a certain collapse is reported.
     """
     return next(iter(group_collapse_events(group, events)), None)
 
@@ -260,21 +219,13 @@ def group_collapse_event(group: str, events: Iterable[str]) -> str | None:
 def group_collapse_events(group: str, events: Iterable[str]) -> list[str]:
     """Every declared event under which GROUP stops naming the ref, sorted.
 
-    `group_collapse_event` answers the same question for the first such event.
-    A lint that must intersect the collapse set with the events a job can still
-    RUN on needs all of them: a group keyed on `${{ github.ref }}` collapses on
-    `pull_request_target` and on `schedule` alike, and a job whose `if:` admits
-    only the second is still exposed.
+    A caller intersects this set with the events a job's `if:` admits.
     """
     return [event for event in sorted(events) if not _group_varies_on(group, event)]
 
 
-# The events whose payload carries no `action` field, out of the set the table
-# above models. A condition reading `github.event.action` is therefore false on
-# each of them, so the condition restricts the job to the complement.
-# `merge_group` is NOT one of them: its payload carries `checks_requested`, and
-# reading it as actionless would let a per-PR group pass unreported on the merge
-# queue, which is the one place a merge-queue run has no PR number at all.
+# Modelled events whose payload has no `action`. `merge_group` is absent: its
+# payload carries `checks_requested`, and a merge-queue run has no PR number.
 _ACTIONLESS_EVENTS = frozenset(
     {
         "push",
@@ -289,24 +240,19 @@ _ACTIONLESS_EVENTS = frozenset(
     }
 )
 
-# The event of a reusable workflow that another workflow calls. Its `github`
-# context is the caller's, so a read of the event name or payload says nothing
-# about which event ran it.
+# A called workflow reads the CALLER's `github` context.
 CALLED_EVENT = "workflow_call"
 
-# A payload path, and the events whose payload carries its first segment. A
-# condition that demands a value from one of these paths is false on every other
-# event, which is how a job's `if:` excludes an event without naming it.
+# A payload path, and the events whose payload carries it. A demand for a value
+# at the path is false on every other event.
 _PAYLOAD_EVENTS = (
     ("github.event.pull_request.", PR_PAYLOAD_EVENTS),
     ("github.event.workflow_run.", frozenset({"workflow_run"})),
     ("github.event.action", _KNOWN_EVENTS - _ACTIONLESS_EVENTS),
 )
 
-# `github.event_name` compared against a single-quoted literal, either order.
-# Case-insensitive on both halves: GitHub compares two strings without regard to
-# case, and it reads a context path the same way, so `GITHUB.EVENT_NAME ==
-# 'SCHEDULE'` is true on a cron run.
+# `github.event_name` compared with a literal, either order. GitHub ignores case
+# in both the path and the string.
 _EVENT_NAME_CMP = re.compile(
     r"^(?:github\.event_name\s*(?P<op1>==|!=)\s*'(?P<lit1>[^']*)'"
     r"|'(?P<lit2>[^']*)'\s*(?P<op2>==|!=)\s*github\.event_name)$",
@@ -320,17 +266,15 @@ _CONTAINS_FROMJSON = re.compile(
     re.IGNORECASE,
 )
 
-# A payload path demanded to hold a value: `<path> == '<non-empty>'` or
-# `<path> == true`. The polarity matters. GitHub reads an absent path as null,
-# and `null == false` and `null != 'Bot'` are both TRUE, so only the positive
-# form proves the payload is present.
-# `github.event.action` compared against a single-quoted literal, either order.
+# `github.event.action` compared with a literal, either order.
 _ACTION_CMP = re.compile(
     r"^(?:github\.event\.action\s*(?P<op1>==|!=)\s*'(?P<lit1>[^']*)'"
     r"|'(?P<lit2>[^']*)'\s*(?P<op2>==|!=)\s*github\.event\.action)$",
     re.IGNORECASE,
 )
 
+# `<path> == '<non-empty>'` or `<path> == true`. Only the positive form proves
+# presence: an absent path is null, and `null != 'Bot'` is true.
 _PAYLOAD_DEMAND = re.compile(
     r"^(?P<path>github\.event\.[A-Za-z0-9_.-]+)\s*==\s*"
     r"(?:'(?P<lit>[^']+)'|(?P<true>true))$",
@@ -365,11 +309,8 @@ def _split_top_level(expr: str, operator: str) -> list[str]:
 
 
 def _strip_parens(term: str) -> str:
-    """TERM with a wrapping pair of parentheses removed, repeatedly.
-
-    `(a) && (b)` opens and closes with a parenthesis but is not wrapped by one
-    pair, so the walk below refuses it: the leading `(` must close on the LAST
-    character for the pair to wrap the whole term."""
+    """TERM with each wrapping pair of parentheses removed. `(a) && (b)` keeps
+    its parentheses: its first `(` does not close on the last character."""
     while term.startswith("(") and term.endswith(")"):
         quoted = False
         depth = 0
@@ -389,8 +330,7 @@ def _strip_parens(term: str) -> str:
 
 
 def _named_match(literals: Iterable[str], value: str | None) -> bool | None:
-    """Whether VALUE is one of LITERALS, matched the way GitHub matches: without
-    regard to case. None when VALUE is unknown on this trigger."""
+    """Whether VALUE is one of LITERALS, ignoring case. None when VALUE is unknown."""
     if value is None:
         return None
     return value.casefold() in {literal.casefold() for literal in literals}
@@ -399,11 +339,8 @@ def _named_match(literals: Iterable[str], value: str | None) -> bool | None:
 def _term_truth(term: str, trigger: "Trigger") -> bool | None:
     """Whether TERM is true on TRIGGER, or None when this reader cannot tell.
 
-    Three shapes are read: a `github.event_name` or `github.event.action`
-    comparison, `contains(fromJSON('[…]'), …)` membership over either, and a
-    demand that a payload path hold a value. The payload demand can only prove
-    FALSE — an event whose payload has no such path cannot satisfy it — because
-    whether the value MATCHES is a runtime fact no static read holds.
+    It reads an event-name or action comparison, `contains(fromJSON(…), …)`, and
+    a payload demand. A payload demand proves only FALSE: a match is a runtime fact.
     """
     match = _EVENT_NAME_CMP.match(term)
     if match:
@@ -455,11 +392,7 @@ def _term_truth(term: str, trigger: "Trigger") -> bool | None:
 
 
 def _payload_truth(path: str, trigger: "Trigger") -> bool | None:
-    """False when TRIGGER's payload cannot hold PATH at all, else None.
-
-    Never True: the path being present says nothing about the value a demand
-    compares it against, so this reader proves absence and nothing else.
-    """
+    """False when TRIGGER's payload cannot hold PATH, else None. Never True."""
     if trigger.event == CALLED_EVENT:
         return None  # a called workflow reads its CALLER's payload
     for prefix, events in _PAYLOAD_EVENTS:
@@ -471,11 +404,8 @@ def _payload_truth(path: str, trigger: "Trigger") -> bool | None:
 def _expression_truth(expr: str, trigger: "Trigger") -> bool | None:
     """Whether EXPR is true on TRIGGER, in three-valued logic.
 
-    `&&` is false as soon as one arm is false, whatever the others say; `||` is
-    true as soon as one arm is true. Only when no arm settles it does an
-    unreadable arm make the whole answer unknown. That asymmetry is the whole
-    point: a caller asking "does this job SKIP here" must accept only a definite
-    false, and gets one from a single readable arm.
+    One false arm makes `&&` false and one true arm makes `||` true, whatever the
+    unreadable arms say. A caller that asks "does this job SKIP" needs that.
     """
     expr = _strip_parens(expr.strip())
     for operator, decisive in (("||", True), ("&&", False)):
@@ -489,26 +419,21 @@ def _expression_truth(expr: str, trigger: "Trigger") -> bool | None:
 
 
 class Trigger(NamedTuple):
-    """One way a workflow can start: an event, and the activity type when the
-    workflow declares them. `action` is None when the event carries none, or
-    when the workflow names no `types:` filter and GitHub's defaults apply."""
+    """One way a workflow can start: an event and its activity type. `action` is
+    None when the event has no types."""
 
     event: str
     action: str | None = None
 
 
-# The activity types GitHub sends for a pull-request event when the workflow
-# names no `types:` filter of its own.
+# GitHub's default pull-request activity types when `types:` is absent.
 DEFAULT_PR_ACTIONS = ("opened", "synchronize", "reopened")
 
 
 def declared_triggers(doc: object) -> list[Trigger]:
     """Every (event, activity type) pair a workflow's `on:` block admits.
 
-    A pull-request event expands to one trigger per activity type, because the
-    types are what a job's `if:` most often gates on and what tells a run that
-    carries new code from a run that only re-labels the same commit. Every other
-    event stays one trigger.
+    Only a pull-request event expands per type: a job's `if:` often gates on it.
     """
     triggers = workflow_triggers(doc)
     if isinstance(triggers, str):
@@ -538,11 +463,7 @@ def job_skipped_triggers(
     if_value: object, triggers: Iterable[Trigger]
 ) -> list[Trigger]:
     """The TRIGGERS on which a job's `if:` is DEFINITELY false, so GitHub skips
-    the job.
-
-    Definite is the contract. A condition this reader cannot classify yields no
-    entry, so the answer is an under-estimate and a caller that reports on a
-    non-empty answer reports only what it can show.
+    the job. An unclassified condition yields no entry, so this under-estimates.
     """
     expression = unwrap_expression(str(if_value or "")).strip()
     if not expression:
@@ -557,9 +478,7 @@ def job_skipped_triggers(
 def job_admitted_events(if_value: object, declared: Iterable[str]) -> frozenset[str]:
     """The DECLARED events on which a job's `if:` can still let the job run.
 
-    An event survives when at least one of its triggers is not a definite skip,
-    so the answer is an OVER-estimate: a job gated through a
-    `needs.<gate>.outputs` value reads as admitting every event.
+    This over-estimates: a job gated on `needs.<gate>.outputs` admits every event.
     """
     events = frozenset(str(name) for name in declared)
     triggers = [
@@ -578,15 +497,8 @@ def job_admitted_events(if_value: object, declared: Iterable[str]) -> frozenset[
 def group_separates_triggers(group: str, first: Trigger, second: Trigger) -> bool:
     """True when GROUP is certain to hold different values on the two triggers.
 
-    A span separates them when it reads something the two triggers disagree
-    about: the run id (never shared), the event name across two events, the
-    activity type across two types, or a key whose STATE differs — empty on one
-    event and naming the ref on the other.
-
-    False is the answer that matters and it means "can share": two runs of the
-    same pull request, one on `synchronize` and one on `labeled`, put the same
-    branch in a `${{ github.head_ref }}` group, so the second run's job takes the
-    slot the first one's job is queued in.
+    False means "can share": a `synchronize` run and a `labeled` run of one PR
+    put the same branch in a `${{ github.head_ref }}` group.
     """
     for span in _EXPR_SPAN.finditer(group):
         expr = _LITERAL_SPAN.sub(" ", span.group("expr")).casefold()
@@ -605,40 +517,28 @@ def group_separates_triggers(group: str, first: Trigger, second: Trigger) -> boo
     return False
 
 
-# Contexts that hold one value for every run of one event in one workflow. A
-# group read only from these, and from literals, is one slot per event.
-# `github.actor` and `github.action` are the whole delta from
-# `_CONSTANT_CONTEXTS`: the actor differs between two deliveries of one event,
-# and the action id belongs to a step.
+# Contexts with one value for every run of one event. The actor differs between
+# two deliveries, and the action id belongs to a step.
 _EVENT_CONSTANT_CONTEXTS = _CONSTANT_CONTEXTS - {"github.actor", "github.action"}
 
-# A read of the delivery itself that varies between two runs of EVERY trigger:
-# a payload path, the user that caused the run, or the commit it ran on.
-# `github.event.action` is left out, because `Trigger` already splits a
-# pull-request event by action. So are `repository` and `organization`: they
-# hold one value for every run.
+# A read of the delivery that varies between two runs of any trigger. `Trigger`
+# already splits by action, and `repository` and `organization` are fixed.
 _DELIVERY_READ = re.compile(
     r"\bgithub\.(?:event\.(?!action\b|repository\b|organization\b)[A-Za-z_]"
     r"|(?:actor|triggering_actor|sha)\b)",
     re.IGNORECASE,
 )
 
-# Reads whose value belongs to the EVENT. Each one varies only on the triggers
-# `_event_reads_vary` names: `github.ref` holds one string on every run of
-# `REF_CONSTANT_EVENTS`, `github.head_ref` is empty off a pull-request event, and
-# `inputs.*` is empty on an event that declares none.
+# Reads that vary only on the events that `_event_reads_vary` names.
 _REF_READ = re.compile(
     r"\bgithub\.(?:ref|ref_name|ref_type|ref_protected)\b", re.IGNORECASE
 )
 _PR_REF_READ = re.compile(r"\bgithub\.(?:head_ref|base_ref)\b", re.IGNORECASE)
 _INPUT_READ = re.compile(r"(?<![\w.])inputs(?:\.|\[)", re.IGNORECASE)
 
-# The events whose runs can carry an input.
 _INPUT_EVENTS = frozenset({"workflow_dispatch", CALLED_EVENT})
 
-# A whole term that only asks whether one top-level payload object exists, as in
-# `github.event.pull_request` or `github.event.pull_request != null`. The
-# trigger fixes which objects the payload carries, so two runs agree on it.
+# A term that only tests if a payload object exists. The trigger fixes that.
 _PRESENCE_TERM = re.compile(
     r"^!?\s*github\.event\.[A-Za-z_]\w*(?:\s*[!=]=\s*null)?$", re.IGNORECASE
 )
@@ -650,10 +550,8 @@ _RUN_ID_ATOM = re.compile(r"^github\.run_(?:id|number)$", re.IGNORECASE)
 def group_is_event_constant(group: str, called: bool = False) -> bool:
     """True when GROUP holds one value for every run of one event.
 
-    Each `${{ … }}` span must be an `||` chain of literals and of the contexts in
-    `_EVENT_CONSTANT_CONTEXTS`. Any other span reads as varying, so the answer
-    under-reports. CALLED says the event is a called workflow's, whose event
-    name is its caller's and so differs between two callers.
+    Each span must be an `||` chain of literals and event-constant contexts.
+    CALLED drops the event name, which differs between two callers.
     """
     constants = (
         _EVENT_CONSTANT_CONTEXTS - {"github.event_name"}
@@ -671,14 +569,13 @@ def group_is_event_constant(group: str, called: bool = False) -> bool:
     return True
 
 
-# What a called workflow reads from its CALLER's context. The event name and
-# the action differ between two callers, though `Trigger` cannot split them.
+# Caller reads that differ between two callers; `Trigger` cannot split them.
 _CALLER_READ = re.compile(r"\bgithub\.event(?:_name\b|\.action\b)", re.IGNORECASE)
 
 
 def _event_reads_vary(expr: str, event: str) -> bool:
     """Whether EXPR reads a ref or an input that can differ between two runs of
-    EVENT. A called workflow reads its caller's ref, so it counts as varying."""
+    EVENT."""
     called = event == CALLED_EVENT
     return (
         (bool(_REF_READ.search(expr)) and (called or event in REF_VARYING_EVENTS))
@@ -689,8 +586,7 @@ def _event_reads_vary(expr: str, event: str) -> bool:
 
 def _reads_varying_delivery(expr: str, event: str) -> bool:
     """Whether EXPR reads delivery data that can differ between two runs of one
-    trigger of EVENT. A term that only tests the presence of a payload object
-    does not. A called workflow also reads its caller's event name and action."""
+    trigger of EVENT."""
     expr = _strip_parens(expr.strip())
     for operator in ("||", "&&"):
         arms = _split_top_level(expr, operator)
@@ -710,11 +606,8 @@ def job_delivery_split_triggers(
 ) -> list[Trigger]:
     """The TRIGGERS on which a job's `if:` reads the delivery and stays undecided.
 
-    On such a trigger one run can serve the job and the next run can skip it.
-    Take `if: github.event.label.name == 'go'` on `pull_request` / `labeled`.
-    A run for the label `go` serves the job, and a run for the label `wip`
-    skips it. A `push` can read `github.ref`, and a `workflow_dispatch` run can
-    read `inputs.deploy`. A called workflow can read its caller's event name.
+    `if: github.event.label.name == 'go'` runs the job for the label `go` and
+    skips it for `wip`, on the same trigger.
     """
     expression = unwrap_expression(str(if_value or "")).strip()
     text = _LITERAL_SPAN.sub(" ", expression)
@@ -728,10 +621,7 @@ def job_delivery_split_triggers(
 
 def _operand_truth(operand: str) -> bool | None:
     """Whether an `&&` operand is truthy, or None when this reader cannot tell.
-
-    GitHub reads the empty string as false. A `format()` call whose template
-    holds text outside its `{N}` slots always returns a non-empty string.
-    """
+    A `format()` with text outside its slots is never empty."""
     operand = _strip_parens(operand.strip())
     if _LITERAL_ATOM.match(operand):
         return operand != "''"
@@ -754,8 +644,8 @@ class RunIdEscape(NamedTuple):
 
 
 def _run_id_escape(expr: str) -> RunIdEscape | None:
-    """The (condition, first, second) parts of `cond && first || second`, when
-    exactly one of FIRST and SECOND reads the run id. Any other shape is None."""
+    """The parts of `cond && first || second` when exactly one of FIRST and
+    SECOND reads the run id, else None."""
     arms = _split_top_level(_strip_parens(expr.strip()), "||")
     if len(arms) != 2:
         return None
@@ -773,10 +663,8 @@ def _run_id_escape(expr: str) -> RunIdEscape | None:
 
 
 def group_has_run_id_escape(group: str) -> bool:
-    """True when a span of GROUP chooses between the run id and a shared value.
-
-    The shape is `cond && 'shared' || format('inert-{0}', github.run_id)`.
-    """
+    """True when a span of GROUP chooses between the run id and a shared value,
+    as in `cond && 'shared' || format('inert-{0}', github.run_id)`."""
     return any(
         _run_id_escape(span.group("expr")) for span in _EXPR_SPAN.finditer(group)
     )
@@ -793,10 +681,8 @@ def _format_arguments(operand: str) -> list[str] | None:
 def _operand_is_per_run(operand: str) -> bool:
     """Whether OPERAND evaluates to a value that is new on every run.
 
-    Reading the run id is not enough: `github.run_id && 'constant'` reads it and
-    returns the constant. The operand must BE the run id, or a `format()` that
-    puts it in a slot, or an `&&` / `||` chain whose selected arm is one. A shape
-    this reader cannot settle answers False, so the check under-reports.
+    `github.run_id && 'constant'` reads the run id but returns the constant.
+    An unsettled shape answers False, so the check under-reports.
     """
     operand = _strip_parens(operand.strip())
     if _RUN_ID_ATOM.match(operand):
@@ -830,11 +716,7 @@ def _operand_is_per_run(operand: str) -> bool:
 
 def group_is_per_run_on(group: str, trigger: Trigger) -> bool:
     """True when a run-id escape in GROUP certainly picks its run-id operand on
-    TRIGGER, so every run of that trigger gets a group of its own.
-
-    `cond && '' || <run id>` picks the run id even when `cond` holds, because
-    GitHub reads the empty string as false.
-    """
+    TRIGGER. `cond && '' || <run id>` always picks the run id."""
     for span in _EXPR_SPAN.finditer(group):
         escape = _run_id_escape(span.group("expr"))
         if escape is None:
@@ -854,26 +736,15 @@ def group_is_per_run_on(group: str, trigger: Trigger) -> bool:
 
 
 def group_is_per_ref(group: str, events: Iterable[str] = ()) -> bool:
-    """True if a concurrency `group:` expression names the ref on every event
-    EVENTS lists — meaning a superseding run is always the same ref's newer run,
-    which re-reports, so the group cannot strand a required check.
-
-    Pass the workflow's declared events (see `declared_events`) to get the
-    second half of the question answered: a key that is EMPTY or fixed on one of
-    those events collapses the group to a static string for every run of that
-    event. With no events the key's presence is all that is judged.
-    """
+    """True if a `group:` expression names the ref on every event in EVENTS, so
+    it cannot strand a required check. With no EVENTS, only the key is judged."""
     if not group_has_per_ref_key(group):
         return False
     return group_collapse_event(group, events) is None
 
 
 def static_group_reason(group: str, events: Iterable[str]) -> str:
-    """The opening sentence a concurrency lint reports for a static GROUP.
-
-    One SSOT: both lints describe the same group with the same words, and a
-    group that goes static only on one of its events names that event.
-    """
+    """The opening sentence a concurrency lint reports for a static GROUP."""
     collapsed = (
         group_collapse_event(group, events) if group_has_per_ref_key(group) else None
     )
@@ -890,18 +761,15 @@ def static_group_reason(group: str, events: Iterable[str]) -> str:
 
 
 def group_of(conc: object) -> object:
-    """The group expression of a `concurrency:` value: the mapping's `group`
-    key, or the scalar shorthand itself. GitHub treats `concurrency: <expr>` as
-    `concurrency: {group: <expr>, cancel-in-progress: false}`."""
+    """The group expression of a `concurrency:` mapping or scalar shorthand."""
     if isinstance(conc, dict):
         return conc.get("group")
     return conc
 
 
 def concurrency_line(text: str) -> int:
-    """Return the 1-based line number of the top-level `concurrency:` key, plain
-    or quoted, or 1 when the text has none (the fallback anchor). Shared by the concurrency
-    lints so their `::error line=` annotations agree byte-for-byte."""
+    """The 1-based line of the top-level `concurrency:` key, plain or quoted,
+    else 1."""
     for num, line in enumerate(text.splitlines(), 1):
         if re.match(r"""^(?P<q>["']?)concurrency(?P=q)\s*:""", line):
             return num
@@ -909,9 +777,8 @@ def concurrency_line(text: str) -> int:
 
 
 def job_concurrency_line(block: tuple[int, str] | None, fallback: int) -> int:
-    """The 1-based line of a job's `concurrency:` key within its source BLOCK
-    (from `_job_blocks`), else FALLBACK. Scoping the scan to the job's own block
-    anchors the annotation on the offending job, not a sibling's block."""
+    """The 1-based line of a job's `concurrency:` key in its BLOCK (from
+    `_job_blocks`), else FALLBACK."""
     if block is None:
         return fallback
     start, body = block

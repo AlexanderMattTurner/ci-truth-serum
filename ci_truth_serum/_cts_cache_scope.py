@@ -1,15 +1,10 @@
 """What one GitHub Actions cache step can hold: its key, hashed files, saved
 paths, and the package stores that a setup action caches.
 
-The module reads each `${{ }}` in a key or path with `_cts_gha_expr`. It
-resolves the values the workflow text fixes, such as `format()`, `hashFiles()`
-and a step output that a `run:` script writes as `NAME=VALUE`. A context that
-can hold a pin (`env`, `vars`, `matrix`, `inputs`) stays as written, so a
-caller can find the pin's name in the key. A key that holds an unreadable value
-gives `CacheScope(None)`, because that value could name any pin. An unreadable
-part of a path is `**`, any directory.
-
-`check_uncached_download` uses this module to find the caches of a job.
+`_cts_gha_expr` reads each `${{ }}`, and each value that the workflow text fixes
+resolves. A context that can hold a pin (`env`, `vars`, `matrix`, `inputs`) stays
+as written, so a caller can find the pin's name in the key. A key with an
+unreadable value gives `CacheScope(None)`. An unreadable part of a path is `**`.
 """
 
 import posixpath
@@ -40,17 +35,13 @@ from _cts_gha_expr import (  # pylint: disable=wrong-import-position
 from _cts_step_reach import tokens  # pylint: disable=wrong-import-position
 from _cts_workflow import drop_line_key  # pylint: disable=wrong-import-position
 
-# An action that caches. `actions/cache` and its `restore`/`save` sub-actions
-# cache whatever their `path` names. A setup action caches one package manager's
-# own store, and only when its cache input is on.
+# `actions/cache` and its `restore`/`save` sub-actions cache their `path`.
 _CACHE_ACTIONS = frozenset({"actions/cache", "buildjet/cache"})
 
 
 class _SetupCache(NamedTuple):
-    """How one setup action caches. INPUT turns the cache on, and DEFAULT is
-    its value when the step passes none. INSTALLER is the package manager
-    whose downloads the store holds, or None when the input's VALUE names it
-    (`cache: pnpm`)."""
+    """How a setup action caches. INPUT turns it on, and DEFAULT is its unset
+    value. INSTALLER fills the store, or is None when the input VALUE names it."""
 
     input: str | None
     installer: str | None
@@ -68,21 +59,17 @@ _SETUP_CACHES = {
     "Swatinem/rust-cache": _SetupCache(None, "cargo", "true"),
 }
 # A setup action that prunes its store before it saves, unless this input is
-# "false". setup-uv runs `uv cache prune --ci`, which deletes every wheel the
-# installs downloaded and keeps only the ones uv built.
+# "false". `uv cache prune --ci` deletes every downloaded wheel.
 _PRUNING_SETUPS = {"astral-sh/setup-uv": "prune-cache"}
 # The installer a setup cache serves when its input is an expression.
 ANY_INSTALLER = "*"
 
 # One `${{ }}` in workflow text, with its body.
 _EXPRESSION = re.compile(r"\$\{\{(?P<body>.*?)\}\}", re.DOTALL)
-# A variable whose name says it holds a pin. REF is left out: it is a substring
-# of PREFIX, a word that names a directory far more often than a release.
+# A variable name that says it holds a pin. REF is left out: it matches PREFIX.
 PIN_NAME = re.compile(r"VERSION|RELEASE|TAG|SHA|DIGEST|CHECKSUM|HASH", re.IGNORECASE)
-# The contexts a cache key keeps as written when the text does not fix their
-# value. `env`, `vars`, `matrix` and a workflow's own `inputs` can hold a pin,
-# and a caller finds that pin by the variable it reads. The runner, the
-# event, the strategy and the job hold none.
+# The contexts a key keeps as written. `env`, `vars`, `matrix` and `inputs` can
+# hold a pin, and the other contexts hold none.
 _KEPT_CONTEXTS = frozenset(
     {"env", "vars", "matrix", "inputs", "runner", "github", "strategy", "job"}
 )
@@ -105,10 +92,9 @@ def _is_cache_action(step: dict) -> bool:
 
 
 class Text(NamedTuple):
-    """Workflow text once this module has read its expressions. TEXT holds each
-    value the text fixes, and the spelling of each value computed at run time
-    (`${{ env.UV_VERSION }}`). HASHED are the patterns its `hashFiles()` calls
-    read. LITERAL is True when no part of it is computed at run time."""
+    """Workflow text with its expressions read. TEXT keeps each run-time value as
+    spelled (`${{ env.UV_VERSION }}`). HASHED are its `hashFiles()` patterns.
+    LITERAL is True when no part is computed at run time."""
 
     text: str
     hashed: tuple[str, ...] = ()
@@ -131,11 +117,9 @@ def _computed(path: tuple[str, ...]) -> Text:
 
 
 class Context(NamedTuple):
-    """What an expression in one list of steps can read. STEPS are the steps of
-    its job or composite action, for `steps.<id>.outputs`. INPUTS are a
-    composite action's inputs as its caller passes them, or None in a
-    workflow, where `inputs.*` is the run's own and stays as written. ENV is
-    the `env:` the steps inherit."""
+    """What an expression in one list of steps can read: STEPS for
+    `steps.<id>.outputs`, a composite action's INPUTS (None in a workflow, where
+    `inputs.*` stays as written), and the inherited ENV."""
 
     steps: tuple[dict, ...]
     inputs: dict[str, "Text | None"] | None
@@ -150,9 +134,8 @@ def env_of(container: object) -> dict:
 def _render(
     template: object, step: dict, context: Context, *, path: bool = False
 ) -> list[Text] | None:
-    """TEMPLATE in pieces, with each `${{ }}` read in STEP's CONTEXT. None when
-    an expression holds a value this module cannot read. A PATH needs the value,
-    so it reads `env.*` from the `env:` blocks. It reads an unknown value as `**`."""
+    """TEMPLATE in pieces, each `${{ }}` read in STEP's CONTEXT, or None for an
+    unreadable value. A PATH reads `env.*` from `env:` blocks and an unknown as `**`."""
     if isinstance(template, bool):
         template = "true" if template else "false"
     if not isinstance(template, (str, int, float)):
@@ -208,8 +191,7 @@ def _evaluate(
         return None
     if head == "env" and path and len(tree.path) == 2:
         value = {**context.env, **env_of(step)}.get(tree.path[1])
-        # The value renders without PATH, so an `env.*` inside it is `**`
-        # and an `env:` entry that names itself ends.
+        # Rendered without PATH, so a nested `env.*` is `**` and a self-reference ends.
         pieces = _render(value, step, context) if value is not None else None
         if pieces is not None:
             return Text(_path_text(pieces))
@@ -217,10 +199,8 @@ def _evaluate(
 
 
 def _set_at_run_time(path: tuple[str, ...], step: dict, context: Context) -> bool:
-    """Whether `env.<NAME>` in a key holds a value that an earlier `run:` step
-    writes as `NAME=VALUE`, with no `env:` block that sets NAME. Such a name
-    says nothing about a pin, so the key is unreadable. A pin name such as
-    `TOOL_VERSION` stays as written."""
+    """Whether an earlier `run:` step writes `env.<NAME>` as `NAME=VALUE`, with no
+    `env:` block for it. Such a key is unreadable, unless NAME is a pin name."""
     if len(path) != 2 or PIN_NAME.search(path[1]):
         return False
     name = path[1]
@@ -237,10 +217,8 @@ def _set_at_run_time(path: tuple[str, ...], step: dict, context: Context) -> boo
 def _step_output(
     step_id: str, name: str, consumer: dict, context: Context
 ) -> Text | None:
-    """`steps.<STEP_ID>.outputs.<NAME>`, read in CONSUMER's CONTEXT. Only a
-    step that runs before CONSUMER can set it, which also ends any cycle. A
-    cache step's primary key is its own key, and its other outputs report how
-    the restore went. A `run:` step's output is what its script writes."""
+    """`steps.<STEP_ID>.outputs.<NAME>` in CONSUMER's CONTEXT. Only an earlier
+    step can set it, which also ends any cycle."""
     index = next((i for i, s in enumerate(context.steps) if s is consumer), 0)
     producer = next((s for s in context.steps[:index] if s.get("id") == step_id), None)
     if producer is None:
@@ -260,10 +238,9 @@ def _step_output(
 
 
 def _written_output(script: str, name: str) -> Text | None:
-    """The value that the `run:` SCRIPT gives output NAME, from a `NAME=VALUE`
-    argument such as `echo "NAME=…" >> "$GITHUB_OUTPUT"`. A variable in VALUE
-    reads as `env.<variable>`. None when zero or two different values write
-    NAME, or when VALUE holds a command substitution or a `printf` format."""
+    """The value that the `run:` SCRIPT writes for output NAME as `NAME=VALUE`.
+    A variable reads as `env.<variable>`. None for zero or two values, a command
+    substitution, or a `printf` format."""
     values = set()
     for command, first, pieces in _assignments(script, name):
         if program_name(tokens(command)[0]) == "printf":
@@ -276,8 +253,7 @@ def _written_output(script: str, name: str) -> Text | None:
 
 
 def _assignments(script: str, name: str):
-    """Each argument `NAME=VALUE` of a command in SCRIPT, as the command, the
-    argument's leading literal text, and the argument's parts."""
+    """Each `NAME=VALUE` argument in SCRIPT: its command, leading text, and parts."""
     for command in iter_nodes(parse_shell(script), "command"):
         for argument in command_arguments(command):
             pieces = _pieces(argument)
@@ -303,8 +279,7 @@ def _literal_piece(node: Node) -> str:
 
 
 def _shell_piece(node: Node) -> Text | None:
-    """One part of a shell word as workflow text: literal text, or a variable
-    spelled as the `env.*` it reads. None for anything computed."""
+    """A shell word part as workflow text: literal, a variable as `env.*`, or None."""
     if node.type in _LITERAL_PIECES:
         return Text(_literal_piece(node))
     names = (
@@ -316,9 +291,8 @@ def _shell_piece(node: Node) -> Text | None:
 
 
 def _setup_installers(step: dict, context: "Context") -> frozenset[str] | None:
-    """The installers whose store STEP's setup action caches, or None when it
-    is no setup action or its cache input is off. An input this module cannot
-    read may turn the cache on for any installer."""
+    """The installers whose store STEP's setup action caches, or None when the
+    cache is off. An unreadable input may turn it on for any installer."""
     action = action_name(step)
     row = _SETUP_CACHES.get(action)
     if row is None:
@@ -350,10 +324,9 @@ def _setup_input(
 
 
 class CacheScope(NamedTuple):
-    """What one cache step can hold: its resolved KEY, the HASHED patterns, the
-    saved PATHS, and the INSTALLERS whose store a setup action caches. RESTORES
-    is True when the step has `restore-keys`. KEY is None when it holds a value
-    that could name any pin. Then the cache covers every pinned fetch in the job."""
+    """What one cache step can hold: KEY, HASHED patterns, saved PATHS, and setup
+    INSTALLERS. RESTORES is True with `restore-keys`. A None KEY could name any
+    pin, so the cache covers every pinned fetch in the job."""
 
     key: str | None
     hashed: tuple[str, ...] = ()
@@ -382,10 +355,8 @@ def cache_scope(step: dict, context: Context) -> CacheScope | None:
 
 
 def _cache_paths(path: object, step: dict, context: Context) -> tuple[str, ...]:
-    """The paths a cache's PATH saves, with each value the text does not fix
-    read as `**`. A line the text fixes no part of is left out. It could be
-    any directory, and reading it as every directory lets one computed store
-    path (`${{ steps.store.outputs.dir }}`) cover every download in the job.
+    """The paths a cache's PATH saves, each unfixed value read as `**`. A line with
+    no fixed part is left out, so one computed path cannot cover every download.
     Such a cache still covers a fetch through its key."""
     paths = []
     for line in path.splitlines() if isinstance(path, str) else []:

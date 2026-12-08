@@ -1,30 +1,20 @@
 #!/usr/bin/env bash
-# Shared exponential-backoff retry for CI scripts — one source of truth so a flaky
-# network step (a registry download or GitHub API 5xx blip) is re-tried the same
-# way everywhere, while a genuine failure still exhausts the cap and goes red (fail loud).
-#
-# Source it and call `retry <cmd> [args…]` — or `retry_stdout <cmd> [args…]` when
-# capturing the output in a command substitution. Tune per call site with:
-#   RETRY_MAX         attempts before giving up (default 5)
-#   RETRY_BASE_DELAY  first backoff in seconds; doubles each attempt (default 2)
-# It does NOT set shell options — the caller owns `set -e`/pipefail; each attempt runs
-# in an `&&` list so a failing attempt never trips the caller's `-e`.
+# Exponential-backoff retry for CI network steps. Source it, then call
+# `retry <cmd> [args…]` or `retry_stdout <cmd> [args…]`. Env per call site:
+#   RETRY_MAX         attempts (default 5)
+#   RETRY_BASE_DELAY  first delay in seconds, doubled each time (default 2)
+# It sets no shell options. An `&&` list keeps a failed attempt from tripping `-e`.
 
-# Guard against double-source (a script that sources this AND a lib that also does).
-# This file is only ever sourced, so a top-level `return` is well-defined.
 [[ -n "${_LIB_CI_RETRY_SOURCED:-}" ]] && return 0
 _LIB_CI_RETRY_SOURCED=1
 
-# retry: run "$@", re-running on nonzero exit with exponential backoff up to RETRY_MAX
-# attempts. It returns 0 on success, or 1 when the cap is exhausted. Never wrap plain retry
-# in a command substitution: a failed attempt can print to stdout (gh api prints the HTTP
-# error body), and the capture mixes it in. Use retry_stdout (no-captured-plain-retry hook).
+# retry: return 0 on success, 1 when all attempts fail. In a command substitution use
+# retry_stdout: a failed attempt can print an HTTP error body (no-captured-plain-retry).
 retry() {
   _ci_retry_loop stream "$@"
 }
 
-# retry_stdout: retry, but emit only the SUCCEEDING attempt's stdout — safe inside a
-# command substitution. Buffers output, so use `retry` for streaming/side-effect steps.
+# retry_stdout: print only the successful attempt's stdout. It buffers the output.
 retry_stdout() {
   _ci_retry_loop capture "$@"
 }

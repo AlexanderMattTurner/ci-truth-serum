@@ -1,15 +1,13 @@
 name: CI failure notify
 
-# Push and schedule failures emit no PR webhook, so this workflow files each one as a ci-failure
-# issue, one per workflow name. `workflow_run` has no wildcard, so `workflows:` lists every push or
-# schedule workflow by its `name:`, and check-failure-notifier-coverage keeps that list in sync.
-# A downstream release workflow must use a listed name. zizmor dangerous-triggers: the job checks
-# out only the default branch, with no credentials, and acts only on default-branch runs.
+# Files each push or schedule failure as one ci-failure issue per workflow name.
+# `workflow_run` has no wildcard, so `workflows:` lists each `name:`.
+# check-failure-notifier-coverage keeps that list in sync.
+# zizmor dangerous-triggers: the job checks out only main, with no credentials.
 on: # zizmor: ignore[dangerous-triggers]
   workflow_run:
     types: [completed]
-    # The job acts only on default-branch runs. This filter applies the same rule earlier, so
-    # GitHub creates no run here for other branches (see check-workflow-run-branch-filter).
+    # GitHub then creates no run for other branches (check-workflow-run-branch-filter).
     branches: [main, master]
     workflows:
       - Auto-resolve merge conflicts
@@ -35,8 +33,7 @@ on: # zizmor: ignore[dangerous-triggers]
       - Tag release (post-merge)
 
 concurrency:
-  # Keyed per triggering workflow, so failures of different workflows never queue together.
-  # It never cancels, because a dropped notification defeats the workflow.
+  # One group per triggering workflow. It never cancels: a dropped notice is lost.
   group: ${{ github.workflow }}-${{ github.event.workflow_run.name }}
   cancel-in-progress: false
 
@@ -59,8 +56,7 @@ jobs:
     permissions:
       issues: write
     steps:
-      # workflow_run workflows always execute from the default branch, so a
-      # plain checkout fetches exactly the code that was vetted on main.
+      # A workflow_run run always checks out the default branch.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/scripts

@@ -1,16 +1,10 @@
 #!/bin/bash
-# Validates Claude Code skills have required structure per best practices.
-# Based on analysis of common skills failures:
-#   https://cashandcache.substack.com/p/i-analyzed-40-claude-skills-failures
-#
-# Checks enforced:
-#   1. YAML frontmatter present (starts with ---)
-#   2. name: field in frontmatter (descriptive identifier)
-#   3. description: field in frontmatter (2+ sentences for activation context)
-#   4. ## Examples section in body (real input/output pairs prevent generic output) [optional]
-#
-# Skills must use directory format: .claude/skills/<name>/SKILL.md
-# Flat files (.claude/skills/<name>.md) are rejected.
+# Check that each Claude Code skill has the required structure:
+#   1. YAML frontmatter (the file starts with ---)
+#   2. a name: field in the frontmatter
+#   3. a description: field with 2+ sentences, for activation context
+#   4. a ## Examples section in the body (a warning only)
+# A skill is a directory, .claude/skills/<name>/SKILL.md. A flat file fails.
 #
 # Usage: lint-skills.sh [files...]
 
@@ -19,7 +13,6 @@ set -euo pipefail
 errors=0
 
 for file in "$@"; do
-  # Skip if not under .claude/skills/
   [[ "$file" != *".claude/skills/"* ]] && continue
 
   basename_file=$(basename "$file")
@@ -36,7 +29,6 @@ for file in "$@"; do
   # Only validate SKILL.md entrypoints; skip supporting files
   [[ "$grandparent" != "skills" || "$basename_file" != "SKILL.md" ]] && continue
 
-  # Check for YAML frontmatter opening delimiter
   first_line="$(head -1 "$file")"
   if ! grep -q '^---$' <<<"$first_line"; then
     echo "ERROR: $file missing YAML frontmatter (must start with ---)" >&2
@@ -44,7 +36,6 @@ for file in "$@"; do
     continue
   fi
 
-  # Check for YAML frontmatter closing delimiter
   if ! awk '/^---$/{n++} END{exit (n<2)}' "$file"; then
     echo "ERROR: $file missing closing '---' YAML frontmatter delimiter" >&2
     errors=$((errors + 1))
@@ -54,22 +45,17 @@ for file in "$@"; do
   # Extract frontmatter (between first and second ---), filtering YAML comments
   frontmatter=$(awk '/^---$/{n++; next} n==1' "$file" | grep -v '^#')
 
-  # Check frontmatter has name field
   if ! grep -q '^name:' <<<"$frontmatter"; then
     echo "ERROR: $file missing 'name:' in frontmatter" >&2
     errors=$((errors + 1))
   fi
 
-  # Check frontmatter has description field
   if ! grep -q '^description:' <<<"$frontmatter"; then
     echo "ERROR: $file missing 'description:' in frontmatter" >&2
     errors=$((errors + 1))
   fi
 
-  # Check description is multi-sentence (at least 2 periods).
-  # Extract description from frontmatter only (not body content).
-  # `tr -dc` strips everything except '.', so a description with zero periods
-  # still produces an empty (not failing) result — required under `pipefail`.
+  # `tr -dc` keeps only '.', so zero periods give an empty string, not a pipefail error.
   desc_block=$(awk '/^---$/{n++; next} n==1' "$file" | sed -n '/^description:/,/^[a-z]/p')
   periods=$(printf '%s' "$desc_block" | tr -dc '.')
   if [[ "${#periods}" -lt 2 ]]; then
@@ -77,7 +63,6 @@ for file in "$@"; do
     errors=$((errors + 1))
   fi
 
-  # Warn (but don't fail) if Examples section is missing
   body=$(awk '/^---$/{n++; next} n>=2' "$file")
   if ! grep -q '^## Examples' <<<"$body"; then
     echo "WARN: $file missing '## Examples' section — consider adding 2-3 real input/output examples" >&2

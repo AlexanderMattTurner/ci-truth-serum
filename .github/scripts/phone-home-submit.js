@@ -29,9 +29,7 @@ module.exports = async ({ github }) => {
   const title = `[phone-home] ${prTitle}`;
   const [templateOwner, templateRepoName] = templateRepo.split("/");
 
-  // A job re-run (e.g. after a transient createLabel/addLabels failure) would
-  // otherwise re-submit the same PR's lessons as a second, duplicate issue —
-  // dedup on open issues with the same title before creating a new one.
+  // Skip an open issue with the same title, so a job re-run makes no duplicate.
   try {
     const openIssues = await github.paginate(github.rest.issues.listForRepo, {
       owner: templateOwner,

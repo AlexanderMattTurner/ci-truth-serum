@@ -1,17 +1,12 @@
 #!/usr/bin/env python3
 """Print the resolver ref `auto-resolve-conflicts.yaml` names on its `uses:`.
 
-PROBLEM CLASS — one resolver version named by several readers, kept in step by
-nothing. The resolver's code runs beside this repository's tokens, so which
-version it is IS the security control. A clone that names no ref takes the
-remote's HEAD, so a consumer runs upstream code it never accepted.
+PROBLEM CLASS — one resolver version named by several readers.
+The resolver runs beside this repository's tokens, so its version is a security
+control. A clone with no ref runs the remote's HEAD, which nobody accepted.
+GitHub interpolates nothing into a `uses:`, so that line is the source.
 
-GitHub interpolates nothing into a `uses:`, so a workflow line cannot read a
-shared value. That makes the caller's `uses:` the source, and every other reader
-asks here.
-
-Standard library plus PyYAML, on the system interpreter — these jobs install no
-venv.
+Standard library plus PyYAML only: these jobs install no venv.
 """
 
 import sys
@@ -26,10 +21,8 @@ JOB = "resolve"
 def resolver_ref(root: Path) -> str:
     """The git ref the `resolve` job's `uses:` names.
 
-    INVARIANT: what this returns is safe to pass as a `git fetch` argument. A
-    caller interpolates it straight into one, and git's option parser does not
-    stop at the remote name, so a `--upload-pack=…` ref would be read as an
-    option.
+    INVARIANT: the result is safe as a `git fetch` argument. Git parses options
+    past the remote name, so a `--upload-pack=…` ref would run as an option.
     """
     doc = yaml.safe_load((root / CALLER).read_text(encoding="utf-8"))
     uses = doc["jobs"][JOB]["uses"]

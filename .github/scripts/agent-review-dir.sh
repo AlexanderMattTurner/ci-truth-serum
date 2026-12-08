@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
-# Clone AlexanderMattTurner/agent-review at the commit this repository pins, and
-# emit `dir=<clone root>` on $GITHUB_OUTPUT.
+# Clone AlexanderMattTurner/agent-review at the commit this repository pins.
+# Emit `dir=<clone root>` on $GITHUB_OUTPUT.
 #
-# The `review` job of claude-review.yaml names that commit on its `uses:` line.
-# This script reads the pin from there, so the jobs that run agent-review's
-# scripts outside a reusable call (the merge-queue gate, the hold sweep, the
-# thread resolver) run the same commit as the reviewer. A clone with no ref takes
-# the remote's HEAD, which is code this repository never accepted.
+# The `review` job of claude-review.yaml names the commit on its `uses:` line.
+# Jobs that run agent-review scripts outside a reusable call read the pin here,
+# so they run the same commit as the reviewer. A clone with no ref takes the
+# remote's HEAD, which this repository never accepted.
 #
-# Run it from a checkout of this repository's default branch.
+# Run it from a checkout of the default branch.
 # Env: GITHUB_OUTPUT, RUNNER_TEMP.
 set -euo pipefail
 
@@ -27,8 +26,7 @@ fi
 IFS=/ read -r owner repo _ <<<"$target"
 
 dest="${RUNNER_TEMP}/agent-review"
-# 60 seconds each, so a stalled network fails the step well inside the job's
-# own timeout rather than as a cancelled job that reports nothing.
+# 60 seconds each: a stalled network fails the step before the job timeout.
 timeout --kill-after=30 60 git clone --no-tags --no-checkout --filter=blob:none \
   "https://github.com/${owner}/${repo}.git" "$dest"
 timeout --kill-after=30 60 git -C "$dest" fetch --depth 1 origin "$ref"

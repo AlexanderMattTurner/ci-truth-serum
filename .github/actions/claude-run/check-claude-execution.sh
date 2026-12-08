@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
-# Gate on a claude-code-action execution log. A green action step does not prove that Claude
-# ran. This gate turns a zero-cost is_error auth failure, a crash before the result, or a
-# corrupt log into a red step.
-#
-# Pure jq, with no repo-specific dependencies. Parameterized by environment:
+# Fail the step when a claude-code-action log shows that Claude did not run well.
+# A green action step does not prove that Claude ran.
 #   CONTEXT        label for the messages (default "Claude run").
-#   EXECUTION_FILE path to the claude-code-action execution log (required).
-#   GITHUB_OUTPUT  optional. When set, the script appends `permission_denials=<n>`,
+#   EXECUTION_FILE path to the execution log (required).
+#   GITHUB_OUTPUT  optional. Gets `permission_denials=<n>`,
 #                  `permission_denied_tools=<json array|null>` and
 #                  `permission_denials_by_file=<json object|null>`.
 set -euo pipefail
@@ -18,8 +15,7 @@ if [[ -z "${EXECUTION_FILE:-}" || ! -s "${EXECUTION_FILE:-}" ]]; then
   exit 1
 fi
 
-# The log is either a single result object or an array of events whose LAST
-# result event is the run's outcome.
+# The log is one result object, or an array whose LAST result event is the outcome.
 result_jq='if type == "array" then (map(select(.type == "result")) | last) else . end'
 
 if ! result="$(jq -c "$result_jq" "$EXECUTION_FILE")"; then
@@ -34,13 +30,11 @@ fi
 is_error="$(jq -r '.is_error // false' <<<"$result")"
 
 if [[ "$is_error" == "true" ]]; then
-  # The classification needs total_cost_usd. With no such field, the log proves nothing.
   if ! jq -e 'has("total_cost_usd")' <<<"$result" >/dev/null; then
     echo "::error::${context} ended in error and its result carries no total_cost_usd field — cannot distinguish a credential failure from a run failure; read the execution log." >&2
     exit 1
   fi
-  # total_cost_usd == 0 means zero billed inference. The model never ran, so the failure
-  # is in credentials or config.
+  # Zero cost means that the model never ran, so credentials or config failed.
   if jq -e '.total_cost_usd == 0' <<<"$result" >/dev/null; then
     echo "::error::${context} errored with ZERO billed inference — the model was never reached: a proven credential/config failure. CLAUDE_CODE_OAUTH_TOKEN is missing/expired or not a Claude Code OAuth token (sk-ant-oat01- prefix), or the requested model is not accessible to it." >&2
     exit 1
@@ -51,24 +45,17 @@ if [[ "$is_error" == "true" ]]; then
   exit 1
 fi
 
-# claude-code-action reports a count, and the raw CLI reports only the denials. So fall
-# back to their length, and never read a list of denials as zero.
+# The raw CLI gives only the list of denials, so use its length when the count is absent.
 denials="$(jq -r '.permission_denials_count // (.permission_denials // [] | length)' <<<"$result")"
-# The tool names behind those denials, as a one-line JSON array, or `null` for a count only.
-# A denied Edit/Write closes the write path, and a denied Bash probe does not. So the names
-# travel with the count.
+# The denied tool names, or `null` for a count only. Only a denied edit tool blocks edits.
 denied_tools="$(jq -c '
   if has("permission_denied_tools") then .permission_denied_tools
-  # `[ .[] | (.tool_name // …) ]`, never `[ .[].tool_name // … ]`: the alternative
-  # operator fires on an EMPTY stream, turning zero denials into one "unnamed".
+  # Apply `//` per denial. On the whole stream, zero denials give one "unnamed".
   elif has("permission_denials") then [.permission_denials[] | (.tool_name // "unnamed")]
   elif ((.permission_denials_count // 0) == 0) then []
   else null end' <<<"$result")"
-# Which FILE's shard each denial belongs to, as a `{file: [tool, …]}` object. The array above
-# covers the whole run, so it cannot name the denied shard of a fan-out. The consumer joins
-# this map with the files that still carry markers, and keeps the edit-tool vocabulary.
-# `null` when the log has no `.shards` (a single run), or a shard cannot name its denied
-# tools. A partial map would read downstream as a complete one.
+# The denied tools per shard FILE, as `{file: [tool, …]}`. `null` when there are no
+# `.shards` or a shard cannot name its tools: a partial map reads as a complete one.
 denials_by_file="$(jq -c '
   if (.shards | type) == "array"
      and (.shards | length) > 0

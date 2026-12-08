@@ -16,8 +16,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-# Any spelling of the interpreter, by the basename of the word: `python3`,
-# `python3.12`, `/usr/bin/python3`, and `.venv/bin/python` all run the same file.
+# The interpreter by basename: `python3`, `python3.12`, `.venv/bin/python`.
 _PY_INTERPRETER = re.compile(r"python[0-9.]*")
 
 
@@ -45,10 +44,9 @@ def interpreter_scripts(words: Sequence[str | None]) -> list[str]:
 def _fold_path(node: ast.expr, env: dict[str, Path], importer: Path) -> Path | None:
     """NODE as a directory, over the `sys.path` expressions a script writes.
 
-    `__file__` folds to IMPORTER, and a bare name folds to whatever an
-    earlier assignment bound it to. `.parents[N]` folds like a run of
-    `.parent`. Anything else folds to None, so an expression this cannot
-    read drops a directory instead of inventing one.
+    `__file__` folds to IMPORTER, a bare name to its earlier binding, and
+    `.parents[N]` to a run of `.parent`. Anything else folds to None, so an
+    unreadable expression drops a directory instead of inventing one.
     """
     if isinstance(node, ast.Name):
         return importer if node.id == "__file__" else env.get(node.id)
@@ -118,7 +116,7 @@ def _is_sys_path_call(node: ast.expr) -> bool:
 def sys_path_roots(importer: Path) -> tuple[Path, ...]:
     """The directories IMPORTER itself puts on `sys.path`, in source order.
 
-    The function reads only IMPORTER, so the cache is sound.
+    The cache is sound because the function reads only IMPORTER.
     """
     tree = ast.parse(importer.read_text(encoding="utf-8"), filename=str(importer))
     env = path_bindings(tree, importer)

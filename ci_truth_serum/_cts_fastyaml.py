@@ -1,16 +1,9 @@
-"""The one YAML loader every check in this pack parses through.
+"""The one YAML loader every check in this pack uses.
 
-`yaml.safe_load` uses PyYAML's pure-Python parser. The libyaml-backed
-`CSafeLoader` in the same install is about 12x faster, and each check parses
-the whole workflow tree again.
-
-The helpers take the same input and return the same objects as `yaml.safe_load`,
-`yaml.compose` and `yaml.scan`. A wheel built without libyaml falls back to the
-pure-Python loader. Both loaders accept the same safe subset and raise the same
-errors.
-
-The name is not `_yaml`, because each check puts this directory on `sys.path`
-and `_yaml` is PyYAML's own libyaml binding.
+The libyaml `CSafeLoader` is about 12x faster than `yaml.safe_load`. Without
+libyaml, the helpers fall back to the pure-Python loader, which gives the same
+results, except that it refuses a tab after a plain scalar. The name is not
+`_yaml`: that is PyYAML's own libyaml binding.
 """
 
 from collections.abc import Iterator
@@ -18,11 +11,9 @@ from typing import Any, TextIO
 
 import yaml
 
-# `CSafeLoader` exists only on a wheel built against libyaml.
 SafeLoader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
-# ruff's S506 cannot resolve `SafeLoader`, so the loads below carry `noqa`. The
-# name holds only one of the two safe loaders, which construct no arbitrary object.
+# ruff's S506 cannot see that `SafeLoader` is safe.
 
 
 def safe_load(stream: str | bytes | TextIO) -> Any:
@@ -31,30 +22,17 @@ def safe_load(stream: str | bytes | TextIO) -> Any:
 
 
 def _marked_loader(stream: str | bytes | TextIO) -> type:
-    """The loader whose marks index STREAM as the caller holds it.
-
-    After a leading byte-order mark, a libyaml `mark.index` is one character
-    early, so the Python scanner reads that text. That scanner refuses a tab
-    after a plain scalar, so such a file is reported as unparseable.
-    """
+    """Use the Python loader after a byte-order mark: libyaml marks are one early."""
     if isinstance(stream, str) and stream.startswith("\ufeff"):
         return yaml.SafeLoader
     return SafeLoader
 
 
 def compose(stream: str | bytes | TextIO) -> Any:
-    """Parse one YAML document into its NODE tree, as `yaml.compose` does.
-
-    The nodes carry `start_mark.line`, `.column` and `.index`, which is what a
-    check that reports `<path>:<line>:` off the source reads.
-    """
+    """Parse one YAML document into nodes that carry source marks."""
     return yaml.compose(stream, Loader=_marked_loader(stream))  # noqa: S506
 
 
 def scan(stream: str | bytes | TextIO) -> Iterator[yaml.Token]:
-    """Tokenize one YAML document, as `yaml.scan` does.
-
-    `strip_yaml_comments` reads the scalar tokens' `start_mark.index` and
-    `end_mark.index` to find the spans where a `#` cannot open a comment.
-    """
+    """Tokenize one YAML document, as `yaml.scan` does."""
     return yaml.scan(stream, Loader=_marked_loader(stream))  # noqa: S506

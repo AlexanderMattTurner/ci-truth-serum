@@ -1,21 +1,14 @@
 #!/usr/bin/env bash
-# Install the pinned mergiraf binary onto PATH. Args: [dest-dir] (default
-# /usr/local/bin, which is on PATH on every hosted runner).
-#
-# mergiraf backs the structural tier of template-sync-resolve.sh. That syntax-aware merge
-# resolves the structural conflicts, so only semantic conflicts reach the paid model tier.
-# It also backs every merge in this checkout, because it registers the driver that
-# .gitattributes names. The version and the tarball SHA-256 live in .github/tool-versions.sh.
-# That digest is the anchor, and the release's own checksum manifest is not. Anyone who can
-# re-tag the release can also re-publish a manifest from the same tag.
+# Install the pinned mergiraf onto PATH and bind the .gitattributes merge driver.
+# Args: [dest-dir] (default /usr/local/bin). The anchor is the digest in tool-versions.sh,
+# not the release manifest, which a re-tagger can re-publish.
 set -euo pipefail
 
 dest="${1:-/usr/local/bin}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 pins="${here}/../tool-versions.sh"
-# Check the file BEFORE the source. Under `set -euo pipefail`, a source of a missing file
-# aborts at once, and the consumer sees only "No such file or directory".
+# Check first: a failed source aborts with no context.
 [[ -f "$pins" ]] || {
   echo "install-mergiraf: ${pins} does not exist, so no pinned version or digest" >&2
   echo "  can be read; refusing to install an unverified binary." >&2
@@ -24,8 +17,7 @@ pins="${here}/../tool-versions.sh"
 # shellcheck source=/dev/null
 source "$pins"
 
-# An absent or empty pin fails closed. A supply-chain check must not pass because its input
-# went missing.
+# An absent or empty pin fails closed.
 [[ -n "${MERGIRAF_VERSION:-}" && -n "${MERGIRAF_SHA256_linux_amd64:-}" ]] || {
   echo "install-mergiraf: MERGIRAF_VERSION / MERGIRAF_SHA256_linux_amd64 unset or empty in" >&2
   echo "  .github/tool-versions.sh; refusing to install an unverified binary. Set the version" >&2
@@ -33,15 +25,11 @@ source "$pins"
   exit 1
 }
 
-# Spelled once, so the skip below compares the WHOLE bound value with the bind at the end.
-# A path-only match keeps an old argument string after a flag or timeout changes.
-# --git overwrites the left revision in place. -t bounds a pathological parse, so the merge
-# falls back to the git algorithm.
+# The skip compares the whole value, so a flag change rebinds. -t bounds a pathological
+# parse, so the merge falls back to the git algorithm.
 driver_args=" merge --git %O %A %B -s %S -x %X -y %Y -p %P -t 30000"
 
-# Already done: the destination holds the PINNED version, bare `mergiraf` resolves to it,
-# and this checkout binds the driver to it. The PATH condition is necessary, because the
-# environment changes between runs. Without it, a skip certifies a foreign mergiraf.
+# Skip only when dest holds the pin, PATH resolves to it, and the driver binds it.
 bound_driver="$(git config --local --get merge.mergiraf.driver 2>/dev/null)" || bound_driver=""
 resolved_dir=""
 if resolved="$(command -v mergiraf)"; then resolved_dir="$(cd "$(dirname "$resolved")" && pwd)"; fi
@@ -57,19 +45,16 @@ tarball="mergiraf_x86_64-unknown-linux-gnu.tar.gz"
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
 
-# --fail makes a 5xx an error, and the retry flags retry it. Without --fail, curl saves the
-# error page as the tarball. The private directory keeps other writers away from the bytes.
+# --fail stops curl from saving an error page as the tarball.
 curl -fsSL --retry 6 --retry-all-errors --retry-delay 15 --connect-timeout 30 \
   -o "${workdir}/${tarball}" \
   "https://codeberg.org/mergiraf/mergiraf/releases/download/${MERGIRAF_VERSION}/${tarball}"
 
-# This refusal blocks a swapped, re-tagged or corrupted asset. The digest is the reviewed
-# one from tool-versions.sh, so a mismatch aborts the install.
+# This refusal blocks a swapped, re-tagged or corrupted asset.
 sha256sum --check <<<"${MERGIRAF_SHA256_linux_amd64}  ${workdir}/${tarball}"
 tar xzf "${workdir}/${tarball}" -C "$workdir" mergiraf
 
-# sudo only when the destination is not writable: a hosted runner has a root-owned
-# /usr/local/bin, and a local checkout can write to a user-owned dir.
+# sudo only for a root-owned dest.
 mkdir -p "$dest" # bare-mkdir-ok: `install` below is the post-condition and fails loudly
 if [[ -w "$dest" ]]; then
   install -m 0755 "${workdir}/mergiraf" "${dest}/mergiraf"
@@ -77,19 +62,15 @@ else
   sudo install -m 0755 "${workdir}/mergiraf" "${dest}/mergiraf"
 fi
 
-# The refusals below fire after the install. A driver bound by an earlier run would then
-# send every merge to a rejected binary. Unbinding restores the git line merge.
+# A refusal after the install unbinds, so no merge runs a rejected binary.
 unbind_driver() {
   git rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
-  # --local on BOTH: this script binds only locally, and `--unset` writes to local scope.
-  # An all-scope read could see a global binding, then unset nothing.
+  # --local on both, so the read sees what `--unset` removes.
   git config --local --get merge.mergiraf.driver >/dev/null || return 0
   git config --local --unset merge.mergiraf.driver
 }
 
-# The guard checks the post-condition: bare `mergiraf` must be THIS binary.
-# template-sync-resolve.sh calls the bare command. A destination off PATH leaves it with no
-# binary, and another mergiraf earlier on PATH runs a version that no digest vetted.
+# Bare `mergiraf`, which the resolver calls, must be THIS vetted binary.
 dest_dir="$(cd "$dest" && pwd)"
 mergiraf_bin="${dest_dir}/mergiraf"
 resolved="$(command -v mergiraf)" || resolved=""
@@ -100,9 +81,7 @@ resolved="$(command -v mergiraf)" || resolved=""
   exit 1
 }
 
-# Prove the CLI contract that the resolver uses: `solve -p` prints the merge on stdout and
-# exits 0 only when it resolved everything. Drift would send every conflict to the paid pass
-# with no red. The probe takes one key from each side, so a build that strips markers fails.
+# Prove the contract: `solve -p` prints the merge and exits 0 only when it resolved all.
 probe="${workdir}/contract.json"
 printf '%s\n' '{' '<<<<<<< ours' '  "a": 1,' '||||||| base' '=======' '  "b": 2,' '>>>>>>> theirs' '  "c": 3' '}' >"$probe"
 solved="$("$mergiraf_bin" solve -p "$probe")" || {
@@ -120,10 +99,7 @@ solved="$("$mergiraf_bin" solve -p "$probe")" || {
 }
 "$mergiraf_bin" --version
 
-# Register the merge driver that .gitattributes names, so every merge here is syntax-aware.
-# The name binds only to a binary that passed the contract above. A checkout without
-# mergiraf leaves it unbound, and git falls back to the text driver. The value names an
-# ABSOLUTE path, because git config outlives the PATH of one shell. A failing driver is a
+# Bind an absolute path: git config outlives one shell's PATH. A failing driver is a
 # conflict, not a fallback to the line merge.
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || {
   echo "install-mergiraf: not inside a git work tree, so the merge driver was not registered;"
@@ -131,5 +107,5 @@ git rev-parse --is-inside-work-tree >/dev/null 2>&1 || {
   exit 0
 }
 git config merge.mergiraf.name "mergiraf structured merge"
-# @Q shell-quotes the path. git hands this value to a shell, so a space would split it.
+# @Q quotes the path for git's shell.
 git config merge.mergiraf.driver "${mergiraf_bin@Q}${driver_args}"

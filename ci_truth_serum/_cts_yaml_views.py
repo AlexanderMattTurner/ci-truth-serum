@@ -16,21 +16,11 @@ from _cts_fastyaml import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
 
 
 def key_block_lines(text: str, key: str) -> list[str]:
-    """The COMMENTS a per-key marker may live in: those on every `KEY:` line at
-    any indent, plus those on that key's DIRECT-child lines (the block's
-    shallowest child indent, where both a `- item` and a standalone comment
-    beside it sit).
+    """The comment view of each `KEY:` line and of that key's direct-child lines.
 
-    Scoping a marker this way is what stops the token from being read out of an
-    unrelated part of the file — the same rule `_classification_text` applies to
-    `# required-check:` on a job.
-
-    Two questions, and each gets the tool that answers it. Indentation decides
-    WHICH lines are eligible, and a line scanner reads indentation exactly. What
-    those lines SAY is read from `yaml_comment_view`, so a `#` inside a quoted
-    value is content: `name: "# <token>"` on an eligible line marks nothing. The
-    returned strings keep their column offsets, so a matcher anchored on the end
-    of a line still reads the end of that line.
+    The scope keeps a marker in an unrelated part of the file from counting.
+    Indentation picks the lines, and `yaml_comment_view` gives their comments,
+    so `name: "# <token>"` marks nothing. Column offsets stay.
     """
     lines = text.splitlines()
     comments = yaml_comment_view(text)
@@ -58,35 +48,16 @@ def key_block_lines(text: str, key: str) -> list[str]:
     return eligible
 
 
-# The shells `script_ends_in_failure` can read. The bash grammar covers both;
-# any other value names a language this check would misparse as bash.
+# The shells that the bash grammar reads correctly.
 READABLE_SHELLS = ("bash", "sh")
 
 
 def strip_yaml_comments(text: str) -> str:
-    """TEXT with every YAML `#` comment blanked to spaces, line and column
-    offsets preserved so a caller can still report `line=` annotations.
+    """TEXT with every YAML `#` comment blanked to spaces, offsets kept.
 
-    A lint that hunts for a pattern in workflow *content* must not see the
-    pattern when it is only being TALKED ABOUT in a comment: a step comment
-    reading ``# not a `secrets.A || secrets.B` expression`` made the secret-name
-    round-trip demand that A and B be added to the allowlist, and the natural
-    way to silence that is to pad the allowlist with names no workflow uses —
-    eroding the very guard that catches a misspelled secret.
-
-    Comment detection is delegated to PyYAML's own scanner rather than a
-    hand-rolled `split("#")`, because the naive cut is a FALSE NEGATIVE
-    machine: a `#` inside a quoted scalar (`title: "#general"`) or inside a
-    block scalar (a shell comment under `run: |`) is content, and cutting there
-    would stop checking a real `secrets.TYPO` later on the same line. Every
-    span PyYAML reports as a scalar token is protected; a `#` outside one, at
-    line start or after whitespace, opens a comment that runs to end of line —
-    which is exactly YAML's own rule, so what this keeps is exactly what GitHub
-    parses.
-
-    A file PyYAML cannot even tokenize is returned unchanged: nothing is known
-    about where its scalars end, and blanking on a guess could hide a real
-    finding.
+    A pattern that a comment only mentions is not content. PyYAML's scanner
+    finds the scalars, so a `#` in `title: "#general"` or a `run: |` body stays.
+    A text that PyYAML cannot tokenize comes back unchanged, so no finding hides.
     """
     try:
         spans = [
@@ -120,66 +91,29 @@ def strip_yaml_comments(text: str) -> str:
 
 
 def opted_out(text: str, token: str) -> bool:
-    """True only when the opt-out TOKEN appears inside an actual comment on some
-    line of TEXT, not anywhere in the byte stream — a `group: "<token>"` string
-    value must not silently disable a lint (that would be a fail-open). Shared by
-    the concurrency lints, each of which passes its own token.
+    """True when the opt-out TOKEN stands alone in a real YAML comment of TEXT.
 
-    Delegates to ``annotation_re`` rather than testing containment: a bare
-    substring is open at BOTH ends, so `# no-<token>-here` — or a neighbouring
-    lint's longer slug that happens to contain this one — would suppress. These
-    tokens carry no reason by contract, hence ``require_reason=False``; the
-    stand-alone-token guarantee is the same one every other annotation gets.
-
-    TEXT is a workflow, and the scan reads ``yaml_comment_view`` rather than
-    the raw lines. ``annotation_re`` anchors on a `#`, and a `#` inside a quoted
-    scalar is content: `name: "# <token>"` opted every caller out until this
-    read the comments instead of the bytes. Every caller passes whole-workflow
-    text, so the YAML view is right for all of them.
+    A `group: "<token>"` value does not count. ``annotation_re`` matches the
+    whole token, so a longer slug that contains it does not count either. These
+    tokens carry no reason, so ``require_reason=False``.
     """
     marker = annotation_re(token, require_reason=False)
     return any(marker.search(line) for line in yaml_comment_view(text))
 
 
 def yaml_comment_view(text: str) -> list[str]:
-    """TEXT's lines with everything that is not a YAML COMMENT blanked out.
+    """TEXT's lines with all but the real YAML comments blanked, offsets kept.
 
-    An opt-out is a comment by contract, and a raw line scan cannot hold that
-    line: `name: "# some-check-ok: example"` is a string VALUE, and honouring it
-    would let any step turn a check off by naming it. The comment spans come from
-    PyYAML's own scanner (`strip_yaml_comments`), so what counts as a comment
-    here is what GitHub parses as one. Line boundaries and column offsets
-    survive, so a caller's line numbers still index this view, and a matcher
-    anchored on the end of a line still reads the end of that line.
-
-    This is the text EVERY annotation reader on a workflow must search. The
-    pack's marker matchers — `annotation_re`, and the per-check
-    `# <token>: <reason>` readers — are comment-scoped by TEXT alone: they
-    anchor on a `#`. Reading this view first removes that fail-open as a class,
-    rather than one instance of it.
-
-    Errs CLOSED. A text PyYAML cannot tokenize comes back from the strip
-    unchanged, so every character matches and the view is blank: a suppression
-    is lost, and the finding is reported.
-
-    Takes a whole file or one indented block. PyYAML's scanner reads a
-    fragment, and a `#` inside a `run: |` body stays content either way.
-
-    Splits on every line boundary Python knows, like ``str.splitlines``. A
-    caller that numbers its own lines with ``text.split("\\n")`` must take
-    ``yaml_comment_text`` instead and split it the same way, or a `\\v` in the
-    file slides every later line number apart between the two lists.
+    Every annotation reader on a workflow searches this view, so a value such as
+    `name: "# x-ok: y"` turns no check off. It errs closed: unscannable text
+    gives a blank view. It splits like ``str.splitlines``; a caller that splits
+    on `\\n` takes ``yaml_comment_text`` instead.
     """
     return yaml_comment_text(text).splitlines()
 
 
 def yaml_comment_text(text: str) -> str:
-    """``yaml_comment_view``'s result before it is split into lines.
-
-    One string, the same length as TEXT, with every line boundary kept where it
-    was. A caller splits it the way it splits TEXT, so the two lists index
-    alike. See ``yaml_comment_view`` for what the view is and why.
-    """
+    """``yaml_comment_view`` as one string, the same length as TEXT."""
     blanked = strip_yaml_comments(text)
     view = [
         original if original != stripped or original in _LINE_BOUNDARY else " "
@@ -191,16 +125,11 @@ def yaml_comment_text(text: str) -> str:
 
 
 def _block_header_comments(text: str) -> list[tuple[int, int]]:
-    """(start, end) offsets of every real comment on a BLOCK SCALAR's header.
+    """(start, end) of each real comment on a block scalar's header line.
 
-    PyYAML's scalar token opens at the `|` or `>` indicator, so its span
-    swallows a comment written after it — `description: | # <token>: why`. That
-    comment is a real YAML comment, but ``strip_yaml_comments`` protects the
-    whole token, so the inversion above blanks it. Re-expose it.
-
-    Exact, because the grammar allows only the indicator, then chomping and
-    indentation indicators, then blanks, then a comment to end of line. So the
-    first `#` on the header line opens a comment and nothing else can.
+    The token span starts at `|` or `>`, so it covers `description: | # why`.
+    The grammar allows only indicators and blanks before it, so the first `#`
+    on that line opens the comment.
     """
     found: list[tuple[int, int]] = []
     for start, end in yaml_block_scalar_spans(text):
@@ -213,22 +142,13 @@ def _block_header_comments(text: str) -> list[tuple[int, int]]:
     return found
 
 
-# PyYAML's `ScalarToken.style` for each way of writing a scalar. Membership is
-# tested against a SET, never against the string "|>": a plain scalar's style is
-# the empty string, and `"" in "|>"` is True, so the substring test counts every
-# plain value as a block one.
+# Sets, not the string "|>": a plain style is "", and `"" in "|>"` is True.
 _BLOCK_STYLES = frozenset("|>")
 _QUOTE_STYLES = frozenset("'\"")
 
 
 def yaml_block_scalar_spans(text: str) -> list[tuple[int, int]]:
-    """(start, end) character offsets of every BLOCK scalar in TEXT.
-
-    Only ``_block_header_comments`` wants these: a block scalar is the one
-    style whose token span reaches back over a real comment. Which scalar holds
-    a SCRIPT is a different question, and the key answers that one — see
-    ``yaml_run_scalars``.
-    """
+    """(start, end) of every block scalar in TEXT. Style does not mark a script."""
     try:
         return [
             (token.start_mark.index, token.end_mark.index)
@@ -243,11 +163,8 @@ def yaml_block_scalar_spans(text: str) -> list[tuple[int, int]]:
 def yaml_scannable(text: str) -> bool:
     """True when PyYAML's scanner reaches the end of TEXT.
 
-    Every view above errs CLOSED on a text it cannot scan, and that is right for
-    a SUPPRESSION: a lost marker leaves the finding standing. A caller that reads
-    comments to FIND something needs the opposite answer, because an all-blank
-    view reports a clean file. Ask this first and pick the safe direction for
-    what you are reading — ``_cts_comments.yaml_comments`` does.
+    The views err closed, which suits a suppression. A caller that reads
+    comments to FIND something asks this first, as a blank view reads as clean.
     """
     try:
         for _ in scan(text):
@@ -257,8 +174,7 @@ def yaml_scannable(text: str) -> bool:
     return True
 
 
-# The key whose value GitHub hands to a shell. A `#` inside that value opens the
-# script's own comment; a `#` in any other value is content the author wrote.
+# The key whose value GitHub hands to a shell.
 _SCRIPT_KEY = "run"
 
 
@@ -268,22 +184,18 @@ class RunScalar(NamedTuple):
     start: int
     end: int
     style: str | None
-    # The 1-based line of the mapping that holds the `run:` key — the step.
+    # The 1-based line of the step.
     line: int
-    # The script as YAML decodes it, which is what GitHub writes to disk.
+    # The decoded script, which GitHub runs.
     value: str
-    # The `shell:` that applies, at whichever scope sets it, or GitHub's
-    # runner default `bash` when none does.
+    # The `shell:` that applies, else `bash`.
     shell: str
 
     @property
     def is_bash(self) -> bool:
-        """True when the bash grammar reads this script as its own language.
+        """True when the script is bash, so the bash grammar reads it correctly.
 
-        A `pwsh`, `python` or `cmd` step is another language, and a `${{ }}`
-        shell hides which one, so neither is bash. A check that reads such a
-        script as bash invents findings, and one that reads a `#` in it as a
-        marker suppresses them.
+        A `${{ }}` shell hides its language, so it is not bash.
         """
         return shell_program(self.shell) in READABLE_SHELLS
 
@@ -312,35 +224,12 @@ def _defaults_shell(node: yaml.MappingNode) -> str | None:
 
 
 def yaml_run_scalars(text: str) -> list[RunScalar]:
-    """Every `run:` VALUE in TEXT, in the order it is written.
+    """Every executed `run:` value in TEXT, in source order, with its shell.
 
-    PROBLEM CLASS — two answers to "which scripts does this workflow hand to
-    bash". Each shell check that read workflows held its own walk over
-    `jobs.*.steps`, swallowed a YAML error into "no scripts", and read every
-    `run:` as bash whatever `shell:` said. This is the one walk.
-
-    The question is which scalar GitHub hands to a shell, and the KEY answers
-    it. Scalar STYLE does not: `run: 'git diff  # <token>: why'` is a script
-    written as a quoted scalar, and `description: |` is prose written as a
-    block scalar. A `defaults.run:` holds a MAPPING, so it has no scalar value
-    and needs no special case. The shell resolves as GitHub resolves it: the
-    step's own `shell:`, then the nearest enclosing `defaults.run.shell`.
-
-    A span covers the whole value TOKEN, so it holds the YAML that writes the
-    scalar as well as the script: a block scalar opens at the `|` or `>`
-    indicator, and a quoted scalar carries its quotes. ``yaml_run_script``
-    hands a caller the same span with that YAML blanked out.
-
-    Only the places GitHub executes are read: `jobs.<id>.steps[*].run` in a
-    workflow and `runs.steps[*].run` in a composite action. A `run` key
-    anywhere else (an `env:` entry, a `with:` input) is data. A step reached
-    through a YAML alias is judged once per job that holds it, with that job's
-    shell, so the same node can appear twice under two shells.
-
-    Takes a whole file or one indented fragment of one: a job block (a mapping
-    of job id to job), one job body, a list of steps, or a single step. Raises
-    ``yaml.YAMLError`` on a text PyYAML cannot compose; each caller picks the
-    safe direction for what it reads.
+    PROBLEM CLASS — which scripts go to bash?
+    The key marks a script, not the style. The shell is the step's, then the
+    nearest `defaults.run.shell`. An aliased step appears once per job. TEXT is
+    a file, job block, job, step list or step. Bad YAML raises.
     """
     found: list[RunScalar] = []
 
@@ -394,27 +283,14 @@ def yaml_run_scalars(text: str) -> list[RunScalar]:
 
 
 def bash_run_scripts(text: str) -> list[RunScalar]:
-    """The `run:` values in TEXT that GitHub hands to bash (``RunScalar.is_bash``).
-
-    Raises ``yaml.YAMLError`` like ``yaml_run_scalars``. A shell check over a
-    workflow reports that as a refusal: a file it could not read is not clean.
-    """
+    """The `run:` values in TEXT that GitHub hands to bash. Bad YAML raises."""
     return [scalar for scalar in yaml_run_scalars(text) if scalar.is_bash]
 
 
 def yaml_run_script(text: str, scalar: RunScalar) -> str:
-    """SCALAR's span with the YAML that writes it blanked, so bash may parse it.
+    """SCALAR's span with its block header or quotes blanked, offsets kept.
 
-    Every byte keeps its offset, so a line number counted in the result is the
-    line number in TEXT. Two kinds of byte are not shell and go to a space:
-
-      * a block scalar's header — the `|` or `>` and the chomping and
-        indentation indicators after it, up to the first newline;
-      * a quoted scalar's opening and closing quote.
-
-    Leave them in and the bash grammar reads the whole script as ONE STRING, so
-    `run: 'git diff  # why'` reports no comment at all. That is the same
-    fail-closed the block-style proxy used to cause, one layer down.
+    With the quotes left in, bash reads `run: 'git diff  # why'` as one string.
     """
     body = text[scalar.start : scalar.end]
     if scalar.style in _BLOCK_STYLES:
@@ -426,45 +302,18 @@ def yaml_run_script(text: str, scalar: RunScalar) -> str:
 
 
 def yaml_script_view(text: str) -> list[str]:
-    """TEXT's lines holding every place a workflow may carry an opt-out marker.
-
-    See ``_yaml_script_text``, which builds the view before it is split.
-    """
+    """TEXT's lines, blank except where a workflow may carry an opt-out marker."""
     return _yaml_script_text(text).splitlines()
 
 
 def _yaml_script_text(text: str, scripts: "list[RunScalar] | None" = None) -> str:
-    """``yaml_script_view``'s result before it is split into lines.
+    """The real YAML comments plus the shell comments of the bash SCRIPTS.
 
-    Two places, because a workflow holds two languages:
-
-      * a real YAML comment, which ``yaml_comment_view`` finds. A `#` inside any
-        other value is content the workflow's author writes, so it is blanked;
-      * a real SHELL comment inside a `run:` value that GitHub hands to bash.
-        The bash grammar decides where each comment starts and ends, so an
-        author writes the marker beside the line it is about.
-
-    Only the comment bytes come back from a `run:` value, never its code. A
-    script prints and greps marker text all day — `echo "annotate with #
-    <token>: <reason>"` — and that string is a value a command handles. Reading
-    it as a marker let the advice a step prints switch the check off. A step
-    whose `shell:` is not bash gives back nothing: the bash grammar cannot say
-    where its comments are.
-
-    Column offsets and line numbers survive, like ``yaml_comment_view``'s. Errs
-    CLOSED like it too: a text PyYAML cannot compose keeps its YAML comments
-    and loses every script comment, and so does a script whose source text and
-    decoded value hold different comments. A suppression is lost, never
-    invented.
-
-    This view says which SURFACES may carry a marker. It says nothing about
-    which findings that marker clears — that scope is each check's own contract,
-    and the check enforces it by the slice of text it passes in. Do not reach
-    for the comment view to narrow a scope: a real YAML comment at the top of a
-    file is exactly as wide as a script comment in it.
+    A `run:` value gives only its comments, so `echo "# x-ok: y"` marks nothing.
+    Unreadable YAML gives no script comments, so a marker is lost, never added.
+    The check sets a marker's scope by the slice of text it passes in.
     """
-    # Imported here for the reason `unparseable_shell_reason` gives: most
-    # checks that load this module never read a workflow script.
+    # Lazy: most checks that load this module read no script.
     from _cts_bash_ast import comment_spans  # pylint: disable=import-outside-toplevel
 
     out = list(yaml_comment_text(text))
@@ -476,11 +325,8 @@ def _yaml_script_text(text: str, scripts: "list[RunScalar] | None" = None) -> st
     for scalar in scripts:
         script = yaml_run_script(text, scalar)
         spans = comment_spans(script)
-        # The source spans are exact only when the source text holds the same
-        # comments as the value YAML decodes, which is what bash runs. An escape
-        # (`"a\n# x"`) or a folded line makes the two differ, and no exact map
-        # back to source exists, so that script gives back nothing: a marker is
-        # lost, never invented.
+        # An escape or a folded line makes the source and decoded comments
+        # differ, with no exact map back, so that script gives nothing.
         decoded = [scalar.value[a:b].strip() for a, b in comment_spans(scalar.value)]
         if [script[a:b].strip() for a, b in spans] != decoded:
             continue
@@ -492,17 +338,10 @@ def _yaml_script_text(text: str, scripts: "list[RunScalar] | None" = None) -> st
 def yaml_marker_comments(
     text: str, scripts: "list[RunScalar] | None" = None
 ) -> CommentMap:
-    """1-based line -> the marker surface on that line of a workflow TEXT.
+    """``yaml_script_view`` as the 1-based CommentMap that ``annotated_near`` reads.
 
-    ``yaml_script_view`` as the mapping ``annotated_near`` reads, numbered by
-    `\\n` as a parser numbers lines. A blank line carries nothing, so it is
-    left out.
-
-    SCRIPTS names the `run:` values whose comments count, and defaults to the
-    bash steps. A check that reports findings in some other set of scripts
-    passes that same list, so every step it can flag is a step that can carry
-    its opt-out. OPENS comes from ``yaml_opening_lines``, plus each bash
-    script's own ``opening_lines`` at its offset in TEXT.
+    SCRIPTS defaults to the bash steps. A check that flags other scripts passes
+    them, so each step it can flag can carry its opt-out.
     """
     if scripts is None:
         try:
@@ -520,14 +359,8 @@ def yaml_marker_comments(
 
 
 def workflow_opening_lines(text: str, scripts: "list[RunScalar]") -> frozenset[int]:
-    """``yaml_opening_lines`` of TEXT, plus the bash ``opening_lines`` of each
-    script in SCRIPTS at its own line offset in TEXT.
-
-    A workflow holds two languages, and a line of a `run:` value opens a
-    construct only as the bash grammar reads it.
-    """
-    # Imported here for the reason `unparseable_shell_reason` gives: most
-    # checks that load this module never read a workflow script.
+    """``yaml_opening_lines`` of TEXT, plus the bash ``opening_lines`` of SCRIPTS."""
+    # Lazy: most checks that load this module read no script.
     from _cts_bash_ast import (  # pylint: disable=import-outside-toplevel
         opening_lines,
         parse,
@@ -542,8 +375,7 @@ def workflow_opening_lines(text: str, scripts: "list[RunScalar]") -> frozenset[i
     return frozenset(opens)
 
 
-# The YAML tokens that hold no source text: the scanner emits them at the
-# position of a neighbouring token, so none is ever the last token of a line.
+# The YAML tokens that hold no source text, so none ends a line.
 _SYNTHETIC_YAML_TOKENS = (
     yaml.StreamStartToken,
     yaml.StreamEndToken,
@@ -557,8 +389,7 @@ _SYNTHETIC_YAML_TOKENS = (
 def _last_content_line(text: str, end: int) -> int:
     """The 1-based line of the last non-blank character before offset END.
 
-    A block node's end mark often sits at the start of the next line, which
-    no content of the node reaches.
+    A block node's end mark often sits at the start of the next line.
     """
     index = end - 1
     while index >= 0 and text[index] in " \t\r\n":
@@ -567,15 +398,10 @@ def _last_content_line(text: str, end: int) -> int:
 
 
 def yaml_opening_lines(text: str) -> frozenset[int]:
-    """The 1-based lines of TEXT whose last token opens a construct that
-    continues onto the next line (see ``CommentMap``).
+    """The 1-based lines of TEXT whose last token opens a multi-line construct.
 
-    The construct a token belongs to is the smallest node, or key-value pair,
-    whose span holds it. `key:` ends in the pair's `:`, whose value may start
-    below. `- macos-latest` ends in a scalar that ends on its own line. A `,`
-    in a flow collection separates siblings. An alias (`*x`) ends where it is
-    written: its node's marks point at the anchor, so no span here holds it. A text PyYAML cannot read opens
-    nothing, so the window stays narrow.
+    The construct is the smallest node or key-value pair that holds the token.
+    A `,` or an alias (`*x`) opens nothing. Unreadable text opens nothing.
     """
     try:
         root = compose(text)
@@ -605,9 +431,8 @@ def yaml_opening_lines(text: str) -> frozenset[int]:
     last: dict[int, yaml.Token] = {}
     for token in tokens:
         last[token.start_mark.line + 1] = token
-    # One sweep in source order. ACTIVE holds the spans that start at or
-    # before the token; a span that ended before it drops out. The spans nest,
-    # so ACTIVE is as deep as the tree, never as long as the file.
+    # One sweep in source order. ACTIVE holds the spans open at the token; they
+    # nest, so ACTIVE is as deep as the tree.
     spans.sort()
     active: list[tuple[int, int]] = []
     following = iter(spans)
@@ -631,12 +456,9 @@ _SHELL_EXPRESSION = re.compile(r"\$\{\{")
 
 
 def shell_program(shell: str) -> str | None:
-    """The lower-case basename of the program SHELL starts, or None when a
-    `${{ }}` expression hides it.
+    """The lower-case basename of the program SHELL starts, or None for `${{ }}`.
 
-    Windows separators count, because a `cmd` template on a Windows runner spells
-    its path with backslashes. One definition, for the reason `default_run_shell`
-    above gives: three lints ask this question.
+    A Windows `cmd` path uses backslashes, so they count as separators.
     """
     words = shell.strip().split()
     if not words or _SHELL_EXPRESSION.search(words[0]):

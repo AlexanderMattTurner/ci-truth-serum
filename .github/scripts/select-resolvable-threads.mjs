@@ -1,25 +1,11 @@
-// Cross-reference the Haiku verdicts (verdicts.json) against the unresolved
-// reviewer threads (threads.json) and emit the threads that should be resolved.
+// Select the reviewer threads (threads.json) that the Haiku verdicts
+// (verdicts.json) mark addressed. Only `addressed === true` on a known, unique
+// 1-based `index` selects a thread.
 //
-// The model returns per-thread verdicts keyed by the 1-based `index` we handed
-// it, never the opaque `PRRT_…` node id — this maps each `addressed: true`
-// verdict back to its real thread id. It is deliberately strict about what it
-// trusts from the model: a verdict whose index is not in threads.json (a
-// hallucinated index), a non-boolean `addressed`, or a duplicate index is
-// ignored, and only `addressed === true` selects a thread. Everything the model
-// did NOT explicitly mark addressed stays open — a thread is dismissed only on a
-// clear, well-formed yes.
+// `reason` and `path` go to GitHub, so they are sanitized first.
 //
-// The model's free-text `reason` and the thread `path` are posted back to GitHub
-// as a reply comment, so — like the reviewer's INPUT diff — they are run through
-// the agent-input-sanitizer first (Layer 1: strip invisible/format chars and
-// ANSI escapes). The `reason` is model output derived from the untrusted diff;
-// sanitizing it before it leaves for GitHub keeps a hidden payload out of the
-// posted comment.
-//
-// Contract with the caller: writes newline-delimited JSON ({id, path, line,
-// reason}) — one line per thread to resolve — to $PR_INPUT_DIR/resolve-list.jsonl
-// and prints the count to stdout. Diagnostics go to stderr.
+// Output: one JSON line ({id, path, line, reason}) per thread to resolve, in
+// $PR_INPUT_DIR/resolve-list.jsonl. The count goes to stdout.
 import { readFileSync, writeFileSync } from "node:fs";
 import { sanitize } from "agent-input-sanitizer";
 
@@ -28,14 +14,8 @@ if (!dir) throw new Error("PR_INPUT_DIR required");
 
 const threads = JSON.parse(readFileSync(`${dir}/threads.json`, "utf8"));
 
-// verdicts.json is the Haiku judge's OUTPUT, and the judge legitimately produces
-// nothing — an errored/no-op run (is_error, zero cost) writes no file at all, and
-// a garbled run can leave non-JSON. Neither is a reason to crash: an absent or
-// unparsable verdict set simply means "no thread was judged addressed", so we
-// resolve nothing and let the pipeline continue to the state-based approval step.
-// Crashing here instead fail-fast-skipped that approval and stranded every
-// addressed PR's reviewer hold. threads.json stays a hard parse — it is our own
-// trusted input, not model output.
+// A missing or bad verdicts.json means "nothing addressed". A crash would skip
+// the approval step that follows.
 let verdicts = { results: [] };
 try {
   const raw = readFileSync(`${dir}/verdicts.json`, "utf8");
@@ -46,16 +26,13 @@ try {
   );
 }
 
-// index -> thread, from the trusted threads.json (the model's echoed index is
-// only ever used to look up here; an index we didn't issue resolves nothing).
 const byIndex = new Map();
 for (const t of Array.isArray(threads) ? threads : []) {
   if (Number.isInteger(t?.index) && typeof t.id === "string")
     byIndex.set(t.index, t);
 }
 
-// Strip payload-capable invisible/format characters and ANSI escapes from text
-// bound for a posted GitHub comment. Layer 1 only, so visible bytes survive.
+// Remove invisible characters and ANSI escapes.
 async function clean(text) {
   if (typeof text !== "string" || !text) return "";
   const { cleaned } = await sanitize(text, { html: false });
@@ -74,8 +51,7 @@ for (const v of results) {
   const reason = (
     await clean(typeof v.reason === "string" ? v.reason : "")
   ).trim();
-  // Keep a null path null (a general, non-line thread) — cleaning would coerce
-  // it to "" and mislabel it as an empty-path thread downstream.
+  // Keep a null path null: clean() would make it "", an empty-path thread.
   const path =
     typeof t.path === "string" ? await clean(t.path) : (t.path ?? null);
   selected.push({ id: t.id, path, line: t.line, reason });

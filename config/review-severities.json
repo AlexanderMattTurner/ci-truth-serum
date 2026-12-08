@@ -1,5 +1,5 @@
 {
-  "comment": "SSOT for the review-finding severity model this repository gates on. AlexanderMattTurner/agent-review's review-findings-gate.sh reads it from this repository's default branch. `gating` lists the severities whose unresolved review threads hold the merge. `icons` maps every severity to the emoji its posted finding leads with, which the gate reads for a thread posted before the hidden marker existed. `gate_context` is the commit-status context the gate posts its verdict under. It must equal the `name:` of the merge-queue job in review-findings-merge-gate.yaml, which is the required check the ruleset registers. The reviewer renders findings from agent-review's own copy of this file; this one decides only what gates here.",
+  "comment": "SSOT for the severities that gate merges here; agent-review's review-findings-gate.sh reads this file from the default branch. `gating` lists the blocking severities, and `icons` gives each severity's emoji for a thread with no hidden marker. `gate_context` must equal the `name:` of the merge-queue job in review-findings-merge-gate.yaml, the required check.",
   "gate_context": "Review findings resolved",
   "gating": ["blocking", "warning"],
   "icons": {

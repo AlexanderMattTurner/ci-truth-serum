@@ -1,54 +1,19 @@
 name: Review-findings gate
 
-# The merge gate for the automated review, as a COMMIT STATUS on the pull
-# request head. Auto-merge waits for required checks and not for a review that
-# is still running, so without this gate a pull request whose cheap checks pass
-# in ninety seconds merges before the reviewer has read it.
-#
-# One status, "Review findings resolved", answers two questions. It is red until
-# the reviewer has read the pull request, or owes it no read. It is red while an
-# unresolved thread that the reviewer opened carries a gating finding
-# (config/review-severities.json names the gating severities). Otherwise it is
-# green.
-#
-# This file holds no gate logic. It calls the reusable gate in
-# AlexanderMattTurner/agent-review, pinned to the commit that claude-review.yaml
-# pins for the reviewer. That workflow's header states the trust model, the
-# per-head concurrency of its job and the retry ladder.
-#
-# The merge-queue leg of the same status is review-findings-merge-gate.yaml. It
-# is a separate file because the required check's job must sit in a workflow
-# with NO pull-request trigger: GitHub counts a `skipped` check run as a pass.
-#
-# Thread resolution fires no workflow event. The thread resolver in
-# claude-review.yaml and the hold sweep in claude-reviewer-hold-clear.yaml post
-# the verdict again after it. To ask for it at once, add the
-# `recheck-review-gate` label; the gate removes it after it acts.
-#
-# SECURITY — pull_request_target and the review events run with the base
-# repository's token. No pull-request code runs here: the called workflow clones
-# agent-review at the pin, reads the severity config from the default branch, and
-# reads the pull request through the API only.
+# The merge gate for the automated review: a commit status, "Review findings resolved".
+# Red until the reviewer has read the PR and no gating thread is open.
+# Add the `recheck-review-gate` label to re-check now.
 
 on: # zizmor: ignore[dangerous-triggers] — no PR code executes: the called gate clones agent-review at a pin and reads only the default branch and the API
   pull_request_target:
     types: [opened, reopened, ready_for_review, synchronize, labeled]
-  # A human's review, or a dismissal, can change the verdict. The reviewer's
-  # own review fires no run: it posts with GITHUB_TOKEN. Its post-review command
-  # in claude-review.yaml posts the verdict instead.
   pull_request_review:
     types: [submitted, dismissed]
-  # A new review comment can open a gating thread.
   pull_request_review_comment:
     types: [created]
 
-# Queue, never cancel, and keyed PER HEAD, as the called workflow requires.
-# GitHub delivers webhooks in no fixed order. Under a per-branch key, a late
-# event for an old head would displace the queued run for the current head, and
-# the current head would get no verdict. `cancel-in-progress: false` because a
-# cancel between the read and the POST leaves a stale verdict on a required
-# context. The group name differs from the called job's own group, because a
-# job whose group equals its run's group fails at once.
+# Per head, never cancel: webhooks arrive out of order.
+# The group must differ from the called job's group.
 concurrency:
   group: review-findings-gate-caller-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
   cancel-in-progress: false
@@ -56,12 +21,9 @@ concurrency:
 permissions: {}
 
 jobs:
-  # No job-level `if:`. Every run that can take the concurrency slot must post a
-  # verdict, or a skipped run could displace a queued one and post nothing.
+  # No `if:`: every run that takes the slot must post a verdict.
   evaluate:
-    # This name MUST differ from the status context. The job's own check run
-    # passes whenever it posted a verdict, a red one included, so one shared name
-    # would let that green check satisfy the required context.
+    # Must differ from the status context, or this green check satisfies it.
     name: Evaluate the review-findings gate # required-check: false  # this job reports whether the EVALUATION ran; the gate itself is the status it posts
     permissions:
       contents: read # the called job reads the severity config
@@ -70,14 +32,11 @@ jobs:
     uses: AlexanderMattTurner/agent-review/.github/workflows/review-findings-gate.yaml@26e95455702925c13e09d89c40d6a155429bccb3 # pin-comment-ok: agent-review cuts no release yet; re-pin at its first vX.Y
     with:
       reviewer-repository: AlexanderMattTurner/agent-review
-      # The same sha as the `uses:` line, and as claude-review.yaml's pin.
-      # tests/cts/test_reviewer_ref_pin.py fails when they part.
+      # Same sha as `uses:`; tests/cts/test_reviewer_ref_pin.py checks it.
       reviewer-ref: 26e95455702925c13e09d89c40d6a155429bccb3
-      # BYTE-IDENTICAL to `gate_context` in config/review-severities.json and to
-      # the `name:` of the job in review-findings-merge-gate.yaml.
+      # Byte-identical to config/review-severities.json `gate_context`.
       status-context: Review findings resolved
       unreviewed-state: failure
-      # The set this repository's reviewer skips. lib/review-skip-set.bash
-      # states it for every other caller; a `with:` cannot read that file.
+      # A `with:` cannot read lib/review-skip-set.bash.
       review-skip-types: '["chore", "style", "release"]'
       review-skip-bot-authors: true

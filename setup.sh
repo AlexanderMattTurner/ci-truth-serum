@@ -9,9 +9,8 @@ echo "Setting up Claude automation template..."
 git config core.hooksPath .hooks
 
 if [[ -f package.json ]]; then
-  # Install pnpm if not available, at the version package.json's `packageManager`
-  # field already declares — reading that field is what keeps the bootstrap off
-  # "whatever npm serves today" without a second copy of the version to drift.
+  # Install pnpm if it is absent, at the version in package.json's `packageManager`.
+  # That field pins the version, so no second copy of it can drift.
   if ! command -v pnpm &>/dev/null; then
     pnpm_spec="$(node -p "require('./package.json').packageManager || 'pnpm'")"
     echo "Installing ${pnpm_spec}..."

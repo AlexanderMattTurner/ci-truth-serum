@@ -1,9 +1,7 @@
 name: Decide (reusable)
 
-# Reusable decide job: it decides whether a gate or track job runs, from changed paths and
-# opt-in keywords in commit messages or the PR title. A path-filtered workflow then fires on
-# every pull_request, so its required checks always report. A skipped job reports success.
-# A workflow-level paths filter never reports, and the required check hangs.
+# Decides from the changed paths and commit keywords whether a gate job runs. The workflow
+# then fires on every pull_request, so its required check always reports.
 
 on:
   workflow_call:
@@ -86,16 +84,13 @@ on:
         description: "Whether the gate/track job should run"
         value: ${{ jobs.decide.outputs.run }}
 
-# EVERY CALLER'S `decide` JOB MUST GRANT THESE THREE. A called workflow can only request
-# permissions that the calling job holds. With fewer, the run ends in `startup_failure`, and
-# the required check waits at "Expected — Waiting" forever.
+# EVERY CALLER'S `decide` JOB MUST GRANT THESE THREE. With fewer, the run ends in
+# `startup_failure`, and the required check waits forever.
 permissions:
   contents: read
-  # Re-read the live draft state (decide_pr_is_draft_now), which the payload's
-  # draft flag only snapshots at dispatch.
+  # Re-read the live draft state (decide_pr_is_draft_now).
   pull-requests: read
-  # List this workflow's past runs and their jobs (decide-memo-base.py). A public repo serves
-  # that read without the scope. A PRIVATE fork answers 403, and the memo never anchors.
+  # decide-memo-base.py lists past runs. A private fork needs this scope.
   actions: read
 
 jobs:
@@ -113,15 +108,10 @@ jobs:
           filter: "${{ !github.event.repository.private && 'blob:none' || '' }}"
       - id: check
         env:
-          # The range to diff. An explicit caller range wins (a backstop run forwards the
-          # pushed before…sha). Then a PR diffs base…head, a merge_group diffs the batch
-          # branch, and a push diffs before…sha, so post-merge runs are path-gated too.
-          # An event with no range leaves BASE_SHA empty, and the script fails OPEN.
+          # A caller range wins, then the event's range. With no range, the script fails OPEN.
           BASE_SHA: ${{ inputs.base-sha || github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           HEAD_SHA: ${{ inputs.head-sha || github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
-          # base.ref and the read-only token let the script re-anchor a stale webhook base.sha
-          # to the live base tip (see decide-reusable-diff.sh). Empty off the pull_request
-          # path, so other events keep their exact ranges. The token makes one scoped fetch.
+          # The script moves a stale webhook base.sha to the live base tip (pull_request only).
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           GH_TOKEN: ${{ github.token }}
           PATHS_REGEX: ${{ inputs.paths-regex }}
@@ -133,8 +123,7 @@ jobs:
           IGNORE_COMMENT_ONLY: ${{ inputs.ignore-comment-only-changes }}
           SKIP_ON_DRAFT: ${{ inputs.skip-on-draft }}
           MEMO_ANCHOR_JOBS: ${{ inputs.memoize-anchor-jobs }}
-          # The CALLER's workflow file, where decide-memo-base.py reads past runs. Inside a
-          # reusable workflow, github.workflow names the caller, and workflow_ref holds its path.
+          # The caller's workflow file, where decide-memo-base.py reads past runs.
           WORKFLOW_REF: ${{ github.workflow_ref }}
           HEAD_BRANCH: ${{ github.head_ref }}
           # Empty off the pull_request path, so the draft short-circuit fires only for PRs.

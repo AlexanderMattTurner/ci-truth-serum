@@ -1,8 +1,7 @@
 """Shared tree-sitter-bash parsing for the shell lints.
 
-A quote scanner can hide a pipe in a heredoc or a nested `$()`. With the real
-grammar, a lint sees what bash runs. The node-reading helpers here keep every
-lint's reading of the grammar the same. A missing binding raises ImportError.
+The real grammar shows each lint what bash runs, such as a pipe in a heredoc or
+a nested `$()`. A missing binding raises ImportError.
 """
 
 import re
@@ -15,54 +14,47 @@ from tree_sitter import Language, Node, Parser
 
 
 class PathologicalInputError(ValueError):
-    """Raised for an input shape that makes tree-sitter allocate quadratically.
-    A lint that skipped the file would pass the input an adversary controls."""
+    """Raised for input that makes tree-sitter allocate quadratically. A skip
+    would pass input that an adversary controls."""
 
 
 class UnparseableShellError(ValueError):
-    """Raised when the grammar cannot parse a file. An `ERROR` node can hide the rest.
-    Known triggers in tree-sitter-bash 0.25.1, each with a spelling that parses:
-      * `${x%]*}` / `${x%%]*}` — quote the bracket: `${x%"]"*}`.
-      * `$((10#$x))`, `((8#$m & 8#77))` — hold the value in a variable, or drop the base.
-      * `[^]]` written inline in `[[ =~ ]]` — hold the regex in a variable.
+    """Raised when the grammar cannot parse a file. Fixes for tree-sitter-bash 0.25.1:
+    * `${x%]*}` / `${x%%]*}` — write `${x%"]"*}`.
+    * `$((10#$x))`, `((8#$m & 8#77))` — use a variable, or drop the base.
+    * `[^]]` in `[[ =~ ]]` — hold the regex in a variable.
     """
 
 
-# tree-sitter-bash allocates quadratically in chained pipeline stages: 20k
-# stages cost about 3.3 GB. The C parser then segfaults, so `parse` refuses the
-# input first. Real scripts hold a few dozen `|` bytes.
+# Chained pipeline stages cost quadratic memory (20k stages: about 3.3 GB), and
+# then the C parser segfaults. Real scripts hold a few dozen `|` bytes.
 _MAX_PIPE_BYTES = 2_000
 
-# tree-sitter-bash 0.25's C scanner can segfault at random on a codepoint at or
-# above U+10000, so `parse` folds each one to U+FFFD. The fold keeps character
-# indices and lines. Bash reads both as word characters, so no verdict moves.
+# The 0.25 C scanner can segfault on a codepoint at or above U+10000. The fold to
+# U+FFFD replaces one character with one, so character indices and lines hold.
+# Bash reads U+FFFD as a word character too, so the fold moves no verdict.
 _REPLACEMENT = "\ufffd"
 _SUPPLEMENTARY = re.compile("[\U00010000-\U0010ffff]")
 
 
 def _neutralize_supplementary(script: str) -> str:
-    """SCRIPT with every codepoint at or above U+10000 replaced by U+FFFD,
-    one character for one character."""
+    """SCRIPT with each codepoint at or above U+10000 replaced by U+FFFD, one for one."""
     if _SUPPLEMENTARY.search(script) is None:
         return script
     return _SUPPLEMENTARY.sub(lambda _: _REPLACEMENT, script)
 
 
-# `lru_cache` gives a caller `cache_clear` to drop the parser of an earlier run.
+# `lru_cache` gives a caller `cache_clear`.
 @lru_cache(maxsize=1)
 def _parser() -> Parser:
     return Parser(Language(tree_sitter_bash.language()))
 
 
-# A detector also parses fragments, such as a `bash -c` argument. The cache
-# must keep the whole-file tree across those parses.
+# The cache keeps the file tree while a lint parses fragments such as `bash -c`.
 @lru_cache(maxsize=32)
 def parse(script: str) -> Node:
-    """The root node of SCRIPT parsed as bash, memoized so every lint shares it.
-
-    A syntax error becomes ``ERROR`` nodes, not an exception. Too many pipe
-    bytes or nested negations raise ``PathologicalInputError``. Callers only
-    read the tree."""
+    """The root node of SCRIPT as bash, shared by every lint, so never mutate it.
+    Too many pipes or nested negations raise ``PathologicalInputError``."""
     if script.count("|") > _MAX_PIPE_BYTES:
         raise PathologicalInputError(
             f"input carries more than {_MAX_PIPE_BYTES} pipe bytes; "
@@ -74,19 +66,16 @@ def parse(script: str) -> Node:
     return _hold_negations(source, _parser().parse(bytes(source)).root_node)
 
 
-# A `! {` nested inside another one shows in the tree only once its parent's `!`
-# is blanked, so `_hold_negations` needs one probe parse per level of nesting.
+# A nested `! {` shows only once its parent's `!` is blanked: one parse per level.
 _MAX_NEGATION_ROUNDS = 32
 
 _COMPOUND_OPENERS = frozenset({"{", "if", "while", "until", "for", "select", "case"})
 
 
 def _hold_negations(source: bytearray, root: Node) -> Node:
-    """ROOT, or the tree of SOURCE rewritten so each `!` before a compound command
-    gets its real tree. Each rewrite keeps every byte offset, and ROOT stands when
-    the rewrite adds a syntax error.
-    * `! { a; }` becomes `! ( a; )`, so a check reads that group as a subshell.
-    * A `!` before `if`, `while`, `until`, `for`, `select` or `case` becomes a blank."""
+    """ROOT, or SOURCE reparsed so each `!` on a compound command gets its real
+    tree. Offsets stay. `! { a; }` becomes `! ( a; )`, and other such `!` become
+    blanks. ROOT stands when the rewrite adds an error."""
     found, probe, tree = [], bytearray(source), root
     for _ in range(_MAX_NEGATION_ROUNDS + 1):
         unheld = _unheld_negations(tree, probe)
@@ -118,8 +107,8 @@ def _hold_negations(source: bytearray, root: Node) -> Node:
 
 
 def _unheld_negations(root: Node, probe: bytearray) -> list[tuple[int, int]]:
-    """(`!` offset, operand offset) for each `!` under ROOT that negates a
-    compound command the grammar read as a plain command."""
+    """(`!` offset, operand offset) for each `!` under ROOT on a compound command
+    that the grammar read as a plain command."""
     found = []
     for negation in iter_nodes(root, "negated_command"):
         operands = negation.named_children
@@ -127,8 +116,8 @@ def _unheld_negations(root: Node, probe: bytearray) -> list[tuple[int, int]]:
             continue
         name = next((c for c in operands[0].children if c.type == "command_name"), None)
         bang = negation.start_byte
-        # Bash reads `!{` as one word: only a `!` that stands alone negates. The
-        # test also keeps the probe loop finite, since it blanks only a `!`.
+        # Only a lone `!` negates (`!{` is a word). The loop blanks only a `!`,
+        # so this test also keeps it finite.
         if probe[bang : bang + 2] not in (b"! ", b"!\t") or name is None:
             continue
         if (node_text(name).split() or [""])[0] in _COMPOUND_OPENERS:
@@ -139,9 +128,7 @@ def _unheld_negations(root: Node, probe: bytearray) -> list[tuple[int, int]]:
 def assert_parseable(script: str) -> None:
     r"""Raise `UnparseableShellError` when the grammar cannot read SCRIPT.
 
-    Call this only where a lint claims that a whole FILE of shell is clean.
-    `parse` also reads fragments and `run:` blocks with `${{ … }}`, which do
-    not parse, so `parse` does not refuse.
+    Use it only for a whole FILE: fragments and `${{ … }}` blocks do not parse.
     """
     root = parse(script)
     if root.has_error:
@@ -157,9 +144,8 @@ def assert_parseable(script: str) -> None:
 
 
 def _first_error_location(root: Node, script: str) -> tuple[int, int]:
-    """1-based line and 0-based byte offset in SCRIPT of the first ERROR or
-    missing node. ROOT's byte offsets index the folded text, where U+FFFD is 3
-    bytes and the original was 4. The map goes through the character index."""
+    """1-based line and SCRIPT byte offset of the first ERROR or missing node.
+    ROOT indexes the folded text, so the map goes through the character index."""
     candidates = [
         (node.start_point[0] + 1, node.start_byte)
         for node in iter_nodes(root, "ERROR")
@@ -185,8 +171,7 @@ def _char_index_at_byte(safe: str, byte_offset: int) -> int:
 
 
 def _walk_missing(node: Node):
-    """Every `is_missing` descendant. tree-sitter marks an omitted token this
-    way, not as an ERROR node."""
+    """Every `is_missing` descendant: tree-sitter marks an omitted token so."""
     stack = [node]
     while stack:
         current = stack.pop()
@@ -196,34 +181,28 @@ def _walk_missing(node: Node):
 
 
 def code_children(node: Node) -> list[Node]:
-    """NODE's children without its comment nodes. In a `||` chain, a comment can
-    sit between the operator and its operand, and hide the operand from a check."""
+    """NODE's children without comments, which can sit between `||` and its operand."""
     return [child for child in node.children if child.type != "comment"]
 
 
 def iter_all_nodes(node: Node):
-    """Every descendant of NODE (inclusive), in document (pre-order) order."""
+    """Every descendant of NODE (inclusive), in source pre-order."""
     stack = [node]
     while stack:
         current = stack.pop()
         yield current
-        # Reverse so children are popped left-to-right → pre-order, source order.
+        # Reversed, so children pop left to right.
         stack.extend(reversed(current.children))
 
 
 def iter_nodes(node: Node, *types: str):
-    """Every descendant of NODE (inclusive) whose ``type`` is in TYPES, in document order."""
+    """Each descendant of NODE (inclusive) whose ``type`` is in TYPES, in order."""
     want = set(types)
     return (current for current in iter_all_nodes(node) if current.type in want)
 
 
 def is_arithmetic_command(node: Node) -> bool:
-    """True for an arithmetic `(( … ))` command.
-
-    The grammar gives `(( … ))` and a brace group `{ …; }` the same node type.
-    An arithmetic command fails with a constant 1. A brace group fails with the
-    status of its last command. The opening token tells them apart.
-    """
+    """True for `(( … ))`, which fails with 1. A brace group has its node type."""
     return (
         node.type == "compound_statement"
         and bool(node.children)
@@ -231,9 +210,8 @@ def is_arithmetic_command(node: Node) -> bool:
     )
 
 
-# Child types of a `command` that carry an argument VALUE. The absence of
-# `file_redirect` keeps a `>&2` out of an argument list. The substitution types
-# are absent too, so a bare `$(pwd)` is no argument. An addition changes verdicts.
+# `command` child types that carry an argument VALUE: not `>&2`, not a bare
+# `$(pwd)`. An addition changes verdicts.
 ARGUMENT_TYPES = frozenset(
     {
         "word",
@@ -247,17 +225,13 @@ ARGUMENT_TYPES = frozenset(
 )
 
 
-# Leaf types that separate siblings in a list. A trailing comment after one
-# speaks for the item it ends, never for the next item.
+# Leaf types that separate list items. A trailing comment speaks for the item it ends.
 SEPARATORS = frozenset({";", "&", ";;", ","})
 
 
 def opening_lines(root: Node) -> frozenset[int]:
-    """The 1-based lines whose last token opens a construct that continues
-    onto the next line (see ``_cts_annotations.CommentMap``).
-
-    A token belongs to its parent node. The JavaScript grammar uses it too.
-    """
+    """The 1-based lines whose last token opens a construct that continues onto
+    the next line. The JS grammar uses it too."""
     last: dict[int, Node] = {}
     stack = [root]
     while stack:
@@ -284,10 +258,8 @@ def node_text(node: Node) -> str:
 
 
 def unquote(raw: str) -> str:
-    """RAW after bash's quote removal: `'/dev/null'`, `\\/dev/null` and `/dev/"null"`
-    all read `/dev/null`. An expansion keeps its text, so `"$HOME"` reads `$HOME`.
-    RAW that is not one shell word, such as `a b`, loses only one pair of quotes."""
-    # A word with no quote and no backslash is its own value, so it needs no parse.
+    """RAW after bash's quote removal: `/dev/"null"` reads `/dev/null`, and
+    `"$HOME"` reads `$HOME`. RAW that is not one word loses one pair of quotes."""
     if not any(char in raw for char in "\"'\\"):
         return raw
     word = _word(raw)
@@ -298,13 +270,11 @@ def unquote(raw: str) -> str:
     return raw
 
 
-# A separate cache from `parse`: one entry per word would evict the file trees
-# that the lints share there.
+# Not `parse`'s cache: one entry per word would evict the shared file trees.
 @lru_cache(maxsize=4096)
 def _word(raw: str) -> Node | None:
-    """The node that spells RAW when the grammar reads RAW as one argument word,
-    or None. RAW is parsed after `: `, so `x=1` and `while` read as arguments.
-    RAW that would crash the C parser, or that `parse` refuses, is None."""
+    """RAW's node when the grammar reads it as one argument of `:`, else None.
+    Input that `parse` refuses or that crashes the C parser gives None."""
     if _SUPPLEMENTARY.search(raw) is not None or raw.count("|") > _MAX_PIPE_BYTES:
         return None
     root = _parser().parse(f": {raw}".encode("utf-8")).root_node
@@ -330,15 +300,13 @@ def _kept(match: re.Match[str]) -> str:
 
 
 def _quote_removed(node: Node) -> str:
-    """The text of the word NODE after quote removal. A part that is not quoted
-    text, such as an expansion, keeps its text."""
+    """The word NODE after quote removal. An expansion part keeps its text."""
     text = node_text(node)
     if node.type == "word":
         return _BACKSLASH.sub(_kept, text)
     if node.type == "raw_string":
         return text[1:-1]
-    # The escapes of `$'…'` are not decoded here, so a word with one keeps its
-    # text and matches no bare spelling.
+    # `$'…'` escapes are not decoded, so such a word keeps its text.
     if node.type == "ansi_c_string" and "\\" not in text:
         return text[2:-1]
     if node.type == "string":
@@ -349,9 +317,8 @@ def _quote_removed(node: Node) -> str:
 
 
 def _string_removed(node: Node) -> str:
-    """The text of the `"…"` string NODE after quote removal. The grammar leaves a
-    newline and a lone `$` out of every child. So the literal text comes from the
-    gaps between the expansions."""
+    """The `"…"` NODE after quote removal, read from the gaps between expansions:
+    no child holds a newline or a lone `$`."""
     raw = node.text or b""
     base = node.start_byte
     pieces = []
@@ -371,8 +338,8 @@ def _literal(text: bytes) -> str:
 
 
 class RedirectParts(NamedTuple):
-    """A `file_redirect`'s pieces. The descriptor is None for the operator's
-    default. The destination is after quote removal, and "" when there is none."""
+    """A `file_redirect`'s pieces. The descriptor is None for the default. The
+    destination is unquoted, or "" when absent."""
 
     descriptor: "str | None"
     operator: str
@@ -384,11 +351,8 @@ _BRACE_DESCRIPTOR = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
 
 
 def _argument_descriptor(redirect: Node) -> "str | None":
-    """The descriptor the grammar hands to the command as its last argument.
-
-    Two forms parse that way: the word `{name}>…` and the `number` `0` of
-    `0>…`. Each ends where the redirect starts. With a space, `cmd 0 >f`
-    passes `0` as an argument."""
+    """The `{name}` or `0` that the grammar reads as the command's last argument
+    when no space precedes the redirect."""
     before = redirect.prev_sibling
     if before is not None and before.type == "command" and before.children:
         before = before.children[-1]
@@ -403,8 +367,8 @@ def _argument_descriptor(redirect: Node) -> "str | None":
 def redirect_parts(redirect: Node) -> RedirectParts:
     """(descriptor, operator, destination) of a ``file_redirect``.
 
-    The destination is the token right AFTER the operator. The grammar can put a
-    later argument in the same node: `foo >/dev/null "a;b"` holds the string."""
+    The destination is the token right AFTER the operator: the node of
+    `foo >/dev/null "a;b"` also holds the string."""
     children = redirect.children
     index = next((i for i, c in enumerate(children) if not c.is_named), None)
     descriptor = next(
@@ -418,9 +382,8 @@ def redirect_parts(redirect: Node) -> RedirectParts:
 
 
 def own_redirects(node: Node) -> list[Node]:
-    """The `file_redirect` children of NODE, plus those a `heredoc_redirect` child
-    carries: the grammar puts the `>f` of `cat <<EOF >f` inside the heredoc node.
-    A redirect deeper in the tree belongs to another command."""
+    """NODE's `file_redirect` children, plus those inside a `heredoc_redirect`
+    child (`cat <<EOF >f`). A deeper redirect belongs to another command."""
     found = []
     for child in node.children:
         if child.type == "file_redirect":
@@ -431,11 +394,8 @@ def own_redirects(node: Node) -> list[Node]:
 
 
 def apply_redirect(streams: dict[str, str], redirect: RedirectParts) -> None:
-    """Point the descriptors in STREAMS where bash points them after REDIRECT.
-
-    Bash applies redirects from left to right, so a caller replays them in source
-    order. A target of "" is the inherited stream, and "-" is a closed one. A `>&`
-    with no descriptor and a target that is no number acts as `&>`."""
+    """Point STREAMS where bash points them after REDIRECT; replay in source order.
+    "" is inherited, "-" is closed. `>&` with no descriptor or number acts as `&>`."""
     descriptor, operator, destination = redirect
     duplicate = operator in (">&", "<&") and destination.isdigit()
     default = "0" if operator.startswith("<") else "1"
@@ -452,8 +412,7 @@ def apply_redirect(streams: dict[str, str], redirect: RedirectParts) -> None:
 
 
 def program_name(word: str) -> str:
-    """WORD as a program name: quotes removed, directories stripped, so
-    `/usr/bin/timeout` reads as `timeout`."""
+    """WORD unquoted and without directories: `/usr/bin/timeout` reads `timeout`."""
     return unquote(word).rsplit("/", 1)[-1]
 
 
@@ -473,8 +432,8 @@ BASH_BUILTINS = frozenset(
 
 
 def _prefix_options(words: Sequence[str]) -> tuple[list[str], list[str]]:
-    """The options after WORDS[0], and the words after those options. A `--`
-    ends the options, and a `-` alone is not one."""
+    """The options after WORDS[0], and the words after them. `--` ends the
+    options, and a lone `-` is no option."""
     options: list[str] = []
     rest = list(words[1:])
     while rest and unquote(rest[0]).startswith("-") and unquote(rest[0]) != "-":
@@ -499,11 +458,8 @@ def is_lookup(words: Sequence[str]) -> bool:
 
 
 def unprefixed(words: Sequence[str]) -> list[str]:
-    """The words of the command that WORDS runs, past each `command` or `builtin`
-    word: `command cd sub` runs `cd sub`. The result is [] when WORDS runs nothing,
-    as for `command -v`, an unknown option, or `builtin make`. Call this only on a
-    shell command's words, because a wrapper runs a program with that name
-    (`env command make`)."""
+    """The words WORDS runs past each `command` or `builtin`, or [] for
+    `command -v`, an unknown option, or `builtin make`. Shell words only."""
     rest = list(words)
     while rest and unquote(rest[0]) in ("command", "builtin"):
         name = unquote(rest[0])
@@ -516,10 +472,7 @@ def unprefixed(words: Sequence[str]) -> list[str]:
 
 
 def command_name(node: Node) -> str | None:
-    """The command word of NODE, or None when NODE is not a `command`.
-
-    A `command` that runs no program, such as `FOO=1 >out`, has a zero-width
-    `command_name`. The result there is `""`, a name that matches nothing."""
+    """NODE's command word, None for no `command`, or `""` for `FOO=1 >out`."""
     if node.type != "command":
         return None
     for child in node.children:
@@ -529,10 +482,8 @@ def command_name(node: Node) -> str | None:
 
 
 def command_arguments(command: Node) -> list[Node]:
-    """A `command` node's name and argument nodes, in order.
-
-    The name comes as its CHILDREN, so a name like `"$tool"` reads at the same
-    granularity as an argument. A redirect or an assignment is no argument."""
+    """A `command` node's name CHILDREN and argument nodes, in order, without
+    redirects or assignments."""
     args: list[Node] = []
     for child in command.children:
         if child.type == "command_name":
@@ -543,9 +494,7 @@ def command_arguments(command: Node) -> list[Node]:
 
 
 def command_words(command: Node) -> list[str]:
-    """COMMAND's name followed by its argument words, as written.
-
-    The name stays ONE word, so a caller can strip a wrapper such as `sudo`."""
+    """COMMAND's name, as ONE word, and argument words, as written."""
     return [node_text(child) for child in word_nodes(command)]
 
 
@@ -558,20 +507,15 @@ def word_nodes(command: Node) -> list[Node]:
     ]
 
 
-# Statements that run a condition and branch on its exit status. The grammar
-# parses `until` as a `while_statement` too, so there is no `until_statement`.
+# Statements that branch on a condition. `until` parses as a `while_statement`.
 CONDITION_STATEMENTS = frozenset({"if_statement", "elif_clause", "while_statement"})
-# The children that end a statement's condition. An `if` or `elif` holds its
-# body after a bare `then` token, and a loop holds it in a `do_group` node.
+# A condition ends at `then` (`if`, `elif`) or at a `do_group` (loops).
 _CONDITION_END_TYPES = frozenset({"then", "do_group"})
 
 
 def condition_parts(statement: Node) -> list[Node]:
-    """The statements that form STATEMENT's condition, or [] when STATEMENT is
-    not in `CONDITION_STATEMENTS`.
-
-    Read by position, not by the `condition` field: the grammar sets that field
-    on `if` and `while` but not on `elif_clause`."""
+    """The statements in STATEMENT's condition, by position: `elif_clause` has
+    no `condition` field."""
     if statement.type not in CONDITION_STATEMENTS:
         return []
     parts: list[Node] = []
@@ -584,7 +528,7 @@ def condition_parts(statement: Node) -> list[Node]:
 
 
 def in_condition(node: Node) -> bool:
-    """Whether NODE is one of the statements that form its parent's condition."""
+    """Whether NODE is a statement in its parent's condition."""
     parent = node.parent
     return parent is not None and any(
         part.id == node.id for part in condition_parts(parent)
@@ -595,9 +539,8 @@ _GROUPS = frozenset({"compound_statement", "subshell"})
 
 
 def status_carrier(node: Node) -> Node:
-    """NODE, or the outermost statement whose exit status is NODE's. A `{ …; }` or
-    `( … )` exits with the status of its last statement, unless it backgrounds
-    it, and a redirected statement exits with the status of its body."""
+    """NODE, or the outermost statement whose exit status is NODE's: a group's
+    last statement unless backgrounded, or a redirected statement's body."""
     while (parent := node.parent) is not None:
         if parent.type == "redirected_statement":
             body = parent.child_by_field_name("body")
@@ -617,10 +560,8 @@ def status_carrier(node: Node) -> Node:
 
 
 def condition_commands(root: Node, statements: frozenset[str]) -> list[Node]:
-    """Every `command` under ROOT that runs inside the condition of a statement
-    whose type is in STATEMENTS, at any depth: under `!`, in a list or a
-    pipeline, or in a `$(…)`. A function the condition defines does not run
-    its body, so no command inside that body counts."""
+    """Each `command` at any depth in the condition of a STATEMENTS statement
+    under ROOT, except in a function that the condition defines."""
     commands: list[Node] = []
     for statement in iter_nodes(root, *statements):
         for part in condition_parts(statement):
@@ -633,8 +574,7 @@ def condition_commands(root: Node, statements: frozenset[str]) -> list[Node]:
 
 
 def _inside_definition(node: Node, top: Node) -> bool:
-    """Whether a `function_definition` sits between NODE and TOP, TOP included.
-    NODE lies at or under TOP."""
+    """Whether a `function_definition` sits between NODE and TOP (included)."""
     current: Node | None = node
     while current is not None and current.id != top.id:
         current = current.parent
@@ -643,8 +583,8 @@ def _inside_definition(node: Node, top: Node) -> bool:
     return False
 
 
-# Every character that `str.splitlines()` splits on. A bash comment ends only at
-# `\n`, so it can hold the others. Blanking keeps them, so line numbers agree.
+# Every character `str.splitlines()` splits on. A bash comment can hold all but
+# `\n`, and blanking keeps them, so line numbers agree.
 _LINE_BOUNDARIES = frozenset("\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029")
 _NOT_LINE_BOUNDARY = re.compile(
     "[^" + re.escape("".join(sorted(_LINE_BOUNDARIES))) + "]"
@@ -652,11 +592,9 @@ _NOT_LINE_BOUNDARY = re.compile(
 
 
 def comment_spans(script: str) -> list[tuple[int, int]]:
-    """(start, end) CHARACTER offsets in SCRIPT of every bash ``comment`` node,
-    in source order. tree-sitter gives byte offsets into the folded text, and
-    this is the one map back to SCRIPT."""
+    """(start, end) CHARACTER offsets in SCRIPT of each bash ``comment`` node."""
     # The fold keeps character indices. Comments never nest, so one forward pass
-    # over the sorted spans decodes each byte gap once.
+    # decodes each byte gap once.
     safe = _neutralize_supplementary(script)
     encoded = safe.encode("utf-8")
     spans: list[tuple[int, int]] = []
@@ -672,10 +610,7 @@ def comment_spans(script: str) -> list[tuple[int, int]]:
 
 
 def strip_comments(script: str) -> str:
-    """SCRIPT with every bash ``comment`` node blanked to spaces.
-
-    Line boundaries stay, so the lines of the result align with SCRIPT's. The
-    grammar decides what a comment is, so the ``#`` in ``"a#b"`` stays code."""
+    """SCRIPT with each bash ``comment`` blanked to spaces, lines kept."""
     pieces: list[str] = []
     char = 0
     for start, end in comment_spans(script):

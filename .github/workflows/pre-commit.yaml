@@ -13,9 +13,7 @@ permissions:
   contents: read
 
 jobs:
-  # Each step is gated on the root file it needs, so the job is a no-op in a consumer that
-  # has none of them. template-sync delivers this workflow without .pre-commit-config.yaml,
-  # package.json or .nvmrc. An absent .pre-commit-config.yaml means no hooks to run.
+  # Each step gates on its root file: template-sync can deliver this workflow without one.
   pre-commit:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -23,32 +21,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # setup-python provides the `python3.11` on PATH that pre-commit binds
-      # every `language: python` hook to (default_language_version). uvx runs
-      # pre-commit itself; the two versions are kept in sync by
-      # tests/test_version_sync.py.
+      # Must match default_language_version in .pre-commit-config.yaml.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         id: python
         with:
           python-version: "3.11"
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-      # Node deps must be installed for the node-based `language: system` hooks:
-      # check-proto-pollution does `import ts from "typescript"`, which resolves
-      # from the repo's node_modules (ESM ignores NODE_PATH), so the module is
-      # absent until `pnpm install` runs.
+      # Node hooks import from node_modules; ESM ignores NODE_PATH.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         id: node
         with:
           node-version-file: ".nvmrc"
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
       - name: Install node deps
-        # No --frozen-lockfile: the repo gitignores pnpm-lock.yaml, so CI resolves
-        # from package.json against the registry.
+        # The repo gitignores pnpm-lock.yaml.
         run: pnpm install --no-frozen-lockfile
-      # A hook environment is a venv or node env bound to the exact interpreter that built it.
-      # When setup-python or setup-node moves to a new patch release, pre-commit finds every
-      # cached environment broken and rebuilds it, and a key that still hits is never saved
-      # again. So the key carries both versions, and a toolchain bump starts a fresh cache.
+      # A hook env binds to the exact interpreter, so the key holds both toolchain versions.
       - name: Restore pre-commit cache
         id: pre-commit-cache
         if: hashFiles('.pre-commit-config.yaml') != ''
@@ -57,8 +45,7 @@ jobs:
           path: ~/.cache/pre-commit
           key: pre-commit-${{ runner.os }}-py${{ steps.python.outputs.python-version }}-node${{ steps.node.outputs.node-version }}-${{ hashFiles('.pre-commit-config.yaml') }}
           restore-keys: pre-commit-${{ runner.os }}-py${{ steps.python.outputs.python-version }}-node${{ steps.node.outputs.node-version }}-
-      # Every environment is built here, before any hook runs, so the save below can tell a
-      # complete store from one a failed download or a cancel left half built.
+      # Build all envs first, so the save can skip a half-built store.
       - name: Install the hook environments
         id: install-hooks
         if: hashFiles('.pre-commit-config.yaml') != ''
@@ -66,8 +53,7 @@ jobs:
       - name: Run pre-commit
         if: hashFiles('.pre-commit-config.yaml') != ''
         run: uvx pre-commit==4.6.0 run --all-files --show-diff-on-failure
-      # Saved when a hook fails too, since the environments are complete either way. Only a
-      # store whose install succeeded is saved: a key that hits is never saved again.
+      # Save even when a hook fails. A key that hits is never saved again.
       - name: Save pre-commit cache
         if: ${{ !cancelled() && steps.install-hooks.outcome == 'success' && steps.pre-commit-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -75,8 +61,7 @@ jobs:
           path: ~/.cache/pre-commit
           key: ${{ steps.pre-commit-cache.outputs.cache-primary-key }}
 
-  # Stable Required check: runs even when `pre-commit` is cancelled/skipped, so
-  # a protected branch never gets stuck on a check that never reports.
+  # The required check reports even when `pre-commit` is cancelled or skipped.
   pre-commit-passed: # required-check: true
     if: always()
     needs: [pre-commit]

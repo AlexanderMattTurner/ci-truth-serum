@@ -26,9 +26,9 @@ You are on the wrong side of this rule the moment you write any of these:
 - a filter dropping `>&2`-shaped tokens from an argument list.
 
 Each is a re-implementation of the grammar, and each one gets a different subset
-of real shell wrong. `_cts_bash_ast`'s own docstring records the first round of this:
-two lints' hand-rolled quote/heredoc state machines "mis-parsed real shell", which
-is why the module exists. `check-versionless-install` grew every one of the five
+of real shell wrong. `_cts_bash_ast` exists because of the first round of this:
+two lints' hand-rolled quote/heredoc state machines mis-parsed real shell.
+`check-versionless-install` grew every one of the five
 above and shipped four false positives in a day — help text read as a command, a
 `;` inside quotes starting a new command, `>&2` read as a package name, an
 interpreter name in a message counting as an executor — before being rewritten on
