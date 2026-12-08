@@ -54,11 +54,10 @@ def inside_substitution(prefix: str) -> bool:
 def logical_lines(text: str) -> list[tuple[int, str]]:
     """Join continued lines, and tag each with the 1-based line where it starts.
 
-    A line continues after a joiner, or while a substitution is open. This is the ONE
-    joiner every line-oriented shell lint here scans through, so a construct wrapped
-    across lines cannot evade any of them. The meta-test in
-    tests/cts/test_shell_hook_traversal.py holds each shell lint to it, or to the full
-    ``_cts_bash_ast`` grammar.
+    A line continues after a joiner, or while a substitution is open. The meta-test in
+    tests/cts/test_shell_hook_traversal.py holds each shell lint to this joiner, or to
+    the full ``_cts_bash_ast`` grammar, so a construct wrapped across lines cannot
+    evade a lint.
     """
     out: list[tuple[int, str]] = []
     pending = ""

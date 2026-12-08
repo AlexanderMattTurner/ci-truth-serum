@@ -14,7 +14,8 @@ SOUNDNESS: the anchor must be a tree that the work ran on.
   * The anchor is an ANCESTOR of the head, because a force-push rewrites history.
   * The anchor EXPIRES, because a pass also caches its registry, base image and toolchain.
 
-Each check falls back to "no anchor" and prints its reason to stderr. Stdlib only: the
+A run that fails a check is skipped for the next older one, except an expired run, which ends
+the search with "no anchor". Each check prints its reason to stderr. Stdlib only: the
 decide job runs on a bare runner, and shells out to `gh api` and `git`.
 
 Env: GITHUB_REPOSITORY, GH_TOKEN, WORKFLOW_REF, HEAD_BRANCH, HEAD_SHA,
@@ -50,8 +51,8 @@ def gh_api(path: str) -> dict | None:
 
 
 def git_ok(*args: str) -> bool:
-    # cwd-git-ok: names the process's own working directory explicitly,
-    # so an in-process caller never inherits a stale one.
+    # cwd-git-ok: decide-reusable-diff.sh runs this script inside the checkout
+    # that it judges, so the process's own directory is the right repository.
     return (
         subprocess.run(
             ["git", *args],

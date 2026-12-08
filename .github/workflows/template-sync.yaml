@@ -54,6 +54,8 @@ jobs:
       # The review and resolver files call AlexanderMattTurner/agent-review and
       # agent-resolve-merge-conflicts at pins that this repository moves.
       # So the template's copies of those files never apply here.
+      # Also exclude a file this repo GENERATES, or the merge and the generator undo each
+      # other every week.
       exclude-paths: >-
         .github/workflows/security-vulnerability-scan.yaml
         .github/prompts/security-vulnerability-scan.md
