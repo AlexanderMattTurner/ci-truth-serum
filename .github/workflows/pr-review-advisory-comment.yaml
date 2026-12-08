@@ -1,10 +1,7 @@
 name: PR review advisory comment
 
-# Applies the risk:* label and writes the "PR review advisory" result to the JOB SUMMARY, not
-# a comment, which would wake each subscribed agent. A workflow_run gets a write token in the
-# BASE repo, so a fork PR gets its label too. It is NOT a required status check.
-# SECURITY: it never runs PR-head code. The default branch renders the artifact as untrusted
-# DATA, re-checks the label against the enum, and finds the PR from the trusted head SHA.
+# Applies the risk:* label and writes the advisory to the JOB SUMMARY; a comment wakes agents.
+# SECURITY: it runs no PR-head code and reads the artifact as untrusted DATA.
 on: # zizmor: ignore[dangerous-triggers]
   workflow_run:
     # unfiltered-listener-ok: the advisory answers pull requests, whose head branch is any branch of this repo or of a fork
@@ -14,14 +11,12 @@ on: # zizmor: ignore[dangerous-triggers]
 permissions: {}
 
 concurrency:
-  # One render per head repo and branch; a newer compute supersedes the stale advisory.
   group: pr-review-advisory-comment-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: true
 
 jobs:
   comment:
     name: Apply the risk label and render the review advisory
-    # Only a successful compute run for a pull_request event uploaded an artifact.
     if: >-
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.conclusion == 'success'
@@ -33,8 +28,7 @@ jobs:
       issues: write # create the risk:* repo labels on first use
       actions: read # download the compute run's artifact
     steps:
-      # The trusted default branch (NOT the PR head), the default for workflow_run, holds the
-      # renderer, the script, and .gitattributes, whose linguist-generated set the order reads.
+      # The default branch, NOT the PR head.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
