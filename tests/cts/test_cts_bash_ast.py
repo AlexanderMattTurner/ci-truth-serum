@@ -1,16 +1,17 @@
-"""Example-based tests (mutation oracle) for ci_truth_serum/_cts_bash_ast.py — the shared
-tree-sitter-bash wrapper every shell lint parses through.
+"""Example-based tests for ci_truth_serum/_cts_bash_ast.py.
 
-Pins the exact contract of ``parse`` and ``iter_nodes`` (a real bash tree, node
-type filtering, document pre-order ordering) and of the node-reading helpers the
-lints share — ``node_text``, ``unquote``, ``command_name``, ``command_arguments``,
-``command_words`` and the ``ARGUMENT_TYPES`` set the last two read. Each answers
-one structural question for every lint at once, so a wrong answer here is wrong
-in eleven modules: these assertions are what makes such a change loud instead of
-a silently moved verdict.
+That module wraps tree-sitter-bash, and every shell lint parses through it.
 
-The property/fuzz invariants live in ``test_fuzz_bash_ast.py``; this suite is the
-per-module oracle the mutation gate runs, so every assertion is exact.
+These tests pin the exact contract of ``parse`` and ``iter_nodes``. ``parse``
+returns a real bash tree. ``iter_nodes`` filters by node type and gives the nodes
+in document pre-order. The tests also pin the node-reading helpers that the lints
+share: ``node_text``, ``unquote``, ``command_name``, ``command_arguments``,
+``command_words``, and the ``ARGUMENT_TYPES`` set that the last two read. Each
+helper answers one structural question for all the lints. A wrong answer here is
+wrong in eleven modules, and these assertions make that change loud.
+
+``test_fuzz_bash_ast.py`` holds the property and fuzz invariants. Every assertion
+in this file is exact.
 """
 
 import pytest

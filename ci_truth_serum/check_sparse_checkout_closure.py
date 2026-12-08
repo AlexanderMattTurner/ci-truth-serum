@@ -37,7 +37,6 @@ from tree_sitter import Node
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    ARGUMENT_TYPES,
     PathologicalInputError,
     command_arguments,
     command_name,
@@ -59,6 +58,7 @@ from _cts_py_imports import (  # noqa: E402,I001  # pylint: disable=wrong-import
     interpreter_scripts,
     walk_imports,
 )
+from _cts_bash_ast import word_nodes  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 # One decoded JSON/YAML object whose keys this module does not model.
 JsonObject = dict[str, Any]
@@ -290,16 +290,6 @@ _ACTION_PATH_VARS = frozenset({"$GITHUB_ACTION_PATH", "${GITHUB_ACTION_PATH}"})
 _ACTION_PATH_EXPR = re.compile(r"\$\{\{\s*github\.action_path\s*\}\}")
 
 
-def _word_nodes(command: Node) -> list[Node]:
-    """COMMAND's name node, then its argument nodes: the nodes behind
-    `command_words`."""
-    return [
-        child
-        for child in command.children
-        if child.type == "command_name" or child.type in ARGUMENT_TYPES
-    ]
-
-
 def _word_path(word: Node, action_dir: str | None) -> str:
     """WORD with one layer of quotes removed, as the path it names. In a
     composite action, `$GITHUB_ACTION_PATH` becomes ACTION_DIR and `..` folds.
@@ -331,7 +321,7 @@ def _step_commands(step: JsonObject) -> list[list[str]]:
     if action_dir is not None:
         run = _ACTION_PATH_EXPR.sub(lambda _: action_dir, run)
     return [
-        [_word_path(word, action_dir) for word in _word_nodes(node)]
+        [_word_path(word, action_dir) for word in word_nodes(node)]
         for node in iter_nodes(parse_bash(run), "command")
     ]
 
@@ -433,7 +423,7 @@ def _shell_targets(text: str) -> tuple[set[str], set[str]]:
             if arguments:
                 shell.add(unquote(node_text(arguments[0])))
             continue
-        words = [_word_path(word, None) for word in _word_nodes(node)]
+        words = [_word_path(word, None) for word in word_nodes(node)]
         script = _run_shell_script(words)
         if script is not None:
             shell.add(script)

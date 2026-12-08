@@ -23,23 +23,11 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_linecheck import opted_out, workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import PR_TRIGGERS, is_pr_triggered, report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "concurrency-not-required"
-PR_TRIGGERS = ("pull_request", "pull_request_target")
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
-
-
-def _is_pr_triggered(triggers: object) -> bool:
-    """True if a workflow's parsed `on:` value, as a scalar, a list or a mapping,
-    declares a pull_request trigger."""
-    if isinstance(triggers, str):
-        return triggers in PR_TRIGGERS
-    if isinstance(triggers, list):
-        return any(t in PR_TRIGGERS for t in triggers)
-    if isinstance(triggers, dict):
-        return any(t in triggers for t in PR_TRIGGERS)
-    return False
 
 
 def _has_concurrency(doc: dict) -> bool:
@@ -83,7 +71,7 @@ def check_file(path: Path) -> tuple[int | None, str] | None:
         return None
     # PyYAML parses the bareword key `on:` as the boolean True (YAML 1.1).
     triggers = doc.get("on", doc.get(True))
-    if not _is_pr_triggered(triggers):
+    if not is_pr_triggered(triggers):
         return None
     if _has_concurrency(doc):
         return None
@@ -101,22 +89,11 @@ def check_file(path: Path) -> tuple[int | None, str] | None:
 
 
 def main() -> int:
-    files = workflow_files(WORKFLOWS_DIR)
-    total = 0
-    for path in files:
-        found = check_file(path)
-        if found is None:
-            continue
-        line, message = found
-        rel = path.relative_to(REPO_ROOT)
-        loc = f"file={rel},line={line}" if line else f"file={rel}"
-        print(f"::error {loc}::{message}")
-        total += 1
-
-    if total:
-        print(f"\nERROR: {total} violation(s) found.")
-        return 1
-    return 0
+    return report_workflow_findings(
+        workflow_files(WORKFLOWS_DIR),
+        REPO_ROOT,
+        lambda path: filter(None, [check_file(path)]),
+    )
 
 
 if __name__ == "__main__":

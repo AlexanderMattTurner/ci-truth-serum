@@ -47,9 +47,14 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     unwrap_expression,
     MATRIX_REF,
     workflow_files as _workflow_files,
-    yaml_comment_view,
 )
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+    PR_TRIGGERS,
+    locate_trigger,
+    report_workflow_findings,
+    trigger_names,
+)
 from check_required_event_closure import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     ExpressionError,
     _Parser,
@@ -63,33 +68,11 @@ ALLOW = "matrix-context-ok"
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
-PR_TRIGGERS = ("pull_request", "pull_request_target")
 
 # `# required-check: true|false` in a job block. A `false` carries `# <reason>` in `rest`.
 _CLASSIFY = re.compile(rf"#\s*{MARKER}\s*:\s*(true|false)\b(?P<rest>.*)")
 # A non-empty trailing comment justifying an advisory classification.
 _REASON = re.compile(r"#\s*\S")
-
-
-def _locate_trigger(text: str, trigger: str) -> tuple[int, bool]:
-    """Return (1-based line number, opted-out) for the first occurrence of trigger."""
-    pairs = zip(text.splitlines(), yaml_comment_view(text))
-    for num, (line, said) in enumerate(pairs, 1):
-        if re.match(rf"^\s*{trigger}\s*:", line):
-            # SAID is that line's comment, so a `#` in a quoted scalar opts nobody out.
-            return num, annotated(said, OPT_OUT, require_reason=False)
-    return 1, False
-
-
-def _trigger_names(triggers: object) -> set[str]:
-    """The trigger names an `on:` value declares, as a scalar, a list or a mapping."""
-    if isinstance(triggers, str):
-        return {triggers}
-    if isinstance(triggers, list):
-        return {t for t in triggers if isinstance(t, str)}
-    if isinstance(triggers, dict):
-        return {k for k in triggers if isinstance(k, str)}
-    return set()
 
 
 def _reporter_names(jobs: dict) -> list[str]:
@@ -164,13 +147,13 @@ def check_file(path: Path) -> list[tuple[int | None, str]]:
 
     # PyYAML parses the bareword key `on:` as the boolean True (YAML 1.1).
     triggers = doc.get("on", doc.get(True))
-    names = _trigger_names(triggers)
+    names = trigger_names(triggers)
 
     pr_line: int | None = None
     opted_out = False
     for trigger in PR_TRIGGERS:
         if trigger in names:
-            line, out = _locate_trigger(text, trigger)
+            line, out = locate_trigger(text, trigger, OPT_OUT)
             if pr_line is None:
                 pr_line = line
             if out:
@@ -441,22 +424,13 @@ def workflow_files() -> list[Path]:
 
 
 def main() -> int:
-    total = 0
-    for path in workflow_files():
-        rel = path.relative_to(REPO_ROOT)
-        for line, message in check_file(path):
-            loc = f"file={rel},line={line}" if line else f"file={rel}"
-            print(f"::error {loc}::{message}")
-            total += 1
-
-    if total:
-        print(f"\nERROR: {total} violation(s) found.")
-        print(
-            "An unclassified always() reporter silently escapes the "
-            "required-status-check set."
-        )
-        return 1
-    return 0
+    return report_workflow_findings(
+        workflow_files(),
+        REPO_ROOT,
+        check_file,
+        footer="An unclassified always() reporter silently escapes the "
+        "required-status-check set.",
+    )
 
 
 if __name__ == "__main__":

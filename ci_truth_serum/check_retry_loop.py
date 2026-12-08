@@ -40,6 +40,7 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     source_lines,
 )
 from _cts_comments import shell_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_bash_ast import is_arithmetic_command, iter_all_nodes  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "retry-loop-ok"
 
@@ -71,14 +72,6 @@ _CLOCKS = frozenset({"SECONDS", "EPOCHSECONDS", "EPOCHREALTIME"})
 _TRANSPARENT_PREFIXES = frozenset(
     {"time", "command", "builtin", "nohup", "sudo", "exec"}
 )
-
-
-def _walk(node: Node) -> Iterator[Node]:
-    stack = [node]
-    while stack:
-        current = stack.pop()
-        yield current
-        stack.extend(reversed(current.children))
 
 
 def _own_nodes(body: Node) -> Iterator[Node]:
@@ -130,7 +123,11 @@ def _stepped_names(nodes: list[Node]) -> set[str]:
             steps = bool(operators & _STEP_OPERATORS) or (
                 "=" in operators
                 and target
-                in {_variable_name(v) for c in node.children[2:] for v in _walk(c)}
+                in {
+                    _variable_name(v)
+                    for c in node.children[2:]
+                    for v in iter_all_nodes(c)
+                }
             )
             if steps and target:
                 stepped.add(target)
@@ -140,7 +137,7 @@ def _stepped_names(nodes: list[Node]) -> set[str]:
             if target_node is None or value is None:
                 continue
             if value.type == "arithmetic_expansion" and node_text(target_node) in {
-                _variable_name(v) for v in _walk(value)
+                _variable_name(v) for v in iter_all_nodes(value)
             }:
                 stepped.add(node_text(target_node))
     return stepped
@@ -148,7 +145,7 @@ def _stepped_names(nodes: list[Node]) -> set[str]:
 
 def _compares(node: Node) -> bool:
     """True when the arithmetic chain rooted at NODE holds a comparison."""
-    return any(c.type in _COMPARISONS for n in _walk(node) for c in n.children)
+    return any(c.type in _COMPARISONS for n in iter_all_nodes(node) for c in n.children)
 
 
 def _tested_names(roots: list[Node]) -> set[str]:
@@ -160,7 +157,7 @@ def _tested_names(roots: list[Node]) -> set[str]:
     def visit(node: Node) -> None:
         if node.type in _ARITHMETIC and _is_arithmetic_chain(node):
             if _compares(node):
-                names.update(_variable_name(n) for n in _walk(node))
+                names.update(_variable_name(n) for n in iter_all_nodes(node))
             return
         names.add(_variable_name(node))
         for child in node.children:
@@ -171,18 +168,13 @@ def _tested_names(roots: list[Node]) -> set[str]:
     return names - {""}
 
 
-def _is_arithmetic_command(node: Node) -> bool:
-    """True for a `(( … ))` run as a command, a `compound_statement` that opens with `((`."""
-    return node.type == "compound_statement" and bool(
-        node.children and node.children[0].type == "(("
-    )
-
-
 def _substitutes_seq(node: Node) -> bool:
     """True for a `$(seq …)` word."""
     if node.type != "command_substitution":
         return False
-    return any(command_name(c) == "seq" for c in _walk(node) if c.type == "command")
+    return any(
+        command_name(c) == "seq" for c in iter_all_nodes(node) if c.type == "command"
+    )
 
 
 def _iterates_a_budget(node: Node) -> bool:
@@ -223,9 +215,9 @@ def _build_loop(node: Node) -> Loop:
     # A stepped variable counts only where the header or a body test compares it.
     tested = _tested_names(
         header
-        + [c for c in owned if c.type == "test_command" or _is_arithmetic_command(c)]
+        + [c for c in owned if c.type == "test_command" or is_arithmetic_command(c)]
     )
-    stepped = _stepped_names([n for c in header for n in _walk(c)] + owned)
+    stepped = _stepped_names([n for c in header for n in iter_all_nodes(c)] + owned)
     return Loop(
         line=node.start_point[0] + 1,
         end_line=node.end_point[0] + 1,
@@ -236,7 +228,9 @@ def _build_loop(node: Node) -> Loop:
 
 
 def _loops(source: str) -> list[Loop]:
-    return [_build_loop(n) for n in _walk(parse(source)) if n.type in _LOOP_TYPES]
+    return [
+        _build_loop(n) for n in iter_all_nodes(parse(source)) if n.type in _LOOP_TYPES
+    ]
 
 
 def _effective_first_word(node: Node) -> str:

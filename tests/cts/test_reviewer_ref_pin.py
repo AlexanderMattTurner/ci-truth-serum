@@ -1,10 +1,11 @@
-"""The reviewer caller pins one commit, and it must name that commit twice.
+"""Each caller of agent-review pins one commit, and it must name that commit twice.
 
-`claude-review.yaml` calls the reviewer that lives in another repository. The
-`uses:` line pins the commit, and `reviewer-ref:` names the same commit again.
-The called workflow clones the reviewer and checks that commit out; the clone
-runs beside the caller's secrets, so a mismatch runs code the caller never
-pinned.
+`claude-review.yaml` and `review-findings-gate.yaml` call workflows that live in
+agent-review. Each `uses:` line pins the commit, and `reviewer-ref:` names the
+same commit again. The called workflow clones agent-review and checks that
+commit out; the clone runs beside the caller's secrets, so a mismatch runs code
+the caller never pinned. The two callers also pin the SAME commit, because the
+gate reads the review that the reviewer at that commit posted.
 
 The duplication is not a choice. GitHub gives an input no way to read the
 `uses:` sha, and its own fallback for this, `github.job_workflow_sha`, is empty
@@ -21,8 +22,22 @@ import yaml
 
 from tests._helpers import REPO_ROOT
 
-_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "claude-review.yaml"
+_WORKFLOWS = REPO_ROOT / ".github" / "workflows"
+# Each caller, and the job in it that calls agent-review.
+_CALLERS = (("claude-review.yaml", "review"), ("review-findings-gate.yaml", "evaluate"))
 _USES_SHA = re.compile(r"@(?P<sha>[0-9a-f]{40})\b")
+
+
+def _call(workflow: str, job: str) -> dict:
+    document = yaml.safe_load((_WORKFLOWS / workflow).read_text(encoding="utf-8"))
+    return document["jobs"][job]
+
+
+def _pinned_sha(workflow: str, job: str) -> str:
+    call = _call(workflow, job)
+    match = _USES_SHA.search(call["uses"])
+    assert match, f"{workflow}'s {job} job no longer pins a commit sha: {call['uses']}"
+    return match["sha"]
 
 
 @pytest.mark.drift_guard(
@@ -30,9 +45,16 @@ _USES_SHA = re.compile(r"@(?P<sha>[0-9a-f]{40})\b")
     "can read, and its own `github.job_workflow_sha` fallback is empty on a "
     "cross-repository call, so the caller must write the sha twice"
 )
-def test_reviewer_ref_names_the_pinned_commit() -> None:
-    document = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
-    call = document["jobs"]["review"]
-    match = _USES_SHA.search(call["uses"])
-    assert match, f"the review job no longer pins a commit sha: {call['uses']}"
-    assert call["with"]["reviewer-ref"] == match["sha"]
+@pytest.mark.parametrize(("workflow", "job"), _CALLERS)
+def test_reviewer_ref_names_the_pinned_commit(workflow: str, job: str) -> None:
+    assert _call(workflow, job)["with"]["reviewer-ref"] == _pinned_sha(workflow, job)
+
+
+@pytest.mark.drift_guard(
+    "a reusable workflow's `uses:` must be a literal, so the gate caller cannot "
+    "read the reviewer's pin out of claude-review.yaml"
+)
+def test_the_gate_pins_the_reviewer_commit() -> None:
+    assert _pinned_sha("review-findings-gate.yaml", "evaluate") == _pinned_sha(
+        "claude-review.yaml", "review"
+    )

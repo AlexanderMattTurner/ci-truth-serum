@@ -23,11 +23,13 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+    LINE_KEY,
     LineLoader as _LineLoader,
     is_placeholder_reason,
     workflow_files,
     yaml_comment_view,
 )
+from _cts_workflow import drop_line_key, local_callee  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 # pre-commit runs the hook from the consumer repo root. Tests override these.
 REPO_ROOT = Path.cwd()
@@ -37,16 +39,6 @@ OPT_OUT = "unused-input-ok"
 # Reads the marker's reason, so a placeholder can fail. As in
 # `_cts_linecheck.annotation_re`, a longer slug does not match.
 _OPT_OUT = re.compile(rf"#(?:[^\r\n]*[^\w\r\n-])?{OPT_OUT}\s*:\s*(?P<reason>[^\r\n]*)$")
-
-# The YAML key LineLoader adds to every mapping. Never an input name or a job id.
-LINE_KEY = "__line__"
-
-
-def _drop_line_key(mapping: object) -> dict:
-    """MAPPING without the line tag LineLoader adds, or {} when it is not one."""
-    if not isinstance(mapping, dict):
-        return {}
-    return {k: v for k, v in mapping.items() if k != LINE_KEY}
 
 
 def call_inputs(doc: object) -> dict:
@@ -60,17 +52,7 @@ def call_inputs(doc: object) -> dict:
     call = triggers.get("workflow_call")
     if not isinstance(call, dict):
         return {}
-    return _drop_line_key(call.get("inputs"))
-
-
-def local_callee(job: object) -> str | None:
-    """The repo-relative workflow path a job calls with `uses: ./…`, else None."""
-    if not isinstance(job, dict):
-        return None
-    uses = str(job.get("uses", "")).strip()
-    if not uses.startswith("./") or not uses.endswith((".yaml", ".yml")):
-        return None
-    return uses.removeprefix("./")
+    return drop_line_key(call.get("inputs"))
 
 
 def calls(doc: object) -> list[tuple[str, set[str]]]:
@@ -79,10 +61,10 @@ def calls(doc: object) -> list[tuple[str, set[str]]]:
     if not isinstance(doc, dict):
         return []
     found = []
-    for job in _drop_line_key(doc.get("jobs")).values():
+    for job in drop_line_key(doc.get("jobs")).values():
         callee = local_callee(job)
         if callee is not None:
-            found.append((callee, set(_drop_line_key(job.get("with")))))
+            found.append((callee, set(drop_line_key(job.get("with")))))
     return found
 
 

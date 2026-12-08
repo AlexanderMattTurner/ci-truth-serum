@@ -1,35 +1,22 @@
 name: Claude reviewer-hold sweeper
 
-# Periodically re-check every open PR's automated-reviewer hold and post the
-# APPROVE that supersedes a stale CHANGES_REQUESTED once all of the reviewer's
-# threads are resolved. This is the safety net for the resolve-WITHOUT-a-push case:
-# GitHub has no workflow trigger that fires when a review thread is resolved
-# (`pull_request_review_thread` is a webhook event but NOT a valid workflow `on:`
-# event — GitHub rejects it at compile time), so a thread resolved manually with no
-# follow-up push emits nothing for the per-push approve step
-# (claude-review.yaml's `thread_resolve` job) to react to. A cron sweep re-runs
-# the state-based approve for all open PRs, so no resolution path can strand the
-# hold.
-# The approve itself is state-based and idempotent (approve-if-reviewer-hold-
-# clear.sh reads current thread + review state), so a sweep never double-approves.
+# Twice an hour, re-check every open pull request for the two pieces of reviewer
+# state that no workflow event re-checks:
+#   * the reviewer's hold — clear it once every reviewer thread is resolved;
+#   * the `Review findings resolved` status — post it again from the live state.
+# GitHub fires no workflow event when a review thread is resolved
+# (`pull_request_review_thread` is not a valid `on:` event). So a thread that a
+# person resolves with no push would leave a stale hold and a stale red status.
 #
-# The same cron carries a SECOND reconciler, for the same reason in a different
-# shape: the `Review findings resolved` status is a pure function of review and
-# thread state, and it only recomputes on a review event, a push, the reviewer's
-# own post-review command, or the `recheck-review-gate` label. A thread
-# resolution fires none of those. reconcile-review-findings-gate.sh re-derives
-# the status for every open PR, so a stale verdict lives at most one sweep
-# interval. Both duties share one job because both are state-based reconcilers
-# over the open-PR list.
+# The sweep script and both scripts it calls come from
+# AlexanderMattTurner/agent-review, cloned at the commit claude-review.yaml pins.
+# Each one reads the live thread and review state, so a sweep never approves
+# twice and never posts a verdict the state does not support.
 #
-# SECURITY — schedule + workflow_dispatch run from the DEFAULT branch (trusted repo
-# content) with the base repo's GITHUB_TOKEN; the job checks out ONLY the trusted
-# approval scripts and executes no PR code — it reads thread/review state via the
-# API and can only post an approval or a commit status. Least privilege:
-# contents:read (checkout the scripts) + pull-requests:write (post the approval)
-# + statuses:write (the gate verdict is a commit status), nothing else, so even
-# an unexpected PR can only be approved or have its gate verdict corrected,
-# never pushed to, merged, or otherwise reached.
+# SECURITY — schedule and workflow_dispatch run from the DEFAULT branch with the
+# base repository's GITHUB_TOKEN. The job runs no pull-request code: it reads
+# thread and review state through the API, and it can only post a review or a
+# commit status.
 
 on:
   schedule:
@@ -45,33 +32,41 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: read # sparse-checkout the trusted approval scripts
-      pull-requests: write # submit the approving review
-      statuses: write # re-derive the gate verdict; no other scope
+      contents: read # check out the default branch
+      pull-requests: write # clear a hold
+      statuses: write # post the gate verdict again; no other scope
     env:
-      # The sweep's own PR listing runs on the Actions token.
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
-      # Job-level: a truncated status description has nowhere to send a reader
-      # without a target_url.
+      # The only rung of the approval script's token ladder. GitHub refuses an
+      # approval from the Actions token, so the sweep clears a hold by
+      # dismissing it.
+      GH_TOKEN_ACTIONS: ${{ secrets.GITHUB_TOKEN }}
+      # The gate links its status back to the run that posted it.
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
-      - name: Checkout the trusted approval scripts (default branch)
+      - name: Check out the default branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # review-findings-gate.sh reads config/review-severities.json (the
-          # gating-severity SSOT); without it the reconciler below fails closed
-          # on every open PR.
+          # agent-review-dir.sh reads the pin from claude-review.yaml, and
+          # review-gate-env.sh reads the skip set and the severity config.
           sparse-checkout: |
+            .github/workflows/claude-review.yaml
             .github/scripts
             config/review-severities.json
           sparse-checkout-cone-mode: false
-      - name: Sweep open PRs and clear any cleared reviewer hold
-        run: bash .github/scripts/sweep-reviewer-holds.sh
 
-      # `always()`: the two reconcilers are independent, and a hold the sweep
-      # could not clear is no reason to leave every open PR's gate status stale.
-      - name: Reconcile the review-findings gate across open PRs
-        if: always()
-        run: bash .github/scripts/reconcile-review-findings-gate.sh
+      - name: Check out agent-review at the pinned commit
+        id: reviewer
+        run: bash .github/scripts/agent-review-dir.sh
+
+      - name: Sweep open PRs, clear any cleared hold, post the gate again
+        env:
+          REVIEWER_ROOT: ${{ steps.reviewer.outputs.dir }}
+        # The sweep reads the severity config from its own clone's `config/`,
+        # so this repository's copy replaces it there first. The clone is
+        # scratch space that nothing else reads.
+        run: |
+          cp config/review-severities.json "${REVIEWER_ROOT}/config/review-severities.json"
+          bash .github/scripts/review-gate-env.sh bash "${REVIEWER_ROOT}/.github/scripts/sweep-reviewer-holds.sh"

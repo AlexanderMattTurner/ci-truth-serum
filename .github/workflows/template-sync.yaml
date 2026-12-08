@@ -163,10 +163,19 @@ jobs:
       # The security-vulnerability-scan workflow + prompt are intentionally NOT
       # propagated to downstream repos; each consumer owns its own security-scan
       # cadence and model pin, so the template stops overwriting them on sync.
-      # .github/scripts/auto-resolve is the retired shell resolver. A consumer that
-      # still carries it keeps its own copy rather than having sync delete it out
-      # from under a caller that has not converted yet.
-      exclude-paths: ".github/workflows/security-vulnerability-scan.yaml .github/prompts/security-vulnerability-scan.md .github/scripts/auto-resolve"
+      # These files call AlexanderMattTurner/agent-review and
+      # agent-resolve-merge-conflicts at pins that this repository moves, so the
+      # template's copies of them never apply here:
+      #   claude-review.yaml, claude-reviewer-hold-clear.yaml - the reviewer and its gate
+      #   auto-resolve-conflicts.yaml, resolver-ref.py        - the resolver caller and its pin reader
+      # The files this repository deleted need no entry: the sync declines them.
+      exclude-paths: >-
+        .github/workflows/security-vulnerability-scan.yaml
+        .github/prompts/security-vulnerability-scan.md
+        .github/workflows/claude-review.yaml
+        .github/workflows/claude-reviewer-hold-clear.yaml
+        .github/workflows/auto-resolve-conflicts.yaml
+        .github/scripts/resolver-ref.py
       # Files the sync UPDATES but never INTRODUCES. Absent from the child repo they
       # are skipped; present, they sync like anything else. This is the opt-in half
       # of exclude-paths: opting in is creating the file once, opting out is deleting

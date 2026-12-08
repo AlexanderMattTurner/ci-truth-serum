@@ -35,6 +35,7 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     is_placeholder_reason,
     workflow_files,
 )
+from _cts_workflow import local_callee, report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 # pre-commit runs the hook from the consumer repo root. Tests override these.
 REPO_ROOT = Path.cwd()
@@ -97,16 +98,6 @@ def union(first: Grant, second: Grant) -> Grant:
         max(first[0], second[0]),
         {scope: max(level(first, scope), level(second, scope)) for scope in scopes},
     )
-
-
-def local_callee(job: object) -> str | None:
-    """The repo-relative workflow path a job calls with `uses: ./…`, else None."""
-    if not isinstance(job, dict):
-        return None
-    uses = str(job.get("uses", "")).strip()
-    if not uses.startswith("./") or not uses.endswith((".yaml", ".yml")):
-        return None
-    return uses.removeprefix("./")
 
 
 def _load(path: Path) -> object:
@@ -275,22 +266,15 @@ def check_file(path: Path) -> list[tuple[int | None, str]]:
 
 
 def main() -> int:
-    total = 0
     # Workflows only: a composite action calls no reusable workflow.
-    for path in workflow_files(WORKFLOWS_DIR):
-        rel = path.relative_to(REPO_ROOT) if path.is_relative_to(REPO_ROOT) else path
-        for line, message in check_file(path):
-            loc = f"file={rel},line={line}" if line else f"file={rel}"
-            print(f"::error {loc}::{message}")
-            total += 1
-    if total:
-        print(f"\nERROR: {total} reusable-call permission violation(s) found.")
-        print(
-            "A called workflow that requests more than its caller holds fails the "
-            "whole run at start, and the error names the callee, not the caller."
-        )
-        return 1
-    return 0
+    return report_workflow_findings(
+        workflow_files(WORKFLOWS_DIR),
+        REPO_ROOT,
+        check_file,
+        summary="reusable-call permission violation(s) found",
+        footer="A called workflow that requests more than its caller holds fails the "
+        "whole run at start, and the error names the callee, not the caller.",
+    )
 
 
 if __name__ == "__main__":

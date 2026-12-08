@@ -28,12 +28,12 @@ from _cts_linecheck import opted_out  # noqa: E402,I001  # pylint: disable=wrong
 from _cts_linecheck import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import workflow_triggers  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import PR_TRIGGERS, report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 ALLOW = "ready-for-review-ok"
 
-PR_TRIGGERS = ("pull_request", "pull_request_target")
 READY = "ready_for_review"
 
 # The payload field a workflow reads to learn the pull request is a draft.
@@ -145,21 +145,14 @@ def workflow_files() -> list[Path]:
 
 
 def main() -> int:
-    total = 0
-    for path in workflow_files():
-        rel = path.relative_to(REPO_ROOT)
-        for line, message in check_file(path):
-            loc = f"file={rel},line={line}" if line else f"file={rel}"
-            print(f"::error {loc}::{message}")
-            total += 1
-    if total:
-        print(f"\nERROR: {total} draft-gated workflow(s) missing {READY}.")
-        print(
-            "A deferred job that never re-fires leaves a skipped check run "
-            "standing, which GitHub counts as a satisfied required check."
-        )
-        return 1
-    return 0
+    return report_workflow_findings(
+        workflow_files(),
+        REPO_ROOT,
+        check_file,
+        summary=f"draft-gated workflow(s) missing {READY}",
+        footer="A deferred job that never re-fires leaves a skipped check run "
+        "standing, which GitHub counts as a satisfied required check.",
+    )
 
 
 if __name__ == "__main__":
