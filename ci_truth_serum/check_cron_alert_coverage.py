@@ -1,71 +1,26 @@
 #!/usr/bin/env python3
 """Fail a scheduled workflow whose failures reach nobody.
 
-A workflow triggered by `on.schedule:` has no PR surface: no check run, no
-reviewer, nothing blocking a merge. Its red lands in an Actions tab nobody
-opens, so a scheduled guard that has been failing for six weeks is
-indistinguishable from one that has been passing. Every scheduled workflow must
-therefore EITHER route its failures to a human, OR carry an explicit opt-out
-marker that states why nobody needs to know.
+A workflow that `on.schedule:` triggers has no PR surface, so its red lands in an
+Actions tab that nobody opens. A scheduled workflow passes when one of these holds:
+- it has its own notification step that a failure can REACH;
+- a failure-notifier workflow lists its `name:` in `on.workflow_run.workflows`;
+- it has a reasoned `# cron-alert: false  # <reason>` marker.
 
-"Routed to a human" is `_cts_failure_routing`, shared with
-check_failure_notifier_coverage so the two lints cannot demand contradictory
-things of the same workflow. A scheduled workflow satisfies this check when any
-of these holds:
+`_cts_failure_routing` decides the routes, as for check_failure_notifier_coverage.
+A green check on a pull request says nothing about a cron run, so the PR route
+does not count here. A step gated `if: success()` never fires on a failure, so
+`gate_direction` decides reachability.
 
-  * it carries its own notification step a failure can REACH;
-  * a failure-notifier workflow in the tree lists its `name:` in
-    `on.workflow_run.workflows`, so the notifier pages on its behalf; or
-  * it carries a reasoned `# cron-alert: false` marker.
+`_cts_linecheck.NOTIFIER_PATTERNS` holds the notification patterns, which match a
+step's `uses:`, `name:`, and `run:`. `--notifier-pattern REGEX` adds to them.
 
-The PR surface — the fourth route in `_cts_failure_routing`, and the reason the
-notifier lint excuses a workflow that also runs on `pull_request` — is
-deliberately NOT accepted here: a cron fire has no pull request, so a green
-check on somebody's PR says nothing about the run that failed at 3am.
+Put the opt-out on the `schedule:` or `push:` key line, or on a direct child line.
+A missing or negative reason ("n/a", "none") is a failure. A workflow with no
+notifier at all fails unless you pass `--allow-unrouted`. That flag still reports
+a malformed marker and a notifier that a success-only gate blocks.
 
-The load-bearing half of the first route is REACHABILITY, not presence. A
-notification step gated `if: success()`, or living in a job gated
-`needs.build.result == 'success'`, looks exactly like coverage in review and
-fires exactly never on the path it exists for — the inert-feature bug wearing a
-fix's clothes. `_cts_failure_routing.gate_direction` is what decides; its docstring
-carries the full gate grammar.
-
-What counts as a notification is configurable, never hardcoded to one vendor.
-The default patterns live in `_cts_linecheck.NOTIFIER_PATTERNS` — shared with
-check_failure_notifier_coverage, which uses the same list to recognize the
-notifier workflow itself — and match case-insensitively against a step's
-`uses:`, `name:`, and `run:`. They cover the common human-routing sinks:
-
-    notif  ntfy  slack  pagerduty  opsgenie  victorops  discord  telegram
-    mattermost  webhook  sms  smtp  send[-_]?e?mail  sendmail
-    gh issue create  <verb>-<...>-issue  issue_write
-
-Add your own with `--notifier-pattern REGEX` (repeatable); the flag EXTENDS the
-defaults rather than replacing them, so naming a house sink can never silently
-un-recognize the sinks already matched.
-
-The opt-out is `# cron-alert: false  # <reason>` on the `schedule:` (or `push:`)
-key line or one of its direct-child lines. A missing reason, or a negative
-placeholder ("n/a", "none", "not needed"), is a failure: the reason is the
-entire point of the marker, because it is the only thing a reviewer can
-actually check.
-
-The check FAILS CLOSED, like check_failure_notifier_coverage's notifier
-discovery: by default every scheduled workflow must reach a human by one of the
-three routes above, and a repo that deliberately routes its crons nowhere says
-so with `--allow-unrouted`. A silent pass on a tree where nothing is routed is
-the one outcome this check must never produce — it verified nothing, and
-"verified nothing" is indistinguishable from "everything is covered" in exactly
-the tree where the distinction matters.
-
-`--allow-unrouted` is a narrower silence, not a mute: a malformed
-`# cron-alert:` marker and a notifier a SUCCESS-ONLY gate blocks are still
-findings under it, because claiming coverage you do not have is worse than
-claiming none. Only the un-adopted case — a scheduled workflow with no notifier
-at all — goes quiet.
-
-Globs every workflow like the other workflow lints; the passed file list is
-ignored.
+The check globs every workflow and ignores the passed file list.
 """
 
 import argparse
@@ -92,9 +47,8 @@ from _cts_failure_routing import (  # noqa: E402,I001  # pylint: disable=wrong-i
     watched_names,
 )
 
-# The workflow lints anchor discovery at the repo being scanned. pre-commit runs
-# the hook from the consumer repo root, so cwd is that root; tests override these.
-# Composite actions are NOT scanned: only a workflow can carry `on.schedule:`.
+# pre-commit runs the hook from the consumer repo root, and tests override these.
+# Only a workflow can carry `on.schedule:`, so composite actions are not scanned.
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 
@@ -105,15 +59,10 @@ def violations(
     require_alert: bool,
     watched: Collection[str] = (),
 ) -> list[tuple[int, str]]:
-    """(1-based line, message) for every cron-alert-coverage violation in one
-    workflow's source. An empty list means the workflow is either unscheduled or
-    covered.
+    """(1-based line, message) for every cron-alert-coverage violation in one workflow.
 
-    WATCHED is the set of workflow display names the tree's failure notifiers
-    list; a workflow in it is already paged for by the notifier and needs no
-    notification of its own. `main` fills it in from the tree — the default
-    empty set means a caller that passes one workflow in isolation simply gets
-    no credit for that route, never a wrong verdict about the other three.
+    WATCHED holds the workflow names that the tree's failure notifiers list. A
+    workflow in it needs no notification of its own.
     """
     try:
         doc = yaml.load(text, Loader=LineLoader)
@@ -137,8 +86,7 @@ def violations(
     if not unrouted_scheduled(route):
         return []
 
-    # Past this point nothing routes this workflow's failures anywhere. What is
-    # left is to say WHY the notification it does have (if any) does not count.
+    # No route reaches a human. Say why the notification it has, if any, does not count.
     notifiers = notifier_steps(doc, matcher)
 
     blocked = [n for n in notifiers if is_failure_blocked(n)]
@@ -202,11 +150,8 @@ def _schedule_line(text: str) -> int:
 def tree_watched_names(matcher: "re.Pattern[str]") -> set[str]:
     """Every workflow display name the tree's failure notifiers already watch.
 
-    A workflow the notifier pages for needs no notification of its own, so this
-    check must see the same tree check_failure_notifier_coverage does — the two
-    lints reading different inputs is what let them demand opposite things of
-    one workflow. A file the parser rejects is skipped here and reported by
-    `violations` on its own line.
+    This check reads the same tree as check_failure_notifier_coverage, so the two
+    never disagree. `violations` reports a file that the parser rejects.
     """
     docs = []
     for path in workflow_files(WORKFLOWS_DIR):

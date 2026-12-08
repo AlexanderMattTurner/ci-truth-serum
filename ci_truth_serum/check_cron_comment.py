@@ -1,21 +1,15 @@
 #!/usr/bin/env python3
 """Fail a workflow whose human-readable schedule comment contradicts its cron.
 
-The comment above a `cron:` line is what reviewers read; the expression is
-what runs. Nothing ties them together, so they drift: in two sibling repos a
-header said "daily" while the cron was weekly, and the job silently ran 1/7th
-as often as everyone believed.
+Reviewers read the comment above a `cron:` line, but the expression is what runs.
+A header can say "daily" while the cron runs weekly. The check flags:
+- a comment on the `cron:` line, or up to 3 lines above it, that claims
+  `hourly`, `daily`, `weekly`, `monthly`, or `every N minutes|hours|days`;
+- with a 5-field cron whose shape maps to a different cadence.
 
-Scope (precision over recall — anything unparseable or ambiguous passes):
-
-  * a comment on the `cron:` line, or within the 3 lines above it, claiming
-    `hourly` / `daily` / `weekly` / `monthly` / `every N minutes|hours|days`;
-  * a 5-field cron whose shape clearly maps to one of those cadences
-    (fixed-vs-`*`/`*/N` fields; lists, ranges, and exotic forms are treated
-    as unclassifiable and pass).
-
-Opt out with `# cron-comment-ok` on the `cron:` line. Globs every workflow
-like the other workflow lints; the passed file list is ignored.
+A list, a range, or any other unclear form passes. Opt out with
+`# cron-comment-ok` on the `cron:` line. The check globs every workflow and
+ignores the passed file list.
 """
 
 import re
@@ -27,8 +21,7 @@ from _cts_linecheck import annotated  # noqa: E402,I001  # pylint: disable=wrong
 from _cts_linecheck import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import yaml_comment_view  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
-# The workflow lints anchor discovery at the repo being scanned. pre-commit runs
-# the hook from the consumer repo root, so cwd is that root; tests override these.
+# pre-commit runs the hook from the consumer repo root, and tests override these.
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
@@ -116,18 +109,16 @@ def violations(text: str) -> list[tuple[int, str]]:
     """(1-based line, message) for every cron line whose nearby comment claims
     a cadence the expression contradicts."""
     lines = text.splitlines()
-    # The raw lines shape the window below, because `_CRON_LINE` is a question
-    # about the source. What those lines SAY comes from their comments, so a `#`
-    # inside a quoted scalar neither opts a schedule out nor claims a cadence.
+    # The raw lines shape the window. Only real comments count, so a `#` inside a
+    # quoted scalar neither opts out nor claims a cadence.
     said = yaml_comment_view(text)
     found: list[tuple[int, str]] = []
     for idx, line in enumerate(lines):
         m = _CRON_LINE.match(line)
         if not m or line.lstrip().startswith("#"):
             continue
-        # The claim window: this line plus up to COMMENT_WINDOW lines above,
-        # stopping at a previous `cron:` line so a sibling schedule's comment
-        # is never attributed to this one.
+        # This line and up to COMMENT_WINDOW lines above it, up to a previous
+        # `cron:` line.
         window = [idx]
         for offset in reversed(range(max(0, idx - COMMENT_WINDOW), idx)):
             if _CRON_LINE.match(lines[offset]):
