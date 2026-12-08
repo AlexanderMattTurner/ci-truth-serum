@@ -21,7 +21,6 @@ Opt out with "# not-required-check" on the pull_request: trigger line when the
 workflow is advisory and never a required status check.
 """
 
-import re
 import sys
 from pathlib import Path
 
@@ -29,46 +28,25 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    annotated,
     decide_gate_names,
     has_always_reporter,
     is_fail_closed_twin,
     twin_defects,
-    yaml_comment_view,
 )
 from _cts_linecheck import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
-from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
-    PathologicalInputError,
-)
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+    PR_TRIGGERS,
+    locate_trigger,
+    report_workflow_findings,
+    trigger_names,
+)
+from _cts_bash_ast import PathologicalInputError  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "not-required-check"
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
-PR_TRIGGERS = ("pull_request", "pull_request_target")
-
-
-def _locate_trigger(text: str, trigger: str) -> tuple[int, bool]:
-    """Return (1-based line number, opted-out) for the first occurrence of trigger."""
-    pairs = zip(text.splitlines(), yaml_comment_view(text))
-    for num, (line, said) in enumerate(pairs, 1):
-        if re.match(rf"^\s*{trigger}\s*:", line):
-            # SAID is the line's real comment, so a `#` inside a quoted scalar
-            # (`branches: ["# not-required-check"]`) opts nobody out.
-            return num, annotated(said, OPT_OUT, require_reason=False)
-    return 1, False
-
-
-def _trigger_names(triggers: object) -> set[str]:
-    """The trigger names that an `on:` value declares as a scalar, a list, or a mapping."""
-    if isinstance(triggers, str):
-        return {triggers}
-    if isinstance(triggers, list):
-        return {t for t in triggers if isinstance(t, str)}
-    if isinstance(triggers, dict):
-        return {k for k in triggers if isinstance(k, str)}
-    return set()
 
 
 def check_file(path: Path) -> tuple[int | None, str] | None:
@@ -89,14 +67,14 @@ def check_file(path: Path) -> tuple[int | None, str] | None:
 
     # PyYAML parses the bareword key `on:` as the boolean True (YAML 1.1).
     triggers = doc.get("on", doc.get(True))
-    names = _trigger_names(triggers)
+    names = trigger_names(triggers)
 
     # Only check workflows that fire on pull_request (or pull_request_target).
     pr_line: int | None = None
     opted_out = False
     for trigger in PR_TRIGGERS:
         if trigger in names:
-            line, out = _locate_trigger(text, trigger)
+            line, out = locate_trigger(text, trigger, OPT_OUT)
             if pr_line is None:
                 pr_line = line
             if out:
@@ -158,31 +136,15 @@ def workflow_files() -> list[Path]:
 
 
 def main() -> int:
-    total = 0
-    for path in workflow_files():
-        rel = path.relative_to(REPO_ROOT)
-        try:
-            found = check_file(path)
-        except PathologicalInputError as err:
-            print(f"::error file={rel}::{err}")
-            total += 1
-            continue
-        if found is None:
-            continue
-        line, message = found
-        loc = f"file={rel},line={line}" if line else f"file={rel}"
-        print(f"::error {loc}::{message}")
-        total += 1
-
-    if total:
-        print(f"\nERROR: {total} violation(s) found.")
-        print(
-            "A gated workflow needs one of two shapes that fail closed when the "
-            "gate itself fails: an always() reporter, or a fail-closed twin that "
-            "names every gate and exits nonzero."
-        )
-        return 1
-    return 0
+    return report_workflow_findings(
+        workflow_files(),
+        REPO_ROOT,
+        lambda path: filter(None, [check_file(path)]),
+        footer="A gated workflow needs one of two shapes that fail closed when the "
+        "gate itself fails: an always() reporter, or a fail-closed twin that "
+        "names every gate and exits nonzero.",
+        unparseable=(PathologicalInputError,),
+    )
 
 
 if __name__ == "__main__":

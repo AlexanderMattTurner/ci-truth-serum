@@ -40,6 +40,7 @@ from _cts_linecheck import default_run_shell  # noqa: E402,I001  # pylint: disab
 from _cts_linecheck import shell_program  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import LineLoader as _LineLoader  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 # The workflow lints anchor discovery at the repo being scanned. pre-commit runs
 # the hook from the consumer repo root, so cwd is that root; tests override these.
@@ -219,21 +220,14 @@ def workflow_files() -> list[Path]:
 
 
 def main() -> int:
-    total = 0
-    for path in workflow_files():
-        rel = path.relative_to(REPO_ROOT)
-        for line, message in check_file(path):
-            loc = f"file={rel},line={line}" if line else f"file={rel}"
-            print(f"::error {loc}::{message}")
-            total += 1
-    if total:
-        print(f"\nERROR: {total} pipefail violation(s) found.")
-        print(
-            "A pipe in a non-pipefail shell masks a failing left-hand command. Add "
-            "`set -o pipefail` to the script body (or use the default `run:` shell)."
-        )
-        return 1
-    return 0
+    return report_workflow_findings(
+        workflow_files(),
+        REPO_ROOT,
+        check_file,
+        summary="pipefail violation(s) found",
+        footer="A pipe in a non-pipefail shell masks a failing left-hand command. Add "
+        "`set -o pipefail` to the script body (or use the default `run:` shell).",
+    )
 
 
 if __name__ == "__main__":

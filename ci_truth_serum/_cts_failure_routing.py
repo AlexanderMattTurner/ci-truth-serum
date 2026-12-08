@@ -67,6 +67,7 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     unwrap_expression,
     workflow_triggers,
 )
+from _cts_workflow import PR_TRIGGERS  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 MARKER = "cron-alert"
 
@@ -75,10 +76,6 @@ MARKER = "cron-alert"
 # push-only workflow has no schedule key, and would otherwise have no way to say
 # "this failure deliberately goes nowhere" at all.
 MONITORED_TRIGGERS = ("push", "schedule")
-
-# The triggers that put a failure in front of a human with no notification at
-# all: a failed check run on the pull request that caused it.
-PR_TRIGGERS = ("pull_request", "pull_request_target")
 
 # The status functions that put an expression on the failure path (`always()`
 # runs the step whatever happened, so it covers failure too) and the one that

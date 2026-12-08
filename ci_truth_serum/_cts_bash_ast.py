@@ -298,17 +298,35 @@ def code_children(node: Node) -> list[Node]:
     return [child for child in node.children if child.type != "comment"]
 
 
-def iter_nodes(node: Node, *types: str):
-    """Every descendant of NODE (inclusive) whose ``type`` is in TYPES, yielded in
-    document (pre-order) order."""
-    want = set(types)
+def iter_all_nodes(node: Node):
+    """Every descendant of NODE (inclusive), in document (pre-order) order."""
     stack = [node]
     while stack:
         current = stack.pop()
-        if current.type in want:
-            yield current
+        yield current
         # Reverse so children are popped left-to-right → pre-order, source order.
         stack.extend(reversed(current.children))
+
+
+def iter_nodes(node: Node, *types: str):
+    """Every descendant of NODE (inclusive) whose ``type`` is in TYPES, in document order."""
+    want = set(types)
+    return (current for current in iter_all_nodes(node) if current.type in want)
+
+
+def is_arithmetic_command(node: Node) -> bool:
+    """True for an arithmetic `(( … ))` command.
+
+    The grammar gives `(( … ))` and a brace group `{ …; }` the same node type, and
+    the two fail differently: an arithmetic command fails with a constant 1, and
+    a brace group fails with the status of its last command. The opening token
+    tells them apart.
+    """
+    return (
+        node.type == "compound_statement"
+        and bool(node.children)
+        and node.children[0].type == "(("
+    )
 
 
 # Child types of a `command` that carry an argument VALUE. A `file_redirect`, a
@@ -656,8 +674,13 @@ def command_words(command: Node) -> list[str]:
     The name stays ONE word here, unlike `command_arguments`, which is what a
     caller wants when it is about to strip wrapper prefixes (`sudo`, `command`,
     `env`) off the front and read the program name off the head."""
+    return [node_text(child) for child in word_nodes(command)]
+
+
+def word_nodes(command: Node) -> list[Node]:
+    """COMMAND's name node followed by its argument nodes, in source order."""
     return [
-        node_text(child)
+        child
         for child in command.children
         if child.type == "command_name" or child.type in ARGUMENT_TYPES
     ]

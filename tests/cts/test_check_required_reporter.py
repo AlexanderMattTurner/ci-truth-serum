@@ -469,7 +469,7 @@ def test_a_hash_inside_a_quoted_value_does_not_opt_out():
     author writes its `branches:` list, so honouring one would take the workflow
     out of reporter classification."""
     text = f'on:\n  pull_request:\n    branches: ["# {crr.OPT_OUT}"]\n'
-    assert crr._locate_trigger(text, "pull_request") == (2, False)
+    assert crr.locate_trigger(text, "pull_request", crr.OPT_OUT) == (2, False)
 
 
 # ── _job_blocks ───────────────────────────────────────────────────────────

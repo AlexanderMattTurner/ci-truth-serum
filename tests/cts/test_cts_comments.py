@@ -1,9 +1,10 @@
-"""Example-based tests (mutation oracle) for ci_truth_serum/_cts_comments.py — the one
-place the comment-reading lints ask "which lines carry narration".
+"""Example-based tests for ci_truth_serum/_cts_comments.py.
 
-Pins each extractor against the text scan it replaces: the cases here are the
-ones where "looks like a comment" and "is a comment" disagree, in both
-directions. The property/fuzz invariants live in ``test_fuzz_comments.py``.
+The comment-reading lints ask that module which lines carry narration.
+
+The tests compare each extractor with the text scan that it replaces. In each
+case, "looks like a comment" and "is a comment" disagree, in one direction or the
+other. ``test_fuzz_comments.py`` holds the property and fuzz invariants.
 """
 
 import tokenize

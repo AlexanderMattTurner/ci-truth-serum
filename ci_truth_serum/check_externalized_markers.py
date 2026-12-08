@@ -49,6 +49,7 @@ from _cts_linecheck import annotation_re  # noqa: E402,I001  # pylint: disable=w
 from _cts_linecheck import is_yaml_source  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import yaml_script_view  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
@@ -310,21 +311,14 @@ def main() -> int:
     markers = [
         (m, _marker_regex(m)) for m in (*DEFAULT_MARKERS, *_parse_markers(sys.argv[1:]))
     ]
-    total = 0
-    for path in workflow_files():
-        rel = path.relative_to(REPO_ROOT)
-        for line, message in check_file(path, markers):
-            loc = f"file={rel},line={line}" if line else f"file={rel}"
-            print(f"::error {loc}::{message}")
-            total += 1
-    if total:
-        print(f"\nERROR: {total} externalized-marker blind spot(s) found.")
-        print(
-            "A policy marker was reachable only through script/composite "
-            "indirection, so an inline-only workflow guard would miss it."
-        )
-        return 1
-    return 0
+    return report_workflow_findings(
+        workflow_files(),
+        REPO_ROOT,
+        lambda path: check_file(path, markers),
+        summary="externalized-marker blind spot(s) found",
+        footer="A policy marker was reachable only through script/composite "
+        "indirection, so an inline-only workflow guard would miss it.",
+    )
 
 
 if __name__ == "__main__":

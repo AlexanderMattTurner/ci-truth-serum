@@ -71,6 +71,7 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
 from _cts_linecheck import WORKFLOW_GLOBS  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "event-scoped-ok"
 REPO_ROOT = Path.cwd()
@@ -580,25 +581,16 @@ def workflow_files() -> list[Path]:
 
 
 def main() -> int:
-    total = 0
     files = workflow_files()
     merge_queue = uses_merge_queue(files)
     mergify = mergify_check_names(REPO_ROOT)
-    for path in files:
-        rel = path.relative_to(REPO_ROOT)
-        for line, message in check_file(path, merge_queue, mergify):
-            loc = f"file={rel},line={line}" if line else f"file={rel}"
-            print(f"::error {loc}::{message}")
-            total += 1
-
-    if total:
-        print(f"\nERROR: {total} violation(s) found.")
-        print(
-            "A job a required check depends on skips on an event the check "
-            "gates, so the check reports green there without its work."
-        )
-        return 1
-    return 0
+    return report_workflow_findings(
+        files,
+        REPO_ROOT,
+        lambda path: check_file(path, merge_queue, mergify),
+        footer="A job a required check depends on skips on an event the check "
+        "gates, so the check reports green there without its work.",
+    )
 
 
 if __name__ == "__main__":

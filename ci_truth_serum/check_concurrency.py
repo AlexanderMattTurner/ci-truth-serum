@@ -25,6 +25,7 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     workflow_files,
 )
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 OPT_OUT = "cancel-in-progress-not-required"
 REPO_ROOT = Path.cwd()
@@ -80,19 +81,11 @@ def check_file(path: Path) -> list[tuple[int | None, str]]:
 
 
 def main() -> int:
-    files = workflow_files(WORKFLOWS_DIR)
-    total = 0
-    for path in files:
-        rel = path.relative_to(REPO_ROOT)
-        for line, message in check_file(path):
-            loc = f"file={rel},line={line}" if line else f"file={rel}"
-            print(f"::error {loc}::{message}")
-            total += 1
-
-    if total:
-        print(f"\nERROR: {total} violation(s) found.")
-        return 1
-    return 0
+    return report_workflow_findings(
+        workflow_files(WORKFLOWS_DIR),
+        REPO_ROOT,
+        check_file,
+    )
 
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     workflow_files as _workflow_files,
     yaml_comment_view,
 )
+from _cts_workflow import report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 ACTION = "anthropics/claude-code-action"
 OPT_OUT = "allow-default-model"
@@ -121,22 +122,13 @@ def workflow_files() -> list[Path]:
 
 
 def main() -> int:
-    total = 0
-    for path in workflow_files():
-        rel = path.relative_to(REPO_ROOT)
-        for line, message in check_file(path):
-            loc = f"file={rel},line={line}" if line else f"file={rel}"
-            print(f"::error {loc}::{message}")
-            total += 1
-
-    if total:
-        print(f"\nERROR: {total} violation(s) found.")
-        print(
-            "A claude-code-action step without an explicit --model silently runs "
-            "on the action's default (Opus) tier."
-        )
-        return 1
-    return 0
+    return report_workflow_findings(
+        workflow_files(),
+        REPO_ROOT,
+        check_file,
+        footer="A claude-code-action step without an explicit --model silently runs "
+        "on the action's default (Opus) tier.",
+    )
 
 
 if __name__ == "__main__":

@@ -38,6 +38,7 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     yaml_comment_view,
 )
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
+from _cts_workflow import report_workflow_findings  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 ALLOW = "collapsing-group-ok"
 REPO_ROOT = Path.cwd()
@@ -61,7 +62,7 @@ def _block_opted_out(comment_lines: list[str], block: tuple[int, str]) -> bool:
     """True if a reason-bearing ALLOW marker sits in a real YAML comment in BLOCK.
 
     COMMENT_LINES blanks every character outside a comment, so a quoted scalar
-    cannot opt out. Read per line, a bare marker cannot take the next line as its reason."""
+    cannot opt out."""
     start = block[0] - 1
     window = comment_lines[start : start + len(block[1].splitlines())]
     return any(annotated(line, ALLOW) for line in window)
@@ -125,19 +126,11 @@ def check_file(path: Path) -> list[tuple[int | None, str]]:
 
 
 def main() -> int:
-    files = workflow_files(WORKFLOWS_DIR)
-    total = 0
-    for path in files:
-        rel = path.relative_to(REPO_ROOT)
-        for line, message in check_file(path):
-            loc = f"file={rel},line={line}" if line else f"file={rel}"
-            print(f"::error {loc}::{message}")
-            total += 1
-
-    if total:
-        print(f"\nERROR: {total} violation(s) found.")
-        return 1
-    return 0
+    return report_workflow_findings(
+        workflow_files(WORKFLOWS_DIR),
+        REPO_ROOT,
+        check_file,
+    )
 
 
 if __name__ == "__main__":

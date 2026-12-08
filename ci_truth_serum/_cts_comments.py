@@ -32,6 +32,7 @@ import tokenize
 from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
+from typing import Protocol
 
 import yaml
 from tree_sitter import Node
@@ -52,6 +53,8 @@ from _cts_py_ast import opening_lines as python_opening_lines  # noqa: E402,I001
 from _cts_py_ast import lines as python_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     CommentMap,
+    annotated_near,
+    source_lines,
     comment_body,
     is_python_source,
     is_shell_source,
@@ -308,3 +311,41 @@ def comment_lines(text: str, path: str) -> CommentMap:
     if is_yaml_source(path):
         return yaml_comments(text)
     return CommentMap(text_comments(text).items())
+
+
+class SourceHits(Protocol):
+    """The 1-based lines in one source file that a check finds."""
+
+    def __call__(self, text: str, path: str, /) -> list[int]: ...
+
+
+class PythonHits(Protocol):
+    """The 1-based lines in one Python source that a check finds."""
+
+    def __call__(self, text: str, /) -> list[int]: ...
+
+
+def unannotated_source_hits(
+    text: str, path: str, js_hits: SourceHits, py_hits: PythonHits, opt_out: str
+) -> list[int]:
+    """The lines of JS_HITS or PY_HITS in TEXT that carry no OPT_OUT annotation.
+
+    PATH picks the grammar, and a path of neither language has no hits. Each
+    grammar counts lines its own way: ``trees`` normalizes CR and CRLF, and
+    tree-sitter breaks on ``\\n`` alone. ``source_lines`` uses the same rule
+    as the grammar, so the annotation lookup reads the right line.
+    """
+    if is_js_source(path):
+        hits = js_hits(text, path)
+    elif is_python_source(path):
+        hits = py_hits(text)
+    else:
+        return []
+    physical = source_lines(text, path)
+    said = marker_comments(text, path)
+    return sorted(
+        lineno
+        for lineno in set(hits)
+        if lineno <= len(physical)
+        and not annotated_near(physical, lineno, opt_out, comments=said)
+    )

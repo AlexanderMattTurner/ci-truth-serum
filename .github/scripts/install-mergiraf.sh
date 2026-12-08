@@ -2,10 +2,10 @@
 # Install the pinned mergiraf binary onto PATH. Args: [dest-dir] (default
 # /usr/local/bin, which is on PATH on every hosted runner).
 #
-# mergiraf backs auto-resolve/prepare.sh's structural pre-pass: the syntax-aware
-# merge that resolves the structural subset of a PR's conflicts so only genuinely
-# semantic conflicts reach the paid LLM pass, and every merge in the checkout that
-# runs this, because it also registers the merge driver .gitattributes names. The
+# mergiraf backs template-sync-resolve.sh's structural tier: the syntax-aware
+# merge that resolves the structural subset of a merge's conflicts so only
+# semantic conflicts reach the paid model tier. It also backs every merge in the
+# checkout that runs this, because it registers the driver .gitattributes names. The
 # version and the tarball SHA-256 both live in .github/tool-versions.sh; the digest
 # there — not the release's own checksum manifest — is the anchor, because a
 # manifest fetched from the same tag as the artifact is re-published by anyone who
@@ -103,9 +103,9 @@ unbind_driver() {
 
 # The guard's success is the post-condition, not the exit status of the install:
 # bare `mergiraf` must be THIS binary. The driver below names an absolute path, but
-# auto-resolve/prepare.sh's pre-pass invokes the bare command, so a destination off
-# PATH leaves it looking at a binary it cannot find — and a different mergiraf
-# earlier on PATH is worse, because the pre-pass would run a version no digest vetted.
+# template-sync-resolve.sh invokes the bare command, so a destination off PATH
+# leaves it looking at a binary it cannot find — and a different mergiraf earlier
+# on PATH is worse, because the resolver would run a version no digest vetted.
 dest_dir="$(cd "$dest" && pwd)"
 mergiraf_bin="${dest_dir}/mergiraf"
 resolved="$(command -v mergiraf)" || resolved=""
@@ -116,10 +116,10 @@ resolved="$(command -v mergiraf)" || resolved=""
   exit 1
 }
 
-# Prove the CLI contract the pre-pass actually depends on, not merely that some
-# binary runs: auto-resolve/prepare.sh trusts `solve -p` to print a merged result
+# Prove the CLI contract the resolver actually depends on, not merely that some
+# binary runs: template-sync-resolve.sh trusts `solve -p` to print a merged result
 # on stdout and exit 0 only when it resolved everything. A release that drifts on
-# either would leave the pre-pass silently solving nothing — no red anywhere,
+# either would leave the resolver silently solving nothing — no red anywhere,
 # just every structural conflict routed back to the paid LLM pass — so the drift
 # is caught here, where it is loud, instead of costing money quietly. The probe
 # takes one key from each side, so a build that merely stripped the markers
@@ -128,7 +128,7 @@ probe="${workdir}/contract.json"
 printf '%s\n' '{' '<<<<<<< ours' '  "a": 1,' '||||||| base' '=======' '  "b": 2,' '>>>>>>> theirs' '  "c": 3' '}' >"$probe"
 solved="$("$mergiraf_bin" solve -p "$probe")" || {
   echo "install-mergiraf: 'mergiraf solve -p' exited non-zero on a conflict it must resolve —" >&2
-  echo "  the ${MERGIRAF_VERSION} CLI contract auto-resolve/prepare.sh depends on has changed." >&2
+  echo "  the ${MERGIRAF_VERSION} CLI contract template-sync-resolve.sh depends on has changed." >&2
   unbind_driver
   exit 1
 }

@@ -1,12 +1,14 @@
-"""Example-based tests (mutation oracle) for ci_truth_serum/_cts_py_imports.py — the
-helper that walks a Python entry point's own local imports the way the plain
-interpreter would resolve them.
+"""Example-based tests for ci_truth_serum/_cts_py_imports.py.
 
-Pins the two contracts `check_sparse_checkout_closure` depends on: a script
-reachable only through a `sys.path` insert the entry point makes itself is still
-found, and a name that is not a local file — stdlib or genuinely third-party —
-never appears in the unresolved set as a false claim of a missing dependency
-(stdlib) or as a resolved local file (third-party).
+That module walks the local imports of a Python entry point, in the same way as
+the plain interpreter. The tests pin the two contracts that
+`check_sparse_checkout_closure` uses:
+
+- The walk finds a script that the entry point can reach only through its own
+  `sys.path` insert.
+- A name that is not a local file never gives a false result. A stdlib name is
+  never in the unresolved set, and a third-party name is never a resolved local
+  file.
 """
 
 from pathlib import Path

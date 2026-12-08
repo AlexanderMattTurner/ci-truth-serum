@@ -1,11 +1,14 @@
-"""Example-based tests (mutation oracle) for ci_truth_serum/_cts_py_ast.py — the shared
-stdlib-``ast`` wrapper the Python-reading lints parse through.
+"""Example-based tests for ci_truth_serum/_cts_py_ast.py.
 
-Pins the two contracts its callers depend on: node line numbers index the
-SOURCE's own physical lines (whole-module parse and per-line recovery alike), and
-source that does not parse still yields the lines that do — never an empty
-result, which would false-green a half-written file. The property/fuzz invariants
-live in ``test_fuzz_parsers.py``.
+That module wraps the stdlib ``ast``, and the lints that read Python parse through
+it. The tests pin the two contracts that its callers use:
+
+- A node line number is an index into the physical lines of the SOURCE. This is
+  true for a whole-module parse and for per-line recovery.
+- Source that does not parse still gives the lines that do parse. An empty result
+  would show a half-written file as clean.
+
+``test_fuzz_parsers.py`` holds the property and fuzz invariants.
 """
 
 import ast

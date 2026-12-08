@@ -48,6 +48,10 @@ from _cts_py_ast import lines as python_lines  # noqa: E402,I001  # pylint: disa
 MESSAGE_PREFIX = re.compile(r"^(?:echo|printf|warn|status|die|log|:)\b")
 
 
+# The key LineLoader adds to each mapping to record its 1-based source line.
+LINE_KEY = "__line__"
+
+
 class LineLoader(SafeLoader):
     """SafeLoader that tags every mapping with `__line__` (the 1-based source line
     of its first key) so a flagged step can be reported with a navigable
@@ -58,7 +62,7 @@ class LineLoader(SafeLoader):
 
 def _mapping_with_line(loader: LineLoader, node: yaml.MappingNode) -> dict:
     mapping = loader.construct_mapping(node, deep=True)
-    mapping["__line__"] = node.start_mark.line + 1
+    mapping[LINE_KEY] = node.start_mark.line + 1
     return mapping
 
 
@@ -3218,7 +3222,7 @@ def step_span_ends(steps: list[dict], last_line: int) -> dict[int, int]:
     The span is what an opt-out may be written inside (see ``annotation_window``).
     """
     starts = sorted(
-        line for step in steps if isinstance(line := step.get("__line__"), int)
+        line for step in steps if isinstance(line := step.get(LINE_KEY), int)
     )
     ends = {start: nxt - 1 for start, nxt in zip(starts, starts[1:])}
     if starts:

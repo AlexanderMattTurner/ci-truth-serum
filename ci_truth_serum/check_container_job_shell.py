@@ -27,6 +27,7 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
     yaml_marker_comments,
     source_lines,
 )
+from _cts_workflow import node_value  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
@@ -42,16 +43,6 @@ MESSAGE = (
 )
 
 
-def _value(node: object, key: str) -> yaml.Node | None:
-    """The value node under KEY when NODE is a mapping, else None."""
-    if not isinstance(node, yaml.MappingNode):
-        return None
-    for key_node, value in node.value:
-        if isinstance(key_node, yaml.ScalarNode) and key_node.value == key:
-            return value
-    return None
-
-
 def _set(node: yaml.Node | None) -> bool:
     """True when NODE holds a value. A `key:` with nothing after it is YAML null."""
     if node is None:
@@ -61,17 +52,17 @@ def _set(node: yaml.Node | None) -> bool:
 
 def _declares_shell(scope: yaml.Node | None) -> bool:
     """True when SCOPE sets `defaults.run.shell`. Jobs and workflows share the shape."""
-    return _set(_value(_value(_value(scope, "defaults"), "run"), "shell"))
+    return _set(node_value(node_value(node_value(scope, "defaults"), "run"), "shell"))
 
 
 def _undeclared_run_lines(job: yaml.Node) -> list[int]:
     """The 1-based `run:` key lines of JOB's steps that name no shell of their own."""
-    steps = _value(job, "steps")
+    steps = node_value(job, "steps")
     if not isinstance(steps, yaml.SequenceNode):
         return []
     lines: list[int] = []
     for step in steps.value:
-        if not isinstance(step, yaml.MappingNode) or _set(_value(step, "shell")):
+        if not isinstance(step, yaml.MappingNode) or _set(node_value(step, "shell")):
             continue
         for key_node, _ in step.value:
             if isinstance(key_node, yaml.ScalarNode) and key_node.value == "run":
@@ -89,14 +80,14 @@ def violations(text: str) -> list[tuple[int, str]]:
     except yaml.YAMLError as err:
         first = str(err).partition("\n")[0]
         return [(1, f"could not parse as YAML ({first}); cannot check its shells.")]
-    jobs = _value(root, "jobs")
+    jobs = node_value(root, "jobs")
     if not isinstance(jobs, yaml.MappingNode) or _declares_shell(root):
         return []
     lines = source_lines(text)
     comments = yaml_marker_comments(text)
     found: list[int] = []
     for key_node, job in jobs.value:
-        if not _set(_value(job, "container")) or _declares_shell(job):
+        if not _set(node_value(job, "container")) or _declares_shell(job):
             continue
         key_line = key_node.start_mark.line + 1
         if annotated_near(lines, key_line, ALLOW, comments=comments):

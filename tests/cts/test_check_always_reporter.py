@@ -493,8 +493,10 @@ def test_a_hash_inside_a_quoted_value_does_not_opt_out(tmp_path):
     """A `#` inside a quoted scalar is CONTENT, not a comment. The workflow's
     author writes its `branches:` list, so honouring one would take the
     workflow out of required-check classification."""
-    assert car._locate_trigger(
-        f'on:\n  pull_request:\n    branches: ["# {car.OPT_OUT}"]\n', "pull_request"
+    assert car.locate_trigger(
+        f'on:\n  pull_request:\n    branches: ["# {car.OPT_OUT}"]\n',
+        "pull_request",
+        car.OPT_OUT,
     ) == (2, False)
 
 

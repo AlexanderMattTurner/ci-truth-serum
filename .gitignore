@@ -51,11 +51,3 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .hypothesis/
-
-# Mutation testing artifacts
-cr-session.sqlite
-cr-*.sqlite
-cosmic-ray.shard.toml
-mutants/
-reports/
-.stryker-tmp/
