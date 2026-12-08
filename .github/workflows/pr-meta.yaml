@@ -118,7 +118,7 @@ jobs:
   # An "evil merge" hides there from a normal diff review. It is NOT a required check.
   # SECURITY: rendering runs PR-head scripts, so report_render holds no write token. The
   # comment job runs remerge-diff-comment.sh from a trusted ref and never runs PR code.
-  report_render:
+  report_render: # full-blobs-ok: in a blobless clone, git show --remerge-diff asks the server for an object its own re-merge made, and fails with "not our ref"
     name: Surface hand-authored merge-resolution deltas (render)
     if: >-
       github.event_name == 'pull_request' &&
@@ -140,8 +140,6 @@ jobs:
           # below takes the range head from the checkout itself (git rev-parse HEAD).
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
-          # A private copy can refuse the lazy blob fetch, so it gets no filter.
-          filter: "${{ !github.event.repository.private && 'blob:none' || '' }}"
           persist-credentials: false
       - name: Render the report
         env:
