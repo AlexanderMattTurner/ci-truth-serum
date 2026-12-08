@@ -58,7 +58,7 @@ startup-failure-scan = "ci_truth_serum.startup_failure_scan:main"
 trace-ci = "ci_truth_serum.trace_ci:main"
 
 [project.optional-dependencies]
-dev = ["pytest>=7", "pytest-xdist", "ruff", "hypothesis>=6"]
+dev = ["pytest>=7", "pytest-xdist", "ruff", "hypothesis>=6", "pysbd==0.3.4"]
 
 [tool.setuptools.dynamic]
 # The value is computed, not a literal, so setuptools imports this module at

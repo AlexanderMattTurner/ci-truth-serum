@@ -189,6 +189,15 @@ repos:
         language: system
         files: ^\.claude/skills/.*\.md$
 
+      - id: check-comment-block-length
+        stages: [manual]
+        # On demand only: lint-staged runs it at each commit.
+        name: comment block length (the per-block prose cap)
+        entry: uv run --frozen --extra dev python .github/scripts/comment-block-length.py
+        language: system
+        pass_filenames: false
+        always_run: true
+
       - id: validate-changelog-fragments
         name: validate changelog.d fragment names
         entry: "bash -c 'node scripts/assemble-changelog.mjs --check'"
