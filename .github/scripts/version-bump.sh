@@ -1,17 +1,15 @@
 #!/usr/bin/env bash
-# Auto version bump and publish to npm. The semver bump level is decided
-# deterministically from Conventional Commits parsing of the commits since the
-# last release tag; the Claude API is used only to draft changelog prose and
-# degrades to a plain commit list when unavailable. Version is tracked via the
-# npm registry and git tags, not committed to package.json.
+# Auto version bump and publish to npm. Conventional Commits since the last release tag
+# decide the semver bump level. The Claude API only drafts changelog prose, and a plain
+# commit list replaces it when the API is not available. The npm registry and git tags
+# track the version, and package.json never gets the version in a commit.
 #
-# Self-publish guard: exits early (success) when package.json has "private":
-# true, so the template repo never publishes itself. A downstream repo opts in
-# by dropping `private` and setting a real, publishable package name.
+# Self-publish guard: the script exits 0 when package.json has "private": true, so the
+# template repo never publishes itself. A downstream repo opts in: it drops `private` and
+# sets a real package name.
 #
-# All diagnostics are written to stderr so stdout stays clean for callers that
-# pipe the output. The only intentional stdout writer is the node helper
-# `.github/scripts/promote-changelog.mjs`, which prints a one-line confirmation.
+# All diagnostics go to stderr. The only stdout writer is promote-changelog.mjs, which
+# prints a one-line confirmation.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,15 +20,11 @@ source "$SCRIPT_DIR/lib/anthropic-ladder.bash"
 
 log() { echo "$@" >&2; }
 
-# Self-publish guard. `private: true` marks a package that must never reach the
-# registry (npm itself refuses to publish it); for this flow it also means "this
-# repo is not a versioned npm app", so skip the whole release. This is the sole
-# safeguard against the template publishing itself, so it fails CLOSED: anything
-# other than a clean true/false from node (missing/malformed package.json, no
-# node) aborts the run rather than falling through to publish.
-# "error" is a deliberate sentinel — the case below has an explicit `*)` arm
-# that fails loud on it (and on any other unexpected value), so the fallback
-# is caught, never silently treated as "false". echo-fallback-ok: see the case.
+# Self-publish guard. `private: true` marks a package that must never reach the registry,
+# so the release skips. This guard is the only one against the template publishing
+# itself, so it fails CLOSED: a missing package.json or no node aborts the run.
+# "error" is a sentinel, and the `*)` arm below fails loud on it and on any other value.
+# echo-fallback-ok: see the case.
 IS_PRIVATE=$(node -p "require('./package.json').private === true" 2>/dev/null || echo "error")
 case "$IS_PRIVATE" in
 true)
@@ -44,26 +38,17 @@ false) ;;
   ;;
 esac
 
-# An Anthropic credential (any rung of the claude-oauth-ladder.bash ladder) is
-# optional: it is used only for changelog prose. The version decision never
-# depends on it. npm authentication uses OIDC trusted publishing (id-token:
-# write in the workflow), so no NODE_AUTH_TOKEN / NPM_TOKEN is required.
+# An Anthropic credential is optional: only the changelog prose uses it, never the
+# version decision. npm authentication uses OIDC trusted publishing (id-token: write),
+# so no NODE_AUTH_TOKEN or NPM_TOKEN is necessary.
 if [[ -z "$(claude_oauth_ladder)" ]]; then
   log "Note: no Anthropic credential is configured. Changelog prose will fall back to a plain commit list."
 fi
 
-# Print the semver bump level. $1: commit subject lines (`%s`, one per
-# line) — only these are checked for type prefixes, so prose in a commit
-# body that happens to start with `feat:` can't inflate the bump. $2: full
-# messages (`%B`), scanned only for BREAKING CHANGE footers. Rules, per
-# Conventional Commits — with MAJOR bumps deliberately never chosen automatically:
-# - any `type!:` / `type(scope)!:` subject or `BREAKING CHANGE:` footer -> minor
-#   (capped, not major). An automated push to main must never jump a major
-#   version: a single stray `!` in a routine commit would otherwise leap the whole
-#   line (e.g. 5.x -> 6.0). A real major release is a deliberate, manual act (bump
-#   package.json + tag/publish by hand). The breaking change still ships as a minor.
-# - else any `feat:` / `feat(scope):` subject -> minor
-# - else (including commits with no conventional prefix at all) -> patch
+# Print the semver bump level. $1: commit subjects (`%s`), the only text checked for type
+# prefixes, so a body line that starts with `feat:` cannot raise the bump. $2: full
+# messages (`%B`), scanned only for BREAKING CHANGE footers. A breaking change bumps MINOR,
+# never major: one stray `!` must not move 5.x to 6.0, so a major release is a manual act.
 determine_bump() {
   local subjects="$1" full_messages="$2"
   if grep -Eq '^[a-zA-Z]+(\([^)]*\))?!:' <<<"$subjects" ||
@@ -80,13 +65,9 @@ determine_bump() {
   fi
 }
 
-# Get the latest published version from npm (source of truth). Distinguish a
-# genuinely-unpublished package (npm's 404) from any other failure (network
-# blip, registry auth, rate limit): folding every failure into "0.0.0" would
-# make a transient outage look identical to "first release" and walk the
-# version from scratch on top of whatever is already published. stderr is
-# captured separately (not merged with 2>&1) so an npm notice/warning on the
-# success path can never contaminate CURRENT_VERSION.
+# Get the latest published version from npm, the source of truth. Only npm's 404 means
+# "unpublished". Any other failure aborts, because "0.0.0" after an outage would walk the
+# version from scratch. stderr goes to its own file, so a notice cannot enter CURRENT_VERSION.
 PACKAGE_NAME=$(node -p "require('./package.json').name")
 NPM_VIEW_ERR="$(mktemp)"
 trap 'rm -f "$NPM_VIEW_ERR"' EXIT
@@ -100,13 +81,10 @@ else
   log "$npm_view_err"
   exit 1
 fi
-# `npm view` can print nothing on a success exit (never-published package) or
-# emit a prerelease like `1.2.3-beta.0`; take the first line and require strict
-# X.Y.Z so the arithmetic bump below can't silently misfire. Empty -> 0.0.0
-# (first release); any other non-semver value fails loudly.
-# First line via parameter expansion, NOT `| head -n1`: head exits after one
-# line and SIGPIPEs the writer, which `set -o pipefail` reports as a failure —
-# aborting the release for the multi-line output this line exists to handle.
+# `npm view` can print nothing (never published) or a prerelease such as `1.2.3-beta.0`.
+# Take the first line and require strict X.Y.Z: empty -> 0.0.0, other values fail loud.
+# The first line comes from a parameter expansion, because `| head -n1` SIGPIPEs the
+# writer, and `set -o pipefail` then aborts the release.
 CURRENT_VERSION="${CURRENT_VERSION%%$'\n'*}"
 [[ -z "$CURRENT_VERSION" ]] && CURRENT_VERSION="0.0.0"
 if ! [[ "$CURRENT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -115,11 +93,9 @@ if ! [[ "$CURRENT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 fi
 log "Current npm version: $CURRENT_VERSION"
 
-# Find the latest version tag to determine which commits to analyze. Empty is
-# a real, handled state — the `if [[ -n "$LAST_TAG" ]]` below branches into a
-# deliberate "no tags yet" path (analyze recent commits), not a silently-masked
-# failure. The workflow always runs fetch-depth:0, so the only realistic cause
-# of git-describe failing here is a genuinely tag-free repo.
+# The latest version tag picks the commits to analyze. Empty means "no tags yet", and
+# the branch below handles it. The workflow fetches with fetch-depth:0, so only a repo
+# with no tags makes git-describe fail.
 # echo-fallback-ok: empty is explicitly branched on immediately below.
 LAST_TAG=$(git describe --tags --match "v*" --abbrev=0 HEAD 2>/dev/null || echo "")
 
@@ -135,14 +111,11 @@ if [[ -n "$LAST_TAG" ]]; then
   COMMITS_RAW=$(git log "$LAST_TAG"..HEAD --pretty=format:"- %s" --no-merges)
   COMMIT_SUBJECTS=$(git log "$LAST_TAG"..HEAD --pretty=format:%s --no-merges)
   COMMIT_MESSAGES=$(git log "$LAST_TAG"..HEAD --pretty=format:%B --no-merges)
-  # DIFF_STAT only ever feeds the Claude changelog-prose prompt as context (see
-  # below) — never the version-bump decision — so a placeholder string here
-  # costs only prose quality, not release correctness.
+  # DIFF_STAT feeds only the changelog prose prompt, never the bump decision.
   # echo-fallback-ok: prose-only input, never the release decision.
   DIFF_STAT=$(git diff --stat "$LAST_TAG"..HEAD 2>/dev/null || echo "Unable to get diff")
 else
-  # No version tags found — analyze recent commits. Same reasoning as the
-  # DIFF_STAT above — prose-only input, never the release decision.
+  # No version tags: analyze recent commits. DIFF_STAT is prose-only input here too.
   COMMITS_RAW=$(git log --pretty=format:"- %s" --no-merges -20)
   COMMIT_SUBJECTS=$(git log --pretty=format:%s --no-merges -20)
   COMMIT_MESSAGES=$(git log --pretty=format:%B --no-merges -20)
@@ -150,14 +123,10 @@ else
   DIFF_STAT=$(git show --stat HEAD 2>/dev/null || echo "Unable to get diff")
 fi
 
-# Cap commit-message length: truncate each line, limit total length. Both caps
-# avoid an early-exiting pipe consumer (`head -20`, `head -c 2000`), which would
-# close the pipe while the writer still has output and SIGPIPE it — a failure
-# `set -o pipefail` surfaces as an aborted release, on exactly the large inputs
-# the caps exist for. awk reads to EOF regardless of how much it prints, and the
-# total cap is a parameter expansion on an already-captured string. That
-# expansion counts characters, not bytes, so the tail can no longer be a split
-# multibyte sequence that `jq -n --arg` would reject.
+# Cap the commit messages: each line, then the total. An early-exit consumer such as
+# `head -20` SIGPIPEs the writer under `set -o pipefail`. So awk reads to EOF, and a
+# parameter expansion caps the total. The expansion counts characters, so it never splits
+# a multibyte sequence that `jq -n --arg` would reject.
 COMMITS=$(echo "$COMMITS_RAW" | awk 'NR <= 20 { print substr($0, 1, 100) }')
 COMMITS="${COMMITS:0:2000}"
 
@@ -166,11 +135,9 @@ if [[ -z "$COMMITS" ]]; then
   exit 0
 fi
 
-# Skip when every commit since the tag is this script's own release-docs commit
-# ("docs: release X.Y.Z [skip ci]"). The tag is pushed BEFORE the docs commit
-# (tag = published SHA), so after a successful release HEAD sits one docs commit
-# past the tag; without this guard a manual re-dispatch with no real work would
-# read that docs commit as releasable and cut a spurious patch.
+# Skip when every commit since the tag is a release-docs commit of this script. The tag
+# goes on the published SHA, so after a release HEAD sits one docs commit past it.
+# Without this guard, a manual re-dispatch would cut a spurious patch.
 if ! grep -Evq '^docs: release [0-9]+\.[0-9]+\.[0-9]+ \[skip ci\]$' <<<"$COMMIT_SUBJECTS"; then
   log "Only release-docs commits since $LAST_TAG. Skipping."
   exit 0
@@ -182,12 +149,8 @@ log "$COMMITS"
 BUMP=$(determine_bump "$COMMIT_SUBJECTS" "$COMMIT_MESSAGES")
 log "Conventional Commits bump level: $BUMP"
 
-# Extract the current "## Unreleased" block from CHANGELOG.md, if present.
-# The block runs from the "## Unreleased" heading up to (but not including) the
-# next "## " heading or end of file.
-# Capped by parameter expansion, NOT `| head -c`: head exits at its byte cap and
-# SIGPIPEs awk, which `set -o pipefail` reports as a failure — aborting the
-# release whenever the Unreleased block grows past the cap.
+# Extract the "## Unreleased" block of CHANGELOG.md, up to the next "## " heading.
+# A parameter expansion caps it, because `| head -c` SIGPIPEs awk under `set -o pipefail`.
 UNRELEASED_CONTENT=""
 if [[ -f CHANGELOG.md ]]; then
   UNRELEASED_CONTENT=$(awk '
@@ -198,10 +161,8 @@ if [[ -f CHANGELOG.md ]]; then
   UNRELEASED_CONTENT="${UNRELEASED_CONTENT:0:4000}"
 fi
 
-# Draft the changelog body. The Claude API is used only for prose — any
-# failure here (missing key, network error, malformed response) falls back to
-# the existing Unreleased content, or a plain bullet list of commit subjects.
-# It never blocks or alters the version decision made above.
+# Draft the changelog body. The Claude API writes only prose. On any failure, the body
+# is the existing Unreleased content, or a list of commit subjects. The version stays.
 CHANGELOG_FALLBACK="$UNRELEASED_CONTENT"
 if [[ -z "$CHANGELOG_FALLBACK" ]]; then
   CHANGELOG_FALLBACK="### Changed
@@ -268,12 +229,9 @@ Use the changelog_draft tool to report the result."
         messages: [{role: "user", content: $prompt}]
       }')
 
-  # anthropic_messages exits non-zero on total failure; the subshell contains
-  # that exit so an exhausted ladder degrades to the commit-list fallback —
-  # prose is the only thing at stake, never the release itself.
-  # `strings` rejects a missing/non-string field, and `jq -e` exits non-zero
-  # when nothing matches — both cases keep the fallback. An intentionally
-  # empty string from the model is honored (nothing user-visible to report).
+  # The subshell contains the exit of an exhausted ladder, so the fallback applies.
+  # `strings` rejects a missing or non-string field, and `jq -e` fails on no match, so
+  # both keep the fallback. An empty string from the model is honored.
   RESPONSE_FILE=$(mktemp)
   if (anthropic_messages "$REQUEST_BODY" "$RESPONSE_FILE") &&
     DRAFTED=$(jq -er 'first(.content[]? | select(.type == "tool_use") | .input.changelog_section | strings)' \
@@ -289,9 +247,8 @@ fi
 # Parse version components
 IFS='.' read -r MAJOR MINOR PATCH_NUM <<<"$CURRENT_VERSION"
 
-# Calculate new version. determine_bump never returns "major" (automated major
-# bumps are disabled), so there is no major arm; the `*)` default fails loud if an
-# unexpected value ever reaches here rather than silently leaving NEW_VERSION unset.
+# determine_bump never returns "major", so there is no major arm. The `*)` arm fails
+# loud on an unexpected value, so NEW_VERSION is never unset.
 case $BUMP in
 minor)
   NEW_VERSION="${MAJOR}.$((MINOR + 1)).0"
@@ -319,13 +276,10 @@ if npm view "$PACKAGE_NAME@$NEW_VERSION" version &>/dev/null; then
   exit 0
 fi
 
-# A second publisher — a release workflow the repo owns alongside this one —
-# reaches the same version from the same commits and pushes v$NEW_VERSION when it
-# wins. The npm probe above can still say "unpublished" in that window, so also
-# ask the remote whether the tag is already taken: whoever tagged it is releasing
-# this version, and a second `pnpm publish` of it can only fail. Fails open — an
-# ls-remote that errors reads as "no tag" and the release proceeds, because a
-# false positive here would skip a legitimate release outright.
+# A second release workflow reaches the same version and pushes v$NEW_VERSION when it
+# wins, while npm can still say "unpublished". So ask the remote for the tag too: a second
+# publish of a tagged version can only fail. An ls-remote error reads as "no tag", because
+# a false positive here would skip a real release.
 if [[ -n "$(timeout --kill-after=10 60 git ls-remote --tags origin "refs/tags/v$NEW_VERSION" 2>/dev/null)" ]]; then
   log "Tag v$NEW_VERSION already exists on the remote — another release workflow is publishing this version. Skipping."
   log "       Two workflows releasing one repo is a misconfiguration: keep exactly one publisher on the default branch."
@@ -336,18 +290,11 @@ fi
 NEW_VERSION="$NEW_VERSION" node "$SCRIPT_DIR/set-package-version.mjs" package.json
 log "Set package.json to $NEW_VERSION (working directory only)"
 
-# Build and publish to npm. Treat "already published" (the registry's caching
-# can let the earlier safety check miss an existing version) as success.
-#
-# The registry reports that condition two different ways. The plain message is
-# "Cannot publish over previously published version". Under provenance it can
-# instead answer the PUT with a bare E404 — "404 Not Found - PUT
-# .../<pkg>", "could not be found or you do not have permission to access it" —
-# which reads like a missing package or a broken credential and says nothing
-# about a duplicate. Re-probe the registry to tell the two apart rather than
-# guessing from the text: if the version is there now, someone published it
-# while this run was building, and there is nothing left for this run to do.
-# If it is not, the 404 is a real failure and must stay loud.
+# Build and publish to npm. "Already published" is success, because registry caching can
+# hide a version from the check above. The registry says it as "Cannot publish over
+# previously published version", or under provenance as a bare E404 on the PUT. Re-probe
+# the registry to tell that E404 from a real failure: a version that is there now was
+# published by another run. Otherwise the 404 stays loud.
 if ! PUBLISH_OUTPUT=$(pnpm publish --provenance --access public --no-git-checks 2>&1); then
   if [[ "$PUBLISH_OUTPUT" == *"Cannot publish over previously published version"* ]]; then
     log "Version $NEW_VERSION already published (detected at publish time). Skipping."
@@ -366,18 +313,12 @@ fi
 log "$PUBLISH_OUTPUT"
 log "✅ Published $PACKAGE_NAME@$NEW_VERSION"
 
-# Tag the release IMMEDIATELY after a successful publish, before any docs work.
-# The tag is the dedup guard: it is what stops the next run from re-analyzing
-# these same commits and walking the version upward. Publishing, then pushing
-# docs, then tagging LAST once left a published-but-untagged release whenever the
-# docs push failed — the next run re-read the climbing npm version and bumped
-# again (a runaway version walk). The tag points at the commit that was actually
-# published; the release-docs commit below lands after it and is analyzed (and
-# skipped) by the next run's release-docs guard.
+# Tag the release IMMEDIATELY after the publish, before any docs work. The tag stops the
+# next run from re-analyzing these commits and walking the version upward. A failed docs
+# push before the tag would cause that walk. The release-docs commit lands after the tag,
+# and the next run's release-docs guard skips it.
 git tag "v$NEW_VERSION"
-# Fail loudly if the tag never lands: the tag is what stops the next run from
-# re-analyzing these commits (re-drafting the changelog, re-pushing release
-# docs), so a silent failure here would quietly corrupt the next release.
+# Fail loud if the tag push fails: a missing tag makes the next run re-analyze these commits.
 if ! retry_cmd 4 2 timeout --kill-after=15 60 git push origin "v$NEW_VERSION"; then
   log "Error: failed to push tag v$NEW_VERSION after retries. The release is published;"
   log "       push the tag manually so the next run does not re-analyze these commits."
@@ -385,9 +326,8 @@ if ! retry_cmd 4 2 timeout --kill-after=15 60 git push origin "v$NEW_VERSION"; t
 fi
 log "Pushed tag v$NEW_VERSION"
 
-# Promote "## Unreleased" to a dated version section in CHANGELOG.md, using the
-# drafted body. The helper exits 0 even on its own errors: the package is
-# already published and tagged, so a CHANGELOG hiccup must not mask that.
+# Promote "## Unreleased" to a dated version section in CHANGELOG.md. The helper exits 0
+# on its own errors, because the package is already published and tagged.
 if [[ -f CHANGELOG.md ]] && [[ -n "$CHANGELOG_SECTION" ]]; then
   RELEASE_DATE=$(date -u +%Y-%m-%d)
   NEW_VERSION="$NEW_VERSION" \
@@ -396,17 +336,11 @@ if [[ -f CHANGELOG.md ]] && [[ -n "$CHANGELOG_SECTION" ]]; then
     node "$SCRIPT_DIR/promote-changelog.mjs"
 fi
 
-# Commit the CHANGELOG entry back to the default branch so users see the release
-# notes. package.json stays dirty (npm is the source of truth for version). A
-# bot identity and `[skip ci]` keep the resulting push from spawning another
-# workflow run. A push failure here still fails the run LOUDLY (the release notes
-# are part of the release), but the tag above has already landed, so a retry or
-# the next run cannot re-process these commits — it only needs to re-push docs.
-#
-# actions/checkout leaves the runner in detached HEAD even for `push` events,
-# so `git rev-parse --abbrev-ref HEAD` returns the literal string "HEAD", not
-# the branch name — that would push to the bogus ref "HEAD:HEAD". GITHUB_REF_NAME
-# is the actual triggering branch in Actions; only fall back to git for local runs.
+# Commit the CHANGELOG entry to the default branch; package.json stays dirty. The bot
+# identity and `[skip ci]` keep the push from starting another workflow run. A push
+# failure fails the run, but the tag has landed, so a retry only re-pushes the docs.
+# actions/checkout leaves a detached HEAD, where `--abbrev-ref HEAD` prints "HEAD".
+# GITHUB_REF_NAME names the branch in Actions, and git answers only for local runs.
 DEFAULT_BRANCH="${GITHUB_REF_NAME:-$(git rev-parse --abbrev-ref HEAD)}"
 git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -415,8 +349,7 @@ if git diff --quiet -- CHANGELOG.md; then
 else
   git add -- CHANGELOG.md
   git commit -m "docs: release $NEW_VERSION [skip ci]"
-  # Push to the default branch explicitly so this works whether actions/checkout
-  # left us on a branch or in detached HEAD state.
+  # Push to the default branch by name, from a branch or from a detached HEAD.
   if ! retry_cmd 4 2 timeout --kill-after=15 60 git push origin "HEAD:$DEFAULT_BRANCH"; then
     log "Error: failed to push the release-docs update for v$NEW_VERSION."
     log "       The release is published and tagged; push the CHANGELOG commit manually."

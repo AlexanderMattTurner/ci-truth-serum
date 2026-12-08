@@ -1,44 +1,21 @@
 #!/usr/bin/env python3
 """Print the newest commit on this branch at which a gate's work job actually PASSED.
 
-PROBLEM CLASS — a path gate re-running work it already proved. A decide job diffs
-the pull request's whole `base…head` range, so one touch of a watched path makes
-every later push on that branch run the expensive job again, whatever the later
-commits contain. A branch that touches a watched path once and then pushes ten
-docs-only commits pays for the expensive job eleven times. The same waste arrives
-with no new commit at all: a `ready_for_review` re-fire carries the SAME head SHA
-as the draft run, so the whole range is diffed twice.
+A decide job diffs the PR's whole `base…head` range, so one touch of a watched path makes
+each later push run the expensive job again. A `ready_for_review` re-fire diffs the SAME
+head twice. The caller diffs from the commit that this prints instead. It prints nothing
+when it cannot answer, so an unknown costs a re-run and never a skip.
 
-The fix is to move the diff base forward: diff from the last commit this workflow
-VERIFIED rather than from the branch point. This module answers "which commit was
-that", and prints nothing when it cannot answer — the caller then keeps today's
-base, so every unknown costs a re-run and never a skip.
+SOUNDNESS: the anchor must be a tree that the work actually ran on.
+  * Its work job CONCLUDED SUCCESS, never `skipped`, because a skip inherits an older green.
+  * A FAILED run never anchors, so the delta that broke the job stays in each later diff.
+  * Only a COMPLETED success is listed, so the current run never anchors on itself.
+  * The anchor is an ANCESTOR of the head, because a force-push rewrites history.
+  * The anchor EXPIRES, because a pass also caches its registry, base image and toolchain.
 
-SOUNDNESS. A green check must mean the tree it names passes, so the anchor has to
-be a tree the work actually ran on:
+Each check falls back to "no anchor" and prints its reason to stderr. Stdlib only: the
+decide job runs on a bare runner, and shells out to `gh api` and `git`.
 
-  * the anchor's work job must have CONCLUDED SUCCESS, never `skipped`. A skipped
-    job's green was inherited from an earlier anchor, so anchoring on it would let
-    the deltas between them go unwatched. Anchoring only on an executed success
-    keeps the induction sound: the run that skipped kept the older anchor, so its
-    own delta is still inside the next diff.
-  * a FAILED run never becomes an anchor, so the delta that broke the job stays in
-    every later diff until a run executes it and passes.
-  * only a COMPLETED success is listed, so the current run is never its own
-    candidate. That filter is what makes a run at the SAME head safe to anchor on.
-  * the anchor must be an ANCESTOR of the head being tested, or the diff between
-    them is not a subset of the branch's own history (a force-push rewrites it).
-  * the anchor EXPIRES. A memoized pass also caches the world the job ran against
-    — a registry, a base image, a pinned toolchain — so an old anchor claims more
-    than it verified.
-
-Every one of those checks falls back to "no anchor" rather than raising, and each
-prints its reason to stderr: the caller must be able to see WHY a run re-ran.
-
-Stdlib only, and no third-party client — the decide job runs on a bare runner with
-no virtualenv. It shells out to `gh api` and `git`, both present there.
-
-Usage: decide-memo-base.py
 Env: GITHUB_REPOSITORY, GH_TOKEN, WORKFLOW_REF, HEAD_BRANCH, HEAD_SHA,
      MEMO_ANCHOR_JOBS (ERE over job names).
 """
@@ -51,10 +28,8 @@ import sys
 from datetime import UTC, datetime, timedelta
 
 RUNS_PER_PAGE = 20
-# How old a verified run may be and still anchor the memo diff. A memoized pass
-# also caches the world the job ran against — a registry, a base image, a pinned
-# toolchain — so an anchor past this age claims more than it verified. It is a
-# soundness property of the memo, not a per-caller preference, so it has no input.
+# How old a verified run may be and still anchor the memo diff. It is a soundness property
+# of the memo, so no input sets it.
 MAX_AGE = timedelta(days=7)
 
 
@@ -75,10 +50,8 @@ def gh_api(path: str) -> dict | None:
 
 
 def git_ok(*args: str) -> bool:
-    # cwd-git-ok: explicitly names the process's own working directory (the
-    # repo this script is invoked against, in CI or in a test's scratch repo)
-    # instead of leaving it implicit, so an in-process caller elsewhere can
-    # never silently inherit a stale one.
+    # cwd-git-ok: names the process's own working directory explicitly.
+    # So an in-process caller elsewhere never inherits a stale one.
     return (
         subprocess.run(
             ["git", *args],
@@ -92,13 +65,10 @@ def git_ok(*args: str) -> bool:
 
 
 def workflow_file(workflow_ref: str) -> str | None:
-    """The workflow's file name from github.workflow_ref.
+    """The workflow's file name from github.workflow_ref, `<owner>/<repo>/<path>@<ref>`.
 
-    The ref reads `<owner>/<repo>/` then the workflow's own repo path, then
-    `@refs/heads/<branch>`, and the API keys runs by the file's base name. Taking
-    it from the ref rather than an input keeps a reusable caller pointed at ITS
-    OWN workflow.
-    """
+    The API keys runs by that base name. The ref, not an input, keeps a reusable caller
+    pointed at ITS OWN workflow."""
     without_ref = workflow_ref.split("@", 1)[0]
     name = without_ref.rsplit("/", 1)[-1]
     return name or None
@@ -107,13 +77,9 @@ def workflow_file(workflow_ref: str) -> str | None:
 def verified_head(repository: str, run_id: int, anchor_jobs: re.Pattern[str]) -> bool:
     """True when a job whose name matches `anchor_jobs` ran in this run and passed.
 
-    `conclusion == "success"` alone is not enough at the RUN level: a run whose
-    gate skipped every expensive job still concludes success through its always()
-    reporter. Reading the JOB is what separates "this tree was tested" from "this
-    tree inherited someone else's green".
-    """
-    # A failed fetch reads as "not verified", which keeps today's base — the same
-    # direction every other doubt in this module takes.
+    A run whose gate skipped every expensive job still concludes success through its
+    always() reporter. Only the JOB says that this tree was tested."""
+    # A failed fetch reads as "not verified", which keeps today's base, like every doubt here.
     jobs = gh_api(f"repos/{repository}/actions/runs/{run_id}/jobs?per_page=100") or {}
     for job in jobs.get("jobs", []):
         if (
@@ -144,11 +110,9 @@ def main() -> None:
     if runs is None:
         return
     for run in runs.get("workflow_runs", []):
-        # A completed run at the SAME head is the strongest anchor there is: the
-        # tree is identical, so the memo diff is empty. That is the re-fire case
-        # (ready_for_review, a label edit), and it is why this loop does not
-        # exclude the head. Cost: once the memo ACTS, a human's "Re-run all jobs"
-        # on such a head skips the work it asked to redo.
+        # A completed run at the SAME head is the strongest anchor: the memo diff is empty.
+        # That is the re-fire case (ready_for_review, a label edit), so the loop keeps the head.
+        # Cost: once the memo ACTS, a "Re-run all jobs" on such a head skips the work.
         candidate = run.get("head_sha", "")
         age = datetime.now(UTC) - datetime.fromisoformat(run["run_started_at"])
         if age > MAX_AGE:

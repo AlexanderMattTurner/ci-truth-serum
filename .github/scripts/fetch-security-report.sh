@@ -4,10 +4,10 @@
 # $REPORT_PATH and exports SECURITY_REPORT (first 50KB) to $GITHUB_ENV.
 #
 # Inputs (env):
-#   GH_TOKEN       GitHub token (Dependabot/secret APIs require security_events scope)
-#   REPO           owner/repo
-#   GITHUB_ENV     Path to GitHub Actions env file (optional outside CI)
-#   REPORT_PATH    Output report file (default: /tmp/security-report.md)
+#   GH_TOKEN       GitHub token. Dependabot and secret APIs need security_events scope.
+#   REPO           owner/repo.
+#   GITHUB_ENV     Path to GitHub Actions env file (optional outside CI).
+#   REPORT_PATH    Output report file (default: /tmp/security-report.md).
 
 # --jq arguments are literal jq expressions; $-tokens in jq strings (e.g.
 # `\(.number)`) are intentional and shouldn't be shell-expanded.
@@ -20,15 +20,11 @@ set -uo pipefail
 GITHUB_ENV="${GITHUB_ENV:-/dev/null}"
 REPORT_PATH="${REPORT_PATH:-/tmp/security-report.md}"
 
-# Append a section heading + `gh api` result to the report. Passes $REPO into
-# jq via `--arg repo` (not string interpolation) to keep jq parsing safe even
-# if the repo name later contains special characters.
-# echo-fallback-ok: this is a best-effort, per-section aggregator — one alert
-# source failing must not abort the whole report. The fallback text names the
-# failure explicitly ("could not fetch ... check repo permissions") rather than
-# rendering as clean/empty data, and the report's only consumer (a human or the
-# downstream Claude triage step) already reads that placeholder as "no signal
-# available", never as "no alerts exist".
+# Append a section heading and a `gh api` result to the report. $REPO reaches jq via
+# `--arg repo`, not interpolation, so special characters stay safe.
+# echo-fallback-ok: a best-effort, per-section aggregator. One failed alert source must not
+# abort the report. The fallback text names the failure, and the reader (a human or the
+# Claude triage step) reads it as "no signal", never as "no alerts".
 gh_api_section() {
   local heading="$1" endpoint="$2" jq_expr="$3" fallback="$4"
   {
@@ -66,19 +62,14 @@ gh_api_section \
 # Skip when there's no Node project — setup-base-env leaves pnpm uninstalled
 # in that case, and `pnpm audit` would error out instead of returning "clean".
 if [[ -f package.json ]]; then
-  # Read pnpm's status from the command itself, and cap the report copy with a
-  # consumer that reaches EOF. Capping with `head -100` instead would close the
-  # pipe on any audit longer than that, SIGPIPE pnpm, and leave PIPESTATUS
-  # holding 141 — reporting "audit encountered an error" for a run that worked.
+  # Read the status from pnpm itself, and cap the copy with awk, which reads to EOF.
+  # `head -100` would close the pipe early, SIGPIPE pnpm, and report a false error (141).
   pnpm_output=$(pnpm audit 2>&1)
   pnpm_rc=$?
   printf '%s\n' "$pnpm_output" | awk 'NR <= 100' >>"$REPORT_PATH" # stderr-merge-ok: copied verbatim into the report so a reader sees pnpm's own diagnostics; never parsed or compared
   # Exit 0 = clean, exit 1 = vulnerabilities found (expected); higher = real error
-  # echo-fallback-ok: the string is prose in the report a human and the triage
-  # model read, never a value any code parses, and it STATES the incompleteness
-  # rather than standing in for a clean result. The rest of the report (the
-  # GitHub advisory data) is still worth triaging, so a pnpm failure degrades
-  # this section instead of discarding the whole scan.
+  # echo-fallback-ok: the string is prose in the report, and no code parses it. It STATES
+  # the incompleteness, and the GitHub advisory data stays worth triaging.
   [[ "${pnpm_rc:-0}" -le 1 ]] || echo "_pnpm audit encountered an error (exit code $pnpm_rc); output above may be incomplete._" >>"$REPORT_PATH"
 else
   echo "_Skipped: no package.json (not a Node project)._" >>"$REPORT_PATH"
@@ -97,9 +88,8 @@ pr_list_tmp=$(mktemp)
 pr_list_err=$(mktemp)
 trap 'rm -f "$socket_tmp" "$pr_list_tmp" "$pr_list_err"' EXIT
 
-# Branch on the PR-list fetch's exit code rather than discarding its stderr: a
-# failed fetch (permissions/transient API error) must report "could not fetch"
-# instead of yielding an empty list that reads as a clean "no alerts found".
+# Branch on the exit code of the PR-list fetch. A failed fetch must say "could not fetch",
+# and never yield an empty list that reads as "no alerts found".
 if gh api "repos/${REPO}/pulls?state=open&per_page=5" --jq '.[].number' \
   >"$pr_list_tmp" 2>"$pr_list_err"; then
   while IFS= read -r pr_num; do
@@ -132,9 +122,8 @@ fi
 
 cat "$REPORT_PATH"
 
-# Use a random sentinel to prevent delimiter injection — report content comes
-# from external sources (advisory descriptions, bot comments) that an attacker
-# could craft to contain a static sentinel and inject arbitrary env vars.
+# A random sentinel prevents delimiter injection. An attacker can craft report content
+# (advisory descriptions, bot comments) that holds a static sentinel and injects env vars.
 if [[ -r /proc/sys/kernel/random/uuid ]]; then
   report_sentinel="REPORT_EOF_$(cat /proc/sys/kernel/random/uuid)"
 elif command -v uuidgen >/dev/null 2>&1; then

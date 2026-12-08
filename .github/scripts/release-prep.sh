@@ -12,22 +12,17 @@
 #   * Idempotent: re-labeling a PR whose package.json already moved past the base
 #     version is a no-op, so the CHANGELOG is never double-rolled.
 set -euo pipefail
-# The release workflow runs a copy of this script from $RUNNER_TEMP (so a PR
-# cannot alter the trusted base-branch logic), so the repo root comes from the
-# working directory — the checked-out repo it reads package.json and pushes from.
-# The retry helper is likewise sourced from the base branch's trusted copy the
-# workflow stages in $RETRY_LIB (same isolation as $ASSEMBLE_CHANGELOG), falling
-# back to the in-tree path only to bootstrap the very PR that first adds it.
+# The workflow runs a copy of this script from $RUNNER_TEMP, so a PR cannot alter the trusted
+# base-branch logic. So the repo root comes from the working directory. The libraries come
+# from the trusted base copies in $RETRY_LIB and $MODEL_CALL_LIB, and the in-tree path is
+# only a bootstrap for the PR that first adds them.
 # shellcheck source=lib/retry.bash disable=SC1091
 source "${RETRY_LIB:-$(git rev-parse --show-toplevel)/.github/scripts/lib/retry.bash}"
 # shellcheck source=../../bin/lib/release-model-call.bash disable=SC1091
 source "${MODEL_CALL_LIB:-$(git rev-parse --show-toplevel)/bin/lib/release-model-call.bash}"
 
-# The model credentials are deliberately unguarded: anthropic_call walks a ladder
-# of them, so demanding any one up front would abort a run a later rung could
-# have finished. Exhausting the whole ladder still fails this script loudly —
-# unlike release-readiness.sh it pushes a commit rather than opening a PR for
-# review, so a mechanically-derived bump here would land unreviewed.
+# The model credentials have no guard here: anthropic_call walks its own ladder. An exhausted
+# ladder fails this script loudly, because a mechanical bump would land unreviewed.
 : "${BASE_REF:?BASE_REF (the PR base branch) is not set.}"
 : "${HEAD_REF:?HEAD_REF (the PR head branch) is not set.}"
 
@@ -36,12 +31,9 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 read_version() { node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0, "utf8")).version)'; }
 
-# Sanitize the changelog section before sending it to the model: strip control
-# chars and cap the length. It is maintainer-authored, but treat it as untrusted
-# text the model must not obey. Truncate with parameter expansion, NOT `| head -c`:
-# under `set -o pipefail`, head closing the pipe early once the input exceeds the
-# cap SIGPIPEs the upstream `tr` and fails the whole pipeline — which it routinely
-# does, since the pending fragments easily exceed 4 KB.
+# Strip control chars and cap the length before the model sees the changelog section, which
+# is untrusted text. Truncate with parameter expansion, NOT `| head -c`: under pipefail,
+# SIGPIPE fails the pipeline when the fragments exceed 4 KB.
 sanitize_changelog_section() {
   local text
   text=$(printf '%s' "$1" | tr -cd '[:print:]\n')

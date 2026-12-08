@@ -6,12 +6,10 @@ const fs = require("fs");
 const MIN_CONTENT_LENGTH = 10;
 const DEFAULT_PHONE_HOME_DIR = "/tmp/phone-home";
 
-// A PR with no template-worthy lesson should OMIT the section entirely, but
-// authors routinely leave a prose disclaimer ("None applicable to an unrelated
-// project", "None generalizable beyond this repo") instead. That text clears
-// the length gates and files a worthless issue on the template. Treat a section
-// whose first meaningful line is such a negative declaration as "no lessons".
-// `none of …` is excluded so a genuine lesson that opens that way still lands.
+// A PR with no template-worthy lesson should OMIT the section. Authors often leave a prose
+// disclaimer instead ("None generalizable beyond this repo"), which clears the length gates.
+// So a section whose first meaningful line is a negative declaration means "no lessons".
+// `none of …` is excluded, so a genuine lesson that opens that way still lands.
 const NEGATIVE_DECLARATION =
   /^(?:none(?!\s+of)|nothing|n\/?a|not applicable|no (?:lessons?|generaliz\w*|template|broadly|applicable|insights?))\b/i;
 
@@ -30,14 +28,8 @@ function isNegativeDeclaration(text) {
 }
 
 /**
- * Extract "Lessons Learned" from a merged PR body, filter noise, and write
- * the cleaned text to a temp file for gitleaks scanning.
- *
- * The output directory is $PHONE_HOME_DIR (default /tmp/phone-home); the
- * workflow sets it so the extract step, the gitleaks scan, and the submit
- * step all read one value.
- *
- * Called by the phone-home workflow via actions/github-script.
+ * Extract "Lessons Learned" from a merged PR body, filter noise, and write the text to a temp
+ * file for gitleaks. The directory is $PHONE_HOME_DIR (default /tmp/phone-home).
  *
  * @param {object}  params
  * @param {object}  params.context  - GitHub Actions webhook event context
@@ -57,10 +49,8 @@ module.exports = async ({ context, core }) => {
     return;
   }
 
-  // Opening anchor allows only h2/h3 ("## "/"### ") so we extract lessons
-  // written at heading level, not an inline "#### Lessons Learned" note. The
-  // terminating lookahead is deliberately wider (#{2,6}) so ANY following
-  // heading ends the section. Don't widen the opening anchor to match.
+  // The opening anchor allows only h2/h3, so an inline "#### Lessons Learned" note is not a
+  // section. The closing lookahead (#{2,6}) is wider on purpose: ANY next heading ends it.
   const lessonsMatch = prBody.match(
     /(?:^|\n)#{2,3} Lessons Learned[ \t]*\n(?<body>[\s\S]*?)(?=\n#{2,6} |\n---|$)/i,
   );
@@ -77,16 +67,14 @@ module.exports = async ({ context, core }) => {
     return;
   }
 
-  // Strip HTML comments first with a newline-aware pattern so multi-line
-  // <!-- ... --> placeholders are removed too (a per-line /^<!--.*-->$/ only
-  // catches single-line comments).
+  // Strip HTML comments first with a newline-aware pattern, so multi-line
+  // <!-- ... --> placeholders go too.
   const filtered = lessons
     .replace(/<!--[\s\S]*?-->/g, "")
     .split("\n")
     .filter((line) => !line.trim().match(/^<[^>]*>$/))
-    // Drop AI-attribution footers — session links, "Generated with Claude
-    // Code" lines, and co-author trailers — so they never reach the issue
-    // body (the repo bans such links in PRs; they are pure noise here).
+    // Drop AI-attribution footers (session links, "Generated with Claude Code" lines,
+    // co-author trailers), so they never reach the issue body.
     .filter((line) => !/claude\.(?:ai|com)/i.test(line))
     .filter((line) => !/^\s*🤖/.test(line))
     .filter((line) => !/^\s*co-authored-by:/i.test(line))

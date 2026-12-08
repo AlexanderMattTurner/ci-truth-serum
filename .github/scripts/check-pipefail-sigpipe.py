@@ -1,42 +1,24 @@
 #!/usr/bin/env python3
 """Lint: no early-exiting pipe consumer in a script that sets ``pipefail``.
 
-Under ``set -o pipefail`` a pipeline reports the *worst* stage's status, so a
-consumer that stops reading before its producer stops writing turns a working
-pipeline into a failure: the consumer closes the read end, the producer takes
-SIGPIPE, and the pipeline exits 141. With ``set -e`` that aborts the script —
-and only on the large inputs the cap exists for, so it hides on a fast machine
-and bites on a slow CI runner.
+Under ``set -o pipefail`` a pipeline reports its *worst* stage's status. A consumer that
+stops reading early closes the pipe, the producer takes SIGPIPE, and the pipeline exits 141.
+With ``set -e`` that aborts the script, only on large inputs, so it bites on slow CI runners.
 
-Flagged consumers (each stops reading on its own, mid-stream):
+Flagged consumers, which each stop reading mid-stream:
 
-* ``head`` in any form — it exits after its first N lines/bytes.
-* ``grep``-family with ``-q`` / ``-l`` / ``-L`` / ``-m N`` (or the long
-  spellings) — each exits as soon as the answer is known. Plain ``grep`` reads
-  to EOF and is never flagged.
+* ``head`` in any form.
+* ``grep``-family with ``-q`` / ``-l`` / ``-L`` / ``-m N``, or the long spellings.
 * ``sed`` whose script contains a ``q`` / ``Q`` command.
 
-The fix is to make the consumer read to EOF (``awk 'NR <= 20'``) or to drop the
-pipe entirely and cap an already-captured string with a parameter expansion
-(``"${out:0:2000}"``, ``"${out%%$'\n'*}"``).
+The fix reads to EOF (``awk 'NR <= 20'``), or caps a captured string (``"${out:0:2000}"``).
+A producer that provably writes less than the consumer reads takes a
+``# sigpipe-ok: <reason>`` comment on the pipeline or the line above. The reason is mandatory.
 
-A genuinely-safe site — a producer that provably writes less than the consumer
-reads — is exempted with a ``# sigpipe-ok: <reason>`` comment on the pipeline
-(or the line just above it); the reason is mandatory so the exemption is
-review-visible.
-
-Parser: a real bash AST (``tree-sitter-bash``), so a mention in a comment, a
-heredoc, or a quoted string can never be mistaken for a pipeline, and a pipeline
-split across continuation lines is still one node. Deliberate false-NEGATIVES,
-chosen over risking a spurious red: a consumer reached through a compound
-statement / subshell / function rather than named directly in the pipeline; a
-command or argument built from an expansion the lint cannot resolve statically;
-``awk`` with an ``exit`` (its script needs an awk parser to read honestly); and
-a file that inherits ``pipefail`` from a sourced library instead of setting it.
-The one conservative direction is the option itself: a file that enables
-``pipefail`` anywhere is checked throughout, since knowing the option's value at
-a given pipeline needs real dataflow — a pipeline genuinely run with it off
-takes the opt-out.
+The parser is ``tree-sitter-bash``, so a comment, a heredoc or a string is never a pipeline.
+Deliberate false NEGATIVES: a consumer inside a compound statement, subshell or function; an
+unresolved expansion; ``awk`` with ``exit``; and a ``pipefail`` from a sourced library.
+A file that enables ``pipefail`` anywhere is checked throughout.
 
 Usage: check-pipefail-sigpipe.py <script.sh> [<script.sh>...]  (exit 1 on hits)
 """
@@ -539,13 +521,9 @@ _SHELL_SUFFIXES = (".sh", ".bash")
 def is_shell(path: str, source: bytes) -> bool:
     """Whether *source* should be read as shell at all.
 
-    The pre-commit `files:` pattern has to match the extensionless git hooks
-    (`.hooks/pre-commit`), which makes it match anything else that lands beside
-    them — a `.hooks/README.md` would otherwise be parsed as bash, and a
-    `| head` inside a prose code span reported as a pipeline. The skip is narrow
-    rather than vacuous: a file is dropped only when it neither carries a shell
-    extension nor declares a shell interpreter, which no real script does.
-    """
+    The pre-commit `files:` pattern matches the extensionless git hooks, so it matches a
+    `.hooks/README.md` too. A file drops only when it has no shell extension and declares
+    no shell interpreter, which no real script does."""
     if path.endswith(_SHELL_SUFFIXES):
         return True
     shebang = source.split(b"\n", 1)[0]

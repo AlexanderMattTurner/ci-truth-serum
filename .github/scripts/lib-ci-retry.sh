@@ -16,11 +16,9 @@
 _LIB_CI_RETRY_SOURCED=1
 
 # retry: run "$@", re-running on nonzero exit with exponential backoff up to RETRY_MAX
-# attempts; returns the command's success or 1 after the cap is exhausted. Attempts'
-# stdout streams through unbuffered — never wrap plain retry in a command substitution:
-# a failing attempt may still print to stdout (gh api emits the HTTP error body there),
-# and the substitution would concatenate that garbage with the eventual success.
-# Capture with retry_stdout instead; the no-captured-plain-retry hook enforces this.
+# attempts. It returns 0 on success, or 1 when the cap is exhausted. Never wrap plain retry
+# in a command substitution: a failed attempt can print to stdout (gh api prints the HTTP
+# error body), and the capture mixes it in. Use retry_stdout (no-captured-plain-retry hook).
 retry() {
   _ci_retry_loop stream "$@"
 }

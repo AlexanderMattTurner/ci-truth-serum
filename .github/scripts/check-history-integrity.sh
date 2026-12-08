@@ -1,25 +1,15 @@
 #!/usr/bin/env bash
-# Fail a PR push that REWROTE history in a way that DROPPED a commit the previous
-# push contained — the "silently lost commit" case (a bad rebase, an over-eager
-# squash, a force-push that clobbered work). It runs on every PR `synchronize`
-# and compares the branch head before and after the push.
+# Fail a PR push that REWROTE history and DROPPED a commit that the previous push contained.
+# Causes are a bad rebase, an over-eager squash, or a force-push over real work. It runs on every PR
+# `synchronize` and compares the branch head before and after the push. The test suite cannot
+# catch this: a dropped commit that no test covers passes green.
 #
-# Why this can't be caught by re-running the test suite: a dropped commit whose
-# change another commit also happens to make, or whose loss no test covers, sails
-# through green — the branch is simply missing a commit an earlier push added. The
-# only reliable detector is comparing the two histories directly.
+# `git range-diff` PAIRS the commits of the two histories and marks each pair. A `<` row is an
+# old commit with no counterpart, which is a DROP and fails. A reordered or AMENDED commit pairs
+# as `=` or `!`, and a new commit is `>`. Both pass.
 #
-# What counts as a drop vs. a benign rewrite: `git range-diff` PAIRS the commits
-# of the two histories (by patch similarity AND position), then marks each pair.
-# A commit present in the OLD history with no counterpart in the new is printed
-# with a `<` marker — that is a DROPPED commit, the failure. A commit that was
-# merely reordered or AMENDED (e.g. an autofix bot reformatting the head
-# commit) still PAIRS, marked `=`/`!`, and passes; a brand-new commit is `>` and
-# passes. So only an unpaired `<` — a change the rewrite removed outright — fails.
-#
-# Fail-loud, never skip: if the pre-push commit cannot be resolved (an orphaned
-# force-push whose old tip was already gc'd), the check reports that it COULD NOT
-# verify and exits non-zero, rather than passing blind.
+# Fail-loud, never skip. An orphaned force-push can leave a pre-push tip that gc removed.
+# Then the check says that it COULD NOT verify, and exits non-zero.
 set -euo pipefail
 
 before="${1:?usage: check-history-integrity.sh <before-sha> <after-sha>}"
@@ -31,8 +21,8 @@ if [[ "$before" == "$zero" || "$after" == "$zero" ]]; then
   exit 0
 fi
 
-# The before tip may be orphaned by the force-push; make sure both commits are
-# present locally (checkout fetches refs, not necessarily an orphaned SHA).
+# The force-push can orphan the before tip, and checkout fetches refs, not orphaned SHAs.
+# So fetch each commit that is not present locally.
 _have() { git cat-file -e "${1}^{commit}" 2>/dev/null; }
 for sha in "$before" "$after"; do
   _have "$sha" || timeout --kill-after=15 60 git fetch --quiet origin "$sha" 2>/dev/null || true
@@ -43,8 +33,7 @@ for sha in "$before" "$after"; do
   }
 done
 
-# A fast-forward (before is an ancestor of after) rewrites nothing — the common
-# case. Nothing can have been dropped.
+# A fast-forward (before is an ancestor of after) rewrites nothing, so nothing was dropped.
 if git merge-base --is-ancestor "$before" "$after"; then
   echo "fast-forward push — no history rewritten."
   exit 0
@@ -52,22 +41,13 @@ fi
 
 base="$(git merge-base "$before" "$after")"
 
-# range-diff pairs the two histories and marks each commit. A row whose OP column
-# is `<` is a commit only in the OLD (pre-push) history — dropped by the rewrite.
-# --creation-factor=999 makes it strongly prefer PAIRING over splitting a changed
-# commit into a drop+add, so a heavily reformatted amend (an autofix bot)
-# pairs as `!` instead of false-positiving as `<`. GUARANTEE AND ITS LIMIT: a drop
-# that REDUCES the commit count always surfaces (pigeonhole — one old commit is
-# left unpaired), so every rebase/squash/force-push that removes work is caught.
-# A drop paired with an unrelated NEW commit in the SAME push keeps the count
-# equal, and the 999 factor will pair the two and mark them `!` — so a same-count
-# drop+add can pass. That is the deliberate cost of tolerating the autofix amend;
-# the two goals trade off, and no git-structural check can tell a fully-rewritten
-# commit from a drop+add. Documented in the workflow/PR "Scope & limits".
+# --creation-factor=999 prefers PAIRING to a drop+add split, so an autofix bot's amend pairs
+# as `!`. LIMIT: a drop that REDUCES the commit count always leaves an old commit unpaired.
+# A drop plus an unrelated new commit in the SAME push can pair as `!` and pass. That is the
+# cost of tolerating the autofix amend; no git-structural check separates the two cases.
 rd="$(git range-diff --no-color --creation-factor=999 "$base..$before" "$base..$after")"
 
-# The op sits between the two "N:  <sha>" columns; a `<` row is a drop. `>` (new),
-# `=` (identical), and `!` (amended) all pair and are fine.
+# The op sits between the two "N:  <sha>" columns.
 dropped="$(printf '%s\n' "$rd" | grep -E '^[[:space:]]*[0-9]+:[[:space:]]+[0-9a-f]+[[:space:]]+<[[:space:]]' || true)"
 
 if [[ -n "$dropped" ]]; then

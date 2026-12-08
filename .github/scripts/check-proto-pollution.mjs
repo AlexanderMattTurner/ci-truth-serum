@@ -1,44 +1,22 @@
 #!/usr/bin/env node
-// Fail when a plain-object literal (`{}`) is used as a DYNAMIC-KEY MAP — i.e. it
-// later receives a computed-key assignment `obj[expr] = …` whose key is not a
-// string/number literal. An untrusted key (a field name from parsed tool output,
-// model JSON, or an env var) that happens to be `__proto__` / `constructor` /
-// `prototype` routes through the prototype chain rather than becoming an own
-// property: the field silently VANISHES from the object AND an attacker can
-// poison `Object.prototype` for the whole process. The safe accumulators are
-// `Object.create(null)` (a prototype-less object whose `obj[k] = v` can't reach
-// any setter), a `Map`, or `Object.defineProperty` (which writes an own data
-// property directly).
+// Fail when a plain-object literal (`{}`) is a DYNAMIC-KEY MAP: a later `obj[expr] = …`
+// write whose key is not a string or number literal. An untrusted key such as `__proto__`,
+// `constructor` or `prototype` goes through the prototype chain. The field VANISHES, and an
+// attacker can poison `Object.prototype` for the whole process. The safe accumulators are
+// `Object.create(null)`, a `Map`, and `Object.defineProperty`.
 //
-// The precise, low-false-positive signal this guard flags: a variable BOUND to
-// an object literal (a `const/let/var x = { … }` initializer, or a `= {}`
-// parameter default) that is later written with a computed, non-literal key
-// (`x[k] = …`, `x[obj.field] = …`). NOT flagged: a static-key object never
-// written by computed key (`{ a: 1 }`, `obj.foo = 1`); a computed write whose
-// key is a string/number literal (`obj["a"] = 1`, `obj[0] = 1` — the key can't
-// be `__proto__` at a use site the author controls); a write to something the
-// binding of which is NOT a `{}` literal in the nearest enclosing scope
-// (`Object.create(null)`, `new Map()`, a function parameter, an imported object)
-// — those SHADOW a same-named `{}` elsewhere and make the write safe.
+// The check flags a variable BOUND to an object literal (a declaration initializer, or a
+// `= {}` parameter default) that a later write gives a computed, non-literal key. Each write
+// resolves its target to the innermost declaration of that name. So a binding to
+// `Object.create(null)`, a `Map`, a parameter or an import shadows a `{}` elsewhere.
 //
-// Resolution is scoped: each computed write resolves its target identifier to
-// the nearest enclosing declaration of that name (innermost wins), so a `{}` in
-// one function and an `Object.create(null)` in another never cross-contaminate.
+// Exempt a safe site, with keys from a closed allowlist, by a trailing
+// `// proto-pollution-ok: <reason>` on the write's line or the line above. The reason is
+// mandatory.
 //
-// A genuinely-safe site (keys provably from a trusted, closed allowlist) is
-// exempted with a trailing `// proto-pollution-ok: <reason>` on the write's line
-// or the line just above it; the reason is mandatory so the exemption is
-// review-visible.
-//
-// Parser: this repo ships `typescript` as a dev dependency, so detection is a
-// real AST walk (`ts.createSourceFile`), not a textual heuristic — string /
-// comment / regex bodies can never masquerade as a computed write. Documented
-// blind spots (deliberate false-NEGATIVES, never false-positives): a `{}`
-// reassigned into a name declared without an initializer; a computed write
-// whose target is a member expression (`this.map[k] = …`, `a.b[k] = …`) rather
-// than a bare identifier; and `Object.assign(obj, parsed)` / `{ ...parsed }`
-// spread — all real pollution vectors this guard does not yet cover, left for a
-// follow-up rather than risking a spurious CI red.
+// The check walks a real TypeScript AST, so a string, comment or regex body never reads as a
+// write. Known false NEGATIVES: a `{}` assigned to a name declared with no initializer; a
+// member-expression target such as `this.map[k] = …`; and `Object.assign` or `{ ...parsed }`.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";

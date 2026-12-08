@@ -41,13 +41,11 @@ driver="$(git -C "$repo_root" config --get merge.mergiraf.driver)" || driver=""
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-# An ADD/ADD conflict in one JSON object: each side inserts a different key at
-# the same point. Git's line merge cannot order the two insertions and writes a
-# conflict; a syntax-aware merge keeps both keys. `-b` names the initial branch,
-# so the probe does not depend on init.defaultBranch.
-#
-# $1 is the scratch directory and $2 an optional .gitattributes to commit with
-# the fixture. It is left checked out on `ours`, so the caller merges `theirs`.
+# An ADD/ADD conflict in one JSON object: each side inserts a different key at the same
+# point. The git line merge writes a conflict, and a syntax-aware merge keeps both keys.
+# `-b` names the initial branch, so init.defaultBranch does not matter. $1 is the scratch
+# directory, and $2 an optional .gitattributes to commit with the fixture. The fixture
+# stays on `ours`, so the caller merges `theirs`.
 build_fixture() {
   local dir="$1" attributes_file="${2:-}"
   mkdir -p "$dir" # bare-mkdir-ok: the post-condition is checked on the next line
