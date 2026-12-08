@@ -130,8 +130,8 @@ def findings(text: str) -> list[tuple[int, str]]:
 
 
 def check_file(path: Path) -> list[tuple[int | None, str]]:
-    """Return (line, message) for every unscoped or inert file-tool rule in the
-    file. A file that PyYAML cannot parse is a finding at line ``None``.
+    """(line, message) for each unscoped or inert file-tool rule. A file that
+    PyYAML cannot parse is a finding at line ``None``.
     """
     text = path.read_text(encoding="utf-8")
     try:
