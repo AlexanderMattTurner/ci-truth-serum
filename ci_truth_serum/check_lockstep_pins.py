@@ -2,12 +2,9 @@
 """Verify that two files which pin the same thing actually agree — the
 config-driven replacement for "keep in lockstep" comments.
 
-The motivating twin pin: a repo's `.pre-commit-config.yaml` names a
-ci-truth-serum `rev:` while a workflow `pip install git+…@<sha>` pins the same
-release — hand-bumped three times in one week, each time with a "keep these in
-lockstep" note that enforced nothing. This hook IS the enforcement: each
-configured pair extracts one value from each file and fails unless they are
-equal.
+For example, `.pre-commit-config.yaml` names a ci-truth-serum `rev:`, and a
+workflow `pip install git+…@<sha>` pins the same release. Each configured pair
+takes one value from each file, and the hook fails unless the values are equal.
 
 Config-driven — the hook does nothing without arguments (and says so loudly):
 
@@ -19,10 +16,10 @@ Config-driven — the hook does nothing without arguments (and says so loudly):
         - .github/workflows/ci.yaml
         - 'ci-truth-serum@(\\S+)'
 
-Each regex (searched with re.DOTALL disabled, re.MULTILINE enabled) must carry
-exactly ONE capture group and match its file EXACTLY once — zero or multiple
-matches is a hard error, not a pass: a pattern that stops matching is a rotted
-config, and silence would be the exact vice this pack exists to catch.
+The hook searches each regex with re.MULTILINE and without re.DOTALL. Each regex
+must have exactly one capture group and match its file exactly once. Any other
+match count is a hard error, because a pattern that stops matching is a stale
+config.
 """
 
 import argparse
@@ -35,8 +32,8 @@ def check_pair(
     file1: str, text1: str, regex1: str, file2: str, text2: str, regex2: str
 ) -> list[str]:
     """Every lockstep violation for one configured pair, as printable messages.
-    A config error (bad group count, not-exactly-one match) is a violation too
-    — fail loud, never silently pass a rotted pattern."""
+
+    A config error, such as a bad group count or match count, is a violation too."""
 
     def extract(file: str, text: str, pattern: str) -> tuple[str | None, str | None]:
         try:

@@ -1,33 +1,16 @@
 #!/usr/bin/env python3
 """Ban swapping the process-global standard streams in source Python.
 
-Reassigning ``sys.stdin`` / ``sys.stdout`` / ``sys.stderr`` (or wrapping a region
-in ``contextlib.redirect_stdout`` / ``redirect_stderr``) to capture a function's
-I/O is not thread-safe: the streams are process-global, so when the same code runs
-concurrently — e.g. a request handler running under a ThreadingHTTPServer —
-overlapping calls clobber each other's swap and a losing thread's output lands
-in another thread's buffer. That is the silent "produced no output" failure mode.
-The fix is to PARAMETERIZE the I/O (pass the input in, return the output) or bind
-it per-thread, not to swap globals.
+The standard streams are process-global. When two threads swap ``sys.stdout`` at
+the same time, the output of one thread lands in the buffer of the other. Pass
+the I/O in and out as values instead.
 
-The source is read through Python's own grammar (``_cts_py_ast``), so "is this stream
-being ASSIGNED, or merely read?" is answered by whether it is an assignment
-TARGET — not by whether it sits left of the first ``=`` on its line. That is what
-keeps a read (``saved = sys.stdout``, ``print(x, file=sys.stdout)``) clean while
-catching the swap however it is spelled: bound across lines, unpacked from a
-tuple, bound by a ``with … as`` or a ``for``, or reached through ``setattr(sys,
-"stdout", …)``. A stream named inside a string literal or a comment is text the
-program builds, not a swap, and the grammar never offers it as a target at all.
-
-Fires on an assignment to ``sys.stdin``/``sys.stdout``/``sys.stderr`` (however
-qualified), on a ``setattr`` naming one, and on any use of
-``redirect_stdout``/``redirect_stderr``. A test harness or a genuinely
-single-threaded one-shot that must swap opts out with a trailing
-``# allow-stdio-swap: <reason>`` on the reported line. Scope this hook (via
-``files:``/``exclude:``) to the source dirs that run concurrently — tests
-legitimately swap stdio.
-
-Invoked by pre-commit with the staged Python files as arguments.
+The check flags an assignment target that is ``sys.stdin``, ``sys.stdout`` or
+``sys.stderr``, a ``setattr`` that names one, and each use of ``redirect_stdout``
+or ``redirect_stderr``. It reads the Python grammar, so a read such as
+``saved = sys.stdout`` passes. A test harness opts out with
+``# allow-stdio-swap: <reason>`` on the reported line. Scope the hook to the
+source directories that run concurrently.
 """
 
 import ast
@@ -49,25 +32,18 @@ MESSAGE = (
 )
 
 _STREAMS = frozenset({"stdin", "stdout", "stderr"})
-# The context managers that swap a stream for the duration of a block — the same
-# process-global mutation one `with` layer up.
+# The context managers that swap a stream for one block.
 _REDIRECTS = frozenset({"redirect_stdout", "redirect_stderr"})
 
 
 def _is_stream(node: ast.AST) -> bool:
-    """True when NODE names a global stream — ``sys.stdout`` however qualified
-    (``mon.sys.stdin`` is the same object reached through another module)."""
+    """True when NODE names a global stream, such as ``mon.sys.stdin``."""
     parts = (name_of(node) or "").split(".")
     return len(parts) >= 2 and parts[-2] == "sys" and parts[-1] in _STREAMS
 
 
 def _targets(node: ast.AST) -> list[ast.AST]:
-    """Every expression NODE binds a value to.
-
-    Enumerated per statement kind rather than by looking for ``ast.Store``
-    contexts, so the list stays readable and a reviewer can check it against the
-    grammar: an assignment, an annotated or augmented one, a walrus, a loop
-    variable, and a ``with … as``."""
+    """Every expression that NODE binds a value to, listed per statement kind."""
     if isinstance(node, ast.Assign):
         bound = list(node.targets)
     elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
@@ -78,10 +54,7 @@ def _targets(node: ast.AST) -> list[ast.AST]:
         bound = [node.optional_vars] if node.optional_vars is not None else []
     else:
         return []
-    # A target may nest: `sys.stdin, buf = a, b` and `[*rest, sys.stdout] = xs`
-    # both bind the stream inside a Tuple/List/Starred wrapper. The `Store`
-    # context is what separates a bound name from one merely READ inside a target
-    # (`registry[sys.stdout] = x` reads the stream to index with it).
+    # A target can nest. `Store` separates a bound name from a read in a subscript.
     return [
         inner
         for target in bound
@@ -92,8 +65,7 @@ def _targets(node: ast.AST) -> list[ast.AST]:
 
 
 def _is_setattr_swap(node: ast.AST) -> bool:
-    """True when NODE is ``setattr(sys, "stdout", …)`` — the same rebinding, one
-    layer of indirection away from the attribute assignment."""
+    """True when NODE is ``setattr(sys, "stdout", …)``."""
     if not isinstance(node, ast.Call) or name_of(node.func) != "setattr":
         return False
     if len(node.args) < 2:

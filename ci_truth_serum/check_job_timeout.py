@@ -2,26 +2,12 @@
 """
 Require an explicit `timeout-minutes` on every GitHub Actions job.
 
-A job with no `timeout-minutes` inherits GitHub's default of 360 minutes — six
-hours. A single wedged step (a network fetch with no deadline, a hung test, a
-deadlocked container) then pins a runner slot for six hours before GitHub kills
-it, and on a small shared/self-hosted pool one such job starves every other
-workflow behind it. The default is almost never what anyone wants, and it is
-invisible in the YAML: nothing in the file says "this job may run for six hours."
-
-This lint rejects any `jobs.<id>` that omits `timeout-minutes`. Setting it to any
-integer is the fix — pick a ceiling comfortably above the job's real runtime.
-
-A reusable-workflow call (`jobs.<id>.uses: …`) is exempt: `timeout-minutes` is not
-valid on a `uses:` job (the called workflow's own jobs carry their own timeouts),
-so requiring it there would be un-satisfiable.
-
-A job that must genuinely run unbounded (a deliberately long-lived watcher) opts
-out with a `# allow-no-timeout: <reason>` comment on the job's key line or one of
-its body lines — the reason is REQUIRED; a bare annotation does not suppress.
-
-This lint is opinionated (Tier 2): it prescribes that every job declare its own
-ceiling rather than inherit the six-hour default.
+A job with no `timeout-minutes` gets the GitHub default of 360 minutes. One hung
+step then holds a runner for six hours, and on a small pool other workflows wait.
+The check rejects each `jobs.<id>` that omits `timeout-minutes`. A reusable-workflow
+call (`uses:`) is exempt, because GitHub does not allow the key there. A job that
+must run unbounded opts out with `# allow-no-timeout: <reason>` on its key line or
+a body line. The reason is required.
 """
 
 import sys
@@ -50,18 +36,10 @@ _MESSAGE = (
 
 
 def _block_opted_out(block_text: str) -> bool:
-    """True if a reason-bearing `# allow-no-timeout:` appears in a `#` comment
-    inside the job's source block (key line or body) — never in a string value.
+    """True if a `# allow-no-timeout:` with a reason marks the job's source block.
 
-    Line by line, because the shared matcher's reason tail deliberately cannot
-    cross a newline: run over the whole block at once, a bare `# allow-no-timeout:`
-    ending a line would borrow the next line's first character as its reason.
-
-    The lines come from `yaml_script_view`, which keeps the two places a job may
-    carry a marker: a real YAML comment, and a `run:` value in any style, where a
-    `#` opens a shell comment. It blanks everything else, so the string value in
-    `name: "# allow-no-timeout: x"` marks nothing — the job's own author writes
-    that name, and honouring it would let them switch the check off.
+    The marker sits in a YAML comment or a `run:` value. The match runs line by
+    line, so a bare marker never takes its reason from the next line.
     """
     return any(annotated(line, ALLOW) for line in yaml_script_view(block_text))
 
@@ -69,9 +47,7 @@ def _block_opted_out(block_text: str) -> bool:
 def check_file(path: Path) -> list[tuple[int | None, str]]:
     """Return (line, message) for every job missing timeout-minutes.
 
-    A reusable-workflow call (`uses:`) job is exempt. A file that cannot be parsed
-    as YAML is itself reported as a violation (line ``None``) rather than silently
-    passed as clean — matching the sibling workflow lints (check_concurrency &c.)."""
+    A file that will not parse is itself a violation, with line ``None``."""
     text = path.read_text(encoding="utf-8")
     try:
         doc = safe_load(text)
