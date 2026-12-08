@@ -4,30 +4,15 @@ import subprocess
 import sys
 from pathlib import Path
 
-# The two extensions a GitHub workflow file may carry. One SSOT so the reporter
-# lint's discovery (`workflow_files`) and the apply step's (`desired_contexts`)
-# can never diverge on which files they read.
+# The workflow file extensions, shared so all readers find the same files.
 WORKFLOW_GLOBS = ("*.yaml", "*.yml")
 
 
 def workflow_files(workflows_dir: Path, actions_dir: Path | None = None) -> list[Path]:
-    """Every workflow file, path-sorted, plus every composite-action definition
-    when ACTIONS_DIR is given.
+    """Every workflow file, sorted, plus each action definition under ACTIONS_DIR.
 
-    Pass no ACTIONS_DIR for a check whose rule is about workflows alone — a
-    concurrency group or a job timeout means nothing in a composite action.
-    That case is a parameter here rather than a second glob in each caller,
-    because the two differ only in which directories they read.
-
-    The dirs are passed in (not read from this module) so a consumer's tests can
-    monkeypatch its own ``WORKFLOWS_DIR`` / ``ACTIONS_DIR`` constants and still
-    redirect discovery.
-
-    PROBLEM CLASS — a check that scans what it discovers reports a clean pass
-    when it discovers nothing. Exit 0 is true here, unlike the empty argv
-    ``run_file_cli`` refuses: a repository with no workflow really has no
-    workflow to violate. But the caller cannot tell that reading from an empty
-    tree apart from a real pass, so the empty result says so on stderr.
+    The caller passes the dirs, so its tests can monkeypatch its own constants.
+    An empty result prints a notice, so a scan of no file differs from a pass.
     """
     files = [p for glob in WORKFLOW_GLOBS for p in workflows_dir.glob(glob)]
     if actions_dir is not None and actions_dir.exists():
@@ -43,11 +28,7 @@ def workflow_files(workflows_dir: Path, actions_dir: Path | None = None) -> list
 
 
 def git_toplevel() -> Path:
-    """The root of the git work tree, from `git rev-parse --show-toplevel`.
-
-    Git gives the right root from any working directory. A count of parent
-    directories gives the wrong one when a caller runs from elsewhere.
-    """
+    """The root of the git work tree, correct from any working directory."""
     out = subprocess.run(
         ["git", "rev-parse", "--show-toplevel"],
         capture_output=True,
@@ -58,11 +39,7 @@ def git_toplevel() -> Path:
 
 
 def read_text_or_none(path: str | Path) -> str | None:
-    """PATH's UTF-8 text, or None when the file cannot be read.
-
-    The index can still list a path after a rename, and a binary file can have a
-    name that looks like a script. A check skips both.
-    """
+    """PATH's UTF-8 text, or None for a missing or binary file."""
     try:
         return Path(path).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):

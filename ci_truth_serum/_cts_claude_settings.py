@@ -1,14 +1,8 @@
-"""Read Claude Code settings files and report findings on the line that holds them.
+"""Read Claude Code settings files and report each finding on its line.
 
-The stdlib JSON decoder discards positions, so a finding could name no line.
-`decode` runs that same decoder's pure-Python scanner with two hooks. Each object
-comes back as a `LocatedDict` and each string value as a `LocatedStr`. Both carry
-the offset where the value starts. The values are the ones `json.loads` returns,
-so a duplicate key resolves the same way it does for Claude Code.
-
-`run` is the command-line driver of both settings checks. With no file argument,
-it reads the project settings files that Claude Code loads from the current
-directory. It says so on stderr when none exists.
+The stdlib JSON decoder discards positions. `decode` keeps the start offset of
+each object and string value, and returns the values `json.loads` returns.
+`run` drives both settings checks.
 """
 
 import argparse
@@ -20,8 +14,7 @@ from json.scanner import py_make_scanner
 from pathlib import Path
 from typing import Any
 
-# The project-scoped settings files, per https://code.claude.com/docs/en/hooks
-# ("Hook locations"). User and managed settings live outside the repository.
+# The project settings files, per https://code.claude.com/docs/en/hooks.
 DEFAULT_SETTINGS = (".claude/settings.json", ".claude/settings.local.json")
 
 
@@ -38,11 +31,9 @@ class LocatedStr(str):
 
 
 class _LocatingDecoder(json.JSONDecoder):
-    """`json.JSONDecoder`, with the offset of each object and string value kept.
+    """`json.JSONDecoder` on the pure-Python scanner, which the C one is not.
 
-    The C scanner ignores a Python `parse_object`, so this one uses the stdlib's
-    pure-Python scanner instead. Object keys go through `scanstring` directly and
-    stay plain strings.
+    The C scanner ignores a Python `parse_object`. Object keys stay plain strings.
     """
 
     def __init__(self) -> None:
@@ -66,10 +57,7 @@ class _LocatingDecoder(json.JSONDecoder):
 
 
 def decode(text: str) -> Any:
-    """Decode TEXT as JSON; objects and string values carry their offsets.
-
-    Malformed JSON raises `json.JSONDecodeError`, as `json.loads` does.
-    """
+    """Decode TEXT as JSON; objects and string values carry their offsets."""
     return _LocatingDecoder().decode(text)
 
 
@@ -78,15 +66,14 @@ def line_of(text: str, offset: int) -> int:
     return text.count("\n", 0, offset) + 1
 
 
-# One finding: the 1-based line, and the message for that line.
+# One finding: the 1-based line and its message.
 Finding = tuple[int, str]
 
 
 def settings_paths(files: list[str]) -> list[Path]:
-    """FILES as paths, or the default settings files that exist when FILES is empty.
+    """FILES as paths, or else the default settings files that exist.
 
-    An empty result prints a notice: a clean exit over no file is otherwise the
-    same as a real pass.
+    An empty result prints a notice, so a scan of no file differs from a pass.
     """
     if files:
         return [Path(f) for f in files]
@@ -106,11 +93,9 @@ def run(
     findings: Callable[[dict, str], list[Finding]],
     summary: str,
 ) -> None:
-    """Run FINDINGS over each settings file in ARGV and exit 1 when any fires.
+    """Run FINDINGS(doc, text) over each settings file in ARGV; exit 1 on a finding.
 
-    FINDINGS gets the decoded document and its text. Each finding prints as a
-    GitHub `::error` annotation, and SUMMARY prints once after them. A file whose
-    top level is not a JSON object is not a settings file, so it raises.
+    A top level that is not a JSON object raises.
     """
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument(

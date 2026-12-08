@@ -34,8 +34,7 @@ WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
 ALLOW = "allow-moving-runner-alias"
 
-# A GitHub-hosted alias, with any larger-runner suffix. GitHub matches runner
-# labels without regard to case.
+# A GitHub-hosted alias, with any larger-runner suffix. GitHub ignores the case.
 ALIAS = re.compile(
     r"(?<![\w.-])(?:ubuntu|macos|windows)-latest(?:-[a-z0-9]+)*(?![\w.-])",
     re.IGNORECASE,
@@ -46,7 +45,7 @@ _DESCRIBED = frozenset({"inputs", "outputs", "secrets"})
 
 
 def _is_prose(path: tuple[str, ...], key: str) -> bool:
-    """True when KEY under PATH (the keys from the root) holds display text:
+    """True when KEY under PATH holds display text:
     the action's `description`, `inputs.<id>.description`, or
     `on.<event>.inputs.<id>.description`. A matrix axis of that name is data."""
     if key != "description":

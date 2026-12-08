@@ -45,8 +45,8 @@ from check_versionless_install import (  # noqa: E402,I001  # pylint: disable=wr
 # and the home a container job gets.
 _HOMES = ("~", "/home/runner", "/root", "/github/home")
 
-# A version that is not a version: the registry still resolves it fresh, so the
-# download has no stable cache key and this lint must leave it alone.
+# A tag that is not a version. The registry resolves it fresh, so it has no
+# stable cache key.
 _FLOATING = re.compile(r"[=@](?:latest|next|stable|\*|main|master)$", re.IGNORECASE)
 # The nodes whose body runs only on some runs: a `list` is `a && b` or `a || b`.
 _CONDITIONAL_NODES = frozenset(
@@ -73,9 +73,8 @@ _DIRECTORY_FLAGS = {
 
 
 def _flag_values(words: list[str], spelled: list[str], short, long: str) -> list[str]:
-    """The values WORDS give the flag spelled SHORT (a pattern with a `value`
-    group, or None) or LONG, in order: `-o FILE`, `-o/tmp/t`, `--output FILE`
-    and `--output=FILE`. Each value comes from SPELLED, the words' values."""
+    """The SPELLED values WORDS give flag SHORT (a pattern with a `value` group)
+    or LONG: `-o FILE`, `-o/tmp/t`, `--output FILE`, `--output=FILE`."""
     found = []
     for index, (word, value) in enumerate(zip(words, spelled)):
         after = spelled[index + 1] if index + 1 < len(words) else None
@@ -90,9 +89,8 @@ def _flag_values(words: list[str], spelled: list[str], short, long: str) -> list
 
 
 def _outputs(command: Node, words: list[str], spelled: list[str]) -> set[str]:
-    """The files a curl or wget COMMAND writes: from its output flag, from the
-    URL's last segment (curl's `-O`, wget with no `-O`), in the directory its
-    directory flag names, or from a stdout redirect."""
+    """The files a curl or wget COMMAND writes. They come from the output flag,
+    the URL's last segment, the directory flag, or a stdout redirect."""
     program = next((p for w in words if (p := program_name(w)) in _OUTPUT_FLAGS), "")
     if program not in _OUTPUT_FLAGS:
         return set()
@@ -115,10 +113,10 @@ def _outputs(command: Node, words: list[str], spelled: list[str]) -> set[str]:
 def _placed(
     outputs: set[str], root_path: Path, directory: Path | None
 ) -> tuple[frozenset[str], frozenset[str]]:
-    """OUTPUTS as paths a cache `path:` can name: absolute, under `~`, or
-    relative to the workspace ROOT_PATH. A relative output lands in DIRECTORY.
-    The second set holds each relative output whose directory the text does
-    not fix: DIRECTORY is None, or the path is a variable only the run knows."""
+    """OUTPUTS as paths a cache `path:` can name, relative to ROOT_PATH or absolute.
+
+    A relative output lands in DIRECTORY. The second set holds each relative
+    output with no fixed directory: DIRECTORY is None, or the path is a variable."""
     placed, names = set(), set()
     root = str(root_path)
     for output in outputs:
@@ -137,14 +135,12 @@ def _placed(
     return frozenset(placed), frozenset(names)
 
 
-# The install flags that move an installer's store: pip's and uv's
-# `--cache-dir`, and npm's `--cache`.
+# The flags that move an installer's store (pip, uv, npm).
 _STORE_FLAGS = ("--cache-dir", "--cache")
 
 
 def _store_flag(words: list[str]) -> str:
-    """The store that a flag in WORDS names, when the text fixes it, else the
-    empty string."""
+    """The fixed store that a flag in WORDS names, else the empty string."""
     for at, word in enumerate(words):
         flag, equals, value = word.partition("=")
         if flag in _STORE_FLAGS:
@@ -161,20 +157,18 @@ def _at_each_home(store: str) -> set[str]:
 
 
 def _held_paths(command: Node, spelled: list[str]) -> set[str]:
-    """Where a call to a downloader function may leave its bytes: each
-    absolute path among its arguments (`pinned_fetch /tmp/c/t.tgz URL`). Its
-    body decides where it writes, and a path it is handed is where a cache
-    can find them. A curl or wget command says where it writes in its flags."""
+    """Each absolute path that a downloader function gets as an argument.
+
+    `pinned_fetch /tmp/c/t.tgz URL` can write there. A curl or wget call gives
+    its outputs in its flags, so it gets no paths here."""
     if _runs_downloader(command):
         return set()
     return {word for word in spelled[1:] if word.startswith(("/", "~", "$HOME/"))}
 
 
 def _copies(paths: set[str], namespace: Namespace) -> set[str]:
-    """PATHS plus each path a `cp`, `install` or `mv` in NAMESPACE copies one
-    of them to, followed to a fixed point. `curl -o "$work/t" …` and then
-    `install "$work/t" "$cache/t"` leave the bytes where a cache of `$cache`
-    holds them."""
+    """PATHS plus each path that a `cp`, `install` or `mv` in NAMESPACE copies
+    one of them to, followed to a fixed point."""
     copies = _copy_commands(namespace)
     found, pending = set(paths), True
     while pending:
@@ -190,8 +184,7 @@ def _copies(paths: set[str], namespace: Namespace) -> set[str]:
 
 @functools.cache
 def _copy_commands(namespace: Namespace) -> list[tuple[frozenset[str], str]]:
-    """(sources, target) of each copy NAMESPACE runs, read once per namespace:
-    every download in it asks."""
+    """(sources, target) of each copy NAMESPACE runs, cached per namespace."""
     copies = []
     for command, unit in namespace.executed:
         words = tokens(command)
@@ -208,14 +201,12 @@ def _copy_commands(namespace: Namespace) -> list[tuple[frozenset[str], str]]:
 
 @functools.cache
 def _command_install(command: Node) -> "_Install":
-    """`_install_specs` of COMMAND's own words, read once per command: a
-    shared file's commands run in many namespaces."""
+    """`_install_specs` of COMMAND, cached: a shared file runs in many namespaces."""
     return _install_specs(tokens(command), command_arguments(command))
 
 
 class _Install(NamedTuple):
-    """The INSTALLER of one install command, its PINNED specs, and its MOVING
-    specs."""
+    """One install command: its INSTALLER, PINNED specs, and MOVING specs."""
 
     installer: str
     pinned: list[str]
@@ -223,11 +214,10 @@ class _Install(NamedTuple):
 
 
 def _install_specs(words: list[str], args: list) -> _Install:
-    """The installer of the install invocation in WORDS, its pinned package
-    specs, and the specs that take a moving index: a spec with no version,
-    or with a version that is not one (`pkg@latest`). An install with a
-    moving spec gets different bytes on a later run, so it has no pinned
-    specs."""
+    """The install in WORDS, split into pinned and moving specs.
+
+    A moving spec has no version, or a tag such as `pkg@latest`. An install
+    with a moving spec gets new bytes on a later run, so it has no pinned specs."""
     invocation = _find_install(words)
     if not invocation:
         return _Install("", [], [])
@@ -236,8 +226,7 @@ def _install_specs(words: list[str], args: list) -> _Install:
         # A local install is covered by the lockfile and setup-node's cache.
         return _Install("", [], [])
     pinned, unpinned = spec_scan(args[index:], family)
-    # A spec that opens with an expansion (`"$@"`, `${ARGS[@]}`) names no
-    # package the text fixes, so it is no download this lint can name.
+    # A spec that opens with an expansion (`"$@"`) names no fixed package.
     fixed = [spec for spec in pinned if not spec.startswith("$")]
     moving = unpinned + [spec for spec in fixed if _FLOATING.search(spec)]
     if moving:
@@ -248,16 +237,11 @@ def _install_specs(words: list[str], args: list) -> _Install:
 def _with_array_elements(
     args: list[Node], namespace: Namespace
 ) -> tuple[list[Node], set[int]]:
-    """ARGS with each argument that expands a whole array (`"${specs[@]}"`)
-    replaced by the elements the array's assignments give it, and the ids of
-    the elements only some runs add. Thus `specs+=("ruff==$V")` and then
-    `pip install "${specs[@]}"` installs `ruff==$V`. An array that one
-    assignment sets to anything but a list stays as written. An assignment
-    under a condition or in a loop adds its elements only on some runs:
-    `case "$tool" in pre-commit) specs+=(…)` adds its element only on the
-    runs that pass `pre-commit`, so the text does not fix that the install
-    fetches it. Such an element that names no version still makes the
-    install float."""
+    """ARGS with each `"${specs[@]}"` replaced by the array's assigned elements.
+
+    The set holds the ids of elements that a conditional or loop assignment
+    adds, as only some runs install them. An array that an assignment sets to
+    a non-list stays as written."""
     expanded, sometimes = [], set()
     for node in args:
         elements = _array_elements(node, namespace)
@@ -284,15 +268,12 @@ def _whole_array(word: Node) -> str | None:
 
 @functools.cache
 def _expands_an_array(command: Node) -> bool:
-    """True when an argument of COMMAND expands a whole array, so only the
-    namespace knows its words."""
+    """True when an argument of COMMAND expands a whole array."""
     return any(_whole_array(word) is not None for word in command_arguments(command))
 
 
 def _array_elements(word: Node, namespace: Namespace) -> list[tuple[Node, bool]] | None:
-    """The elements of the array WORD expands whole, across every assignment
-    of it, each with whether its assignment is conditional. None when WORD is
-    not such an expansion."""
+    """(element, conditional) for each assignment of the array WORD expands, or None."""
     name = _whole_array(word)
     if name is None:
         return None
@@ -307,9 +288,8 @@ def _array_elements(word: Node, namespace: Namespace) -> list[tuple[Node, bool]]
 
 
 def _conditional(node: Node) -> bool:
-    """True when NODE runs only on some runs of the body that holds it: under
-    an `if`, a `case` item, a loop, or after `&&` or `||`. The command before
-    the operator always runs."""
+    """True when NODE runs only on some runs: under an `if`, a `case` item, a
+    loop, or after `&&` or `||`."""
     child, parent = node, node.parent
     while parent is not None and parent.type not in ("function_definition", "program"):
         if parent.type in _CONDITIONAL_NODES:
@@ -321,9 +301,9 @@ def _conditional(node: Node) -> bool:
 
 
 def _installer(words: list[str], index: int) -> str:
-    """The package manager of an install whose command words end at INDEX:
-    `uv` for `uv pip install` and `uv tool install`, `yarn` for `yarn global
-    add`, and `pip` for `pip3 install` or `python -m pip install`."""
+    """The package manager of an install whose command words end at INDEX.
+
+    `uv pip install` gives `uv`, and `python -m pip install` gives `pip`."""
     first = words[index - 3] if index >= 3 else ""
     if first in ("uv", "yarn"):
         return first

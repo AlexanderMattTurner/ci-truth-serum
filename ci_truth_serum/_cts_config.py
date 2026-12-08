@@ -1,19 +1,16 @@
 """The per-check flags a consumer writes once, in `.ci-truth-serum.toml`.
 
-A tier aggregate runs many checks under one hook id, so the hook's `args:` cannot
-say which flag belongs to which check. ``run_selection`` takes no ``--check-arg``.
-This file is the one place for those flags:
+A tier aggregate runs many checks under one hook id, so its `args:` cannot say
+which flag belongs to which check. This file holds those flags:
 
     [checks.check-flag-arity]
     args = ["--wrapper=retry_cmd"]
 
-Each table under ``checks`` names one aggregated check, by its hook id or its module
-name. Its ``args`` are the tokens the check receives before its file arguments, one
-token per item, in the order written. ``--check-arg`` flags follow them.
+Each table under ``checks`` names one check by hook id or module name. Its ``args``
+come before the file arguments, in order. ``--check-arg`` flags follow them.
 
-The file is read from the hook's directory, which pre-commit sets to the repository
-root. A missing file means no flags. Any other shape is an error, so a misspelled
-check name or key fails loud and is never ignored.
+The file is read from the repository root. A missing file means no flags. Any
+other shape raises, so a misspelled check name or key fails loud.
 """
 
 import sys
@@ -37,8 +34,7 @@ def check_args(
 ) -> dict[str, list[str]]:
     """The flags `.ci-truth-serum.toml` under ROOT gives each check, keyed by module.
 
-    MODULES is every check the file may name. Raises ConfigFileError for a file that does
-    not parse, a key this module does not read, or a check outside MODULES.
+    Raises ConfigFileError for bad TOML, an unknown key, or a check outside MODULES.
     """
     path = (Path.cwd() if root is None else root) / CONFIG_FILE
     if not path.is_file():

@@ -87,7 +87,7 @@ def _offends(call: ast.Call) -> bool:
     if isinstance(func, ast.Attribute) and func.attr in _TEXT_METHODS:
         return not _supplies(call, "encoding", _TEXT_METHODS[func.attr])
 
-    # Builtin `open` only: an ast.Name, so same-named attribute calls are excluded.
+    # Builtin `open` only, not a same-named attribute call.
     if isinstance(func, ast.Name) and func.id == "open":
         return _mode_kind(call, _OPEN_MODE_INDEX, _TEXT) == _TEXT and not _supplies(
             call, "encoding", _OPEN_ENCODING_INDEX
@@ -114,8 +114,7 @@ def violations(text: str) -> list[int]:
     said = py_comments(text)
 
     def exempt(call: ast.Call) -> bool:
-        # Only the two lines the call owns. Other lines can hold a nested call's
-        # marker.
+        # Only the call's own two lines: another line can hold a nested call's marker.
         anchors = {call.func.end_lineno or call.lineno, call.end_lineno or call.lineno}
         return any(annotated(said.get(n, ""), OPT_OUT) for n in anchors)
 

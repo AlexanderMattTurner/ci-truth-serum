@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 """Verify the release version markers agree: git tag, changelog, AUR.
 
-A release leaves its version in a `v*` git tag, in the changelog's top dated
-heading, and maybe in a `PKGBUILD`'s `pkgver=`. Any pair can drift. This canary
-asserts that they are EQUAL, and it prints each marker that disagrees.
+A release leaves its version in a `v*` git tag, the changelog's top dated
+heading, and maybe a `PKGBUILD`'s `pkgver=`. The canary prints each marker that
+disagrees. It reads only local files.
 
-It reads every marker locally, so it needs no network and no credentials.
-
-The tag and the changelog are mandatory, so a missing one fails. The AUR marker
-is OPTIONAL: an absent PKGBUILD, or a `pkgver` computed at build time, is skipped.
+A missing tag or changelog fails. An absent PKGBUILD, or a `pkgver` computed at
+build time, is skipped.
 
 It is a console script, not a pre-commit lint::
 
@@ -29,11 +27,10 @@ _SEMVER = re.compile(
     r"^v?(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)(?P<pre>-[0-9A-Za-z.-]+)?"
     r"(?:\+[0-9A-Za-z.-]+)?$"
 )
-# A dated changelog release heading: `## [1.2.3] - 2026-01-31` (bracket and
-# date optional in the wild; `## Unreleased` is skipped by the version shape).
+# A changelog release heading: `## [1.2.3] - 2026-01-31`, bracket and date
+# optional. The version shape skips `## Unreleased`.
 _HEADING = re.compile(r"^##\s*\[?v?(?P<version>\d+\.\d+\.\d+[^\]\s]*)\]?")
-# A static `pkgver=` assignment in a PKGBUILD (bash): the value runs to the
-# first whitespace/comment; quotes are stripped by the parser.
+# A static PKGBUILD `pkgver=`: the value runs to the first space or `#`.
 _PKGVER = re.compile(r"^\s*pkgver\s*=\s*(?P<version>[^\s#]+)")
 # A `pkgver()` function means the version is computed at build time (a VCS
 # package), so the static `pkgver=` seed is not the release marker.
@@ -77,9 +74,7 @@ def latest_git_tag(repo_dir: Path) -> str | None:
 
 
 def changelog_top_version(text: str) -> str | None:
-    """The first dated `## [x.y.z]` heading's version in TEXT (an `##
-    Unreleased` heading is skipped by shape), or None when no release heading
-    exists."""
+    """The first `## [x.y.z]` heading's version in TEXT, or None."""
     for line in text.splitlines():
         m = _HEADING.match(line)
         if m:
@@ -88,11 +83,9 @@ def changelog_top_version(text: str) -> str | None:
 
 
 def pkgbuild_version(text: str) -> str | None:
-    """The AUR package version from a PKGBUILD's `pkgver=`, normalized without a
-    leading `v`, or None when no static release version can be read.
+    """The PKGBUILD's static `pkgver=` without a leading `v`, or None.
 
-    A `pkgver()` function or an expanded `pkgver=` value computes the version at
-    build time, so the result is None. The last static `pkgver=` wins, as in bash."""
+    A `pkgver()` function or an expanded value gives None. The last one wins."""
     if _PKGVER_FUNC.search(text):
         return None
     version = None

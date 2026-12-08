@@ -35,9 +35,8 @@ _SHELL_C = re.compile(r"-[a-z]*c[a-z]*")
 
 
 def machine_installs(script: str) -> list[tuple[str, bool]]:
-    """Each package install that the shell SCRIPT runs, as its words and
-    whether it reads local package files alone. The walk reads a `sh -c
-    BODY` through BODY."""
+    """Each package install in SCRIPT, as (words, reads only local files).
+    It recurses into a `sh -c BODY`."""
     found = []
     for command in iter_nodes(parse(script), "command"):
         words = tokens(command)
@@ -66,8 +65,7 @@ def machine_installs(script: str) -> list[tuple[str, bool]]:
 
 
 def _dockerfile_installs(path: Path) -> list[tuple[str, bool]]:
-    """Each package install that the `RUN` instructions of the Dockerfile at
-    PATH make. An exec form is a JSON list of words."""
+    """Each package install that a `RUN` in the Dockerfile at PATH makes."""
     scripts, heredoc = [], None
     for instruction in DockerfileParser(fileobj=path.open("rb")).structure:
         value, content = instruction["value"], instruction["content"]
