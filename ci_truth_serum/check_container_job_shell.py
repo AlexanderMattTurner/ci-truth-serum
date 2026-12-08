@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Make every `run:` step in a `container:` job name the shell that runs it.
 
-GitHub runs a step with no `shell:` as `bash -e {0}` on the runner. In a
-`container:` job, it runs the step as `sh -e {0}` in the image: dash on Debian,
+GitHub runs a step with no `shell:` as `bash -e {0}` on the runner. A
+`container:` job runs it as `sh -e {0}` in the image: dash on Debian,
 BusyBox ash on Alpine. The lints still read bash, so a bash array passes them and
 fails at runtime. Under dash, `if [[ … ]]` takes its `else` branch and exits 0.
 
@@ -49,7 +49,7 @@ def _set(node: yaml.Node | None) -> bool:
 
 
 def _declares_shell(scope: yaml.Node | None) -> bool:
-    """True when SCOPE sets `defaults.run.shell`. Jobs and workflows share the shape."""
+    """True when SCOPE (a job or a workflow) sets `defaults.run.shell`."""
     return _set(node_value(node_value(node_value(scope, "defaults"), "run"), "shell"))
 
 

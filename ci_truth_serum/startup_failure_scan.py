@@ -1,24 +1,21 @@
 #!/usr/bin/env python3
 """Find the workflow runs that failed before any job started.
 
-A workflow file that GitHub cannot load never starts a job. The run is `completed`
-with zero jobs, so it reports to nobody. A `workflow_run` notifier has no job to
-name, and an `if: always()` reporter never runs. A required check stays "Expected —
-Waiting". A static lint cannot see it either, because PyYAML accepts YAML that the
-Actions loader refuses. So this tool reads run HISTORY, and it is in no tier::
+GitHub cannot load a broken workflow file, so its run completes with zero jobs.
+No `workflow_run` notifier or `if: always()` reporter runs, and a required check
+stays "Expected — Waiting". PyYAML accepts YAML that the Actions loader refuses,
+so a static lint cannot see it. This tool reads run HISTORY, and it is in no tier::
 
     startup-failure-scan --repo owner/name
     startup-failure-scan --repo owner/name --window-days 14 --format markdown
 
-Run it from a weekly health job. It reads the whole window for every workflow. The
-Actions API stops at 1000 items per listing, and the report names each workflow
-that passed that limit. The report names the REF of each run, because a workflow
-file loads per ref.
+Run it from a weekly health job. The Actions API stops at 1000 items per listing,
+and the report names each workflow past that limit. The report names the REF of
+each run, because a workflow file loads per ref.
 
-The listing asks for `status=completed` and classifies the conclusion here. A run
-that failed to load has `conclusion: startup_failure`, which a `status=failure`
-filter never returns. `cancelled` and `skipped` runs are not failures here, because
-both hold zero jobs in normal operation.
+The listing asks for `status=completed`, because a `status=failure` filter never
+returns `conclusion: startup_failure`. `cancelled` and `skipped` runs hold zero
+jobs in normal operation, so they are not failures here.
 """
 
 import argparse
@@ -35,25 +32,23 @@ from dataclasses import dataclass
 API_ROOT = "https://api.github.com"
 # The GitHub REST maximum for `per_page`.
 PAGE_SIZE = 100
-# Where the Actions listings stop paginating. The report names each workflow that
-# the scan could not finish.
+# Where the Actions listings stop paginating.
 MAX_ITEMS = 1000
 
-# The run conclusions that mean "this run failed". `cancelled` and `skipped` hold
-# zero jobs in normal operation, so they are not here.
+# The run conclusions that mean "this run failed".
 FAILING_CONCLUSIONS = frozenset(
     {"failure", "startup_failure", "timed_out", "action_required", "stale"}
 )
 
-# A run that the loader refused. It holds zero jobs, so it needs no jobs listing.
+# The loader refused this run, so it needs no jobs listing.
 STARTUP_FAILURE = "startup_failure"
 
-# A workflow whose file is gone. Nobody can repair it, so the scan skips it.
+# The scan skips a workflow whose file is gone: nobody can repair it.
 DELETED_STATE = "deleted_workflow_file"
 
 
 def github_request(url: str, token: str) -> dict:
-    """One authenticated GitHub REST GET; returns the parsed JSON body.
+    """One authenticated GitHub REST GET, as parsed JSON.
 
     Errors propagate, because an empty table after a 403 reads as a healthy repo.
     """
@@ -74,10 +69,9 @@ def _api_url(path: str, **params: object) -> str:
 def paginate(
     path: str, key: str, token: str, **params: object
 ) -> tuple[list[dict], int]:
-    """Every item under KEY in the listing at PATH, and the listing's own total.
+    """Every item under KEY in the listing at PATH, and the listing's total.
 
-    The read covers the whole listing, so the report covers the whole window. The
-    item count and the total differ only past MAX_ITEMS, which the caller checks.
+    The two differ only past MAX_ITEMS.
     """
     items: list[dict] = []
     total = 0
@@ -89,8 +83,8 @@ def paginate(
         total = payload["total_count"]
         batch = payload[key]
         items.extend(batch)
-        # The count stop saves a request when the listing fills its last page.
-        # Each page reads the count again, so a new run moves the target.
+        # The count stop saves a request on a full last page. Each page re-reads
+        # the count.
         if len(batch) < PAGE_SIZE or len(items) >= total:
             break
         page += 1
@@ -98,7 +92,7 @@ def paginate(
 
 
 def list_workflows(repo: str, token: str) -> list[dict]:
-    """Every workflow the repo has, minus the ones whose file was deleted."""
+    """Every workflow in REPO whose file still exists."""
     workflows, _ = paginate(f"repos/{repo}/actions/workflows", "workflows", token)
     return [w for w in workflows if w.get("state") != DELETED_STATE]
 
@@ -106,8 +100,7 @@ def list_workflows(repo: str, token: str) -> list[dict]:
 def list_completed_runs(
     repo: str, workflow_id: int, since_iso: str, token: str
 ) -> tuple[list[dict], int]:
-    """Every completed run of one workflow since SINCE_ISO, and how many the
-    window held."""
+    """Every completed run of a workflow since SINCE_ISO, and the total."""
     return paginate(
         f"repos/{repo}/actions/workflows/{workflow_id}/runs",
         "workflow_runs",
@@ -118,21 +111,21 @@ def list_completed_runs(
 
 
 def job_count(repo: str, run_id: int, token: str) -> int:
-    """How many jobs a run holds, read from the jobs listing's own total."""
+    """How many jobs the run holds."""
     url = _api_url(f"repos/{repo}/actions/runs/{run_id}/jobs", per_page=1)
     return github_request(url, token)["total_count"]
 
 
 def is_failed(run: dict) -> bool:
-    """True when RUN finished in a conclusion that means it failed."""
+    """True when RUN's conclusion is a failure."""
     return run["conclusion"] in FAILING_CONCLUSIONS
 
 
 def started_no_job(repo: str, run: dict, token: str) -> bool:
-    """True when RUN holds no jobs at all.
+    """True when RUN holds no jobs.
 
-    A `startup_failure` needs no API call. Any other failing conclusion needs one,
-    because a `failure` with no jobs is the same invisible shape.
+    A `failure` with no jobs is equally invisible, so any conclusion but
+    `startup_failure` costs one API call.
     """
     if run["conclusion"] == STARTUP_FAILURE:
         return True
@@ -140,16 +133,15 @@ def started_no_job(repo: str, run: dict, token: str) -> bool:
 
 
 def jobless_failures(repo: str, runs: list[dict], token: str) -> list[dict]:
-    """The runs among RUNS that failed and started no job."""
+    """The RUNS that failed and started no job."""
     return [r for r in runs if is_failed(r) and started_no_job(repo, r, token)]
 
 
 def run_ref(run: dict) -> str:
-    """Where RUN ran, as a branch name or as a short commit SHA.
+    """Where RUN ran: a branch name or a short commit SHA.
 
-    A fork's branch is written `owner/fork:branch`, as GitHub writes it, because
-    the bare name would point at the scanned repository. A tag run has a null
-    `head_branch`, and a deleted fork has a null `head_repository`. Both get the SHA.
+    A fork's branch is `owner/fork:branch`, as GitHub writes it, because the bare
+    name names the scanned repository. A tag run or a deleted fork gets the SHA.
     """
     branch = run["head_branch"]
     head_repo = run["head_repository"]
@@ -172,14 +164,12 @@ class StartupFailure:
 
     @property
     def truncated(self) -> bool:
-        """True when this workflow ran past the API's pagination ceiling, so the
-        scan could not read the whole window for it."""
+        """True when the scan stopped at MAX_ITEMS before the window's end."""
         return self.total > self.scanned
 
     @property
     def newest_run(self) -> dict:
-        """The most recent jobless failed run. A StartupFailure is built only from
-        a non-empty run list, so there is always one."""
+        """The most recent run; RUNS is never empty."""
         return max(self.runs, key=lambda run: run["created_at"])
 
     @property
@@ -189,16 +179,12 @@ class StartupFailure:
 
     @property
     def refs(self) -> list[str]:
-        """The distinct refs these runs used, sorted.
-
-        A workflow file loads per ref. Without this the reader opens the file on
-        the default branch. It loads there, so the reader learns nothing.
-        """
+        """The distinct refs these runs used, sorted."""
         return sorted({run_ref(run) for run in self.runs})
 
 
 def scan(repo: str, since_iso: str, token: str) -> list[StartupFailure]:
-    """Every workflow in REPO with at least one jobless failed run since SINCE_ISO."""
+    """Each workflow in REPO with a jobless failed run since SINCE_ISO."""
     findings = []
     for workflow in list_workflows(repo, token):
         runs, total = list_completed_runs(repo, workflow["id"], since_iso, token)
@@ -217,7 +203,7 @@ def scan(repo: str, since_iso: str, token: str) -> list[StartupFailure]:
 
 
 def _truncation_lines(findings: list[StartupFailure]) -> list[str]:
-    """The note that says a count is a floor, or nothing when every run was read."""
+    """The note that a count is a floor, or [] when the scan read every run."""
     truncated = [f for f in findings if f.truncated]
     if not truncated:
         return []
@@ -229,27 +215,27 @@ def _truncation_lines(findings: list[StartupFailure]) -> list[str]:
     ]
 
 
-# The two characters that a Markdown table cell reads as syntax.
+# The characters that a Markdown table cell reads as syntax.
 _CELL_SYNTAX = re.compile(r"[\\|]")
 _BACKTICK_RUN = re.compile(r"`+")
 
 
 def _cell(text: str) -> str:
-    """TEXT as the contents of one Markdown table cell.
+    """TEXT as one Markdown table cell.
 
-    A raw `|` adds a column, and a branch or a workflow `name:` can hold one. One
-    pass escapes `|` and `\\`. With only `|` escaped, `\\|` becomes `\\\\|`, which
-    GFM reads as a backslash and then a live column separator.
+    A branch or a workflow `name:` can hold a `|`, which adds a column. One pass
+    escapes `|` and `\\`: with only `|` escaped, `\\|` becomes `\\\\|`, a backslash
+    and then a live column separator in GFM.
     """
     return _CELL_SYNTAX.sub(lambda match: "\\" + match.group(), text)
 
 
 def _code_cell(text: str) -> str:
-    """TEXT as a code span inside one Markdown table cell.
+    """TEXT as a code span in one Markdown table cell.
 
-    A branch can hold a backtick, so the fence is one backtick longer than the
-    longest run inside. GFM strips a `\\|` before it reads the span, so only `|`
-    is escaped. A backslash is literal in a code span.
+    The fence is one backtick longer than the longest backtick run in TEXT. GFM
+    strips `\\|` before it reads the span, and a backslash is literal in a span,
+    so only `|` is escaped.
     """
     body = text.replace("|", "\\|")
     longest = max((len(run) for run in _BACKTICK_RUN.findall(body)), default=0)
@@ -259,7 +245,7 @@ def _code_cell(text: str) -> str:
 
 
 def render(findings: list[StartupFailure], window_days: int, markdown: bool) -> str:
-    """The report a human reads, as plain text or as a Markdown block."""
+    """The report, as plain text or as Markdown."""
     heading = "### Workflows that failed to start"
     if not findings:
         clean = (

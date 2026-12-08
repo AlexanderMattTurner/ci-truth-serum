@@ -126,7 +126,7 @@ class Shadow(NamedTuple):
 
 def production_predicates(paths: list[str]) -> dict[str, str]:
     """{function name: defining file} over every pure predicate PATHS ship. The
-    first file in path order wins."""
+    first sorted path wins."""
     predicates: dict[str, str] = {}
     for path in sorted(paths):
         text = read_text_or_none(path)
@@ -157,7 +157,7 @@ def find_shadowed(test_paths: list[str], predicates: dict[str, str]) -> list[Sha
 
 def scan_targets(argv: list[str]) -> tuple[list[str], list[str]]:
     """(test paths to scan, production paths to read predicates from) for ARGV.
-    A changed production file can make a pair with an old test, so it widens
+    A changed production file can pair with an old test, so it widens
     the test side. With none, only a test-side definition can be new.
     """
     passed = [arg for arg in argv if not arg.startswith("--")]

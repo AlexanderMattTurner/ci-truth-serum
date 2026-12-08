@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 """Demand a cache in any job that downloads fixed bytes or installs from a moving index.
 
-The check reports two defects in a job. Each one is a fetch that no earlier
-cache step can serve:
+The check reports two defects in a job. Each is a fetch that no earlier cache
+step serves.
 
-  * a download of pinned bytes: a fixed release in the URL or spec, a `*VERSION*`
-    variable, or a digest check of the file in the same shell process;
-  * an install from a moving index (no version, or `pkg@latest`), with no cache of
-    the store of the installer that can both restore and refresh.
+  * A download of pinned bytes. The URL or spec holds a fixed release or a
+    `*VERSION*` variable, or the same shell process checks the file's digest.
+  * An install from a moving index (no version, or `pkg@latest`). No cache of the
+    installer's store can both restore and refresh it.
 
-It follows the repo scripts and the Python files that a step runs, and it reads the
-installs in an image, a Lima guest or a `docker run` container that the job starts.
-The scope is frozen: fix a wrong verdict on a shape that the check reads now, and add
-no new shape. The README section "How `check-uncached-download` decides" gives the
-full rules, the misses and the known false findings.
+It follows the repo scripts and the Python files that a step runs. It also reads
+the installs in an image, a Lima guest or a `docker run` container that the job
+starts. The scope is frozen: fix a wrong verdict on a shape that the check reads
+now, and add no new shape. The README section "How `check-uncached-download`
+decides" gives the full rules, the misses and the known false findings.
 
 A job that must download every time opts out with a `# cache-exempt: <reason>`
 comment, in the `run:` body or anywhere in the job's block. The reason is REQUIRED.
@@ -197,20 +197,11 @@ _INSTALLER_STORES = {
     "apt": "/var/cache/apt/archives",
     "aptitude": "/var/cache/apt/archives",
 }
-# A URL whose path carries a concrete release: a `v1.2.3` style segment, or a
-# shell variable whose NAME says it holds one. Without that the fetch resolves to
-# whatever the host serves today, which no cache key can track.
-#
-# GITHUB_* and RUNNER_* are excluded because they are the runner's OWN context
-# variables, and the ones whose names end in REF or SHA hold a different value on
-# every run — $GITHUB_SHA is this commit, $GITHUB_REF_NAME is this branch. A URL
-# built from one changes per run, so a cache keyed on it could never restore, and
-# flagging it would contradict the "not a version" exclusion above.
-#
-# The GitHub API's release-METADATA read is excluded (`$repo` may hold
-# `owner/name`): `releases/tags/<tag>` returns a JSON description of the release,
-# not an artifact, so no cache holds its bytes. `releases/assets/<id>` stays
-# judged, because with `Accept: application/octet-stream` it streams the asset.
+# A URL whose path carries a concrete release: a `v1.2.3` segment, or a shell
+# variable whose NAME says it holds one. GITHUB_* and RUNNER_* names are excluded:
+# $GITHUB_SHA and $GITHUB_REF_NAME change on every run, so no cache key on them
+# restores. `releases/tags/<tag>` returns JSON metadata, so it is excluded.
+# `releases/assets/<id>` streams the asset under `Accept: application/octet-stream`.
 _PINNED_URL = re.compile(
     r"^(?!https?://api\.github\.com/repos/[^/]+(?:/[^/]+)?/releases/tags/)"
     r"https?://.*(?:/v?\d+\.\d+[\w.+-]*/"
@@ -245,9 +236,10 @@ def _relative(path: Path | None) -> str | None:
 def _sources_of(
     nodes: list[Node], pins: set[str], namespace: Namespace, unit: Unit
 ) -> set[str]:
-    """The files a `hashFiles()` key may hash to name the fetch that NODES
-    spell: the file that holds it, each file that assigns one of its PINS, and
-    each file a variable it uses is read from. `_RUN_BODY` stands for the
+    """The files a `hashFiles()` key may hash to name the fetch that NODES spell.
+
+    They are the file that holds it, each file that assigns one of its PINS, and
+    each file that feeds a variable it uses. `_RUN_BODY` stands for the
     workflow or action file when that file is one of them."""
     paths = {unit.path} if unit.path else set()
     for pin in pins:
@@ -263,12 +255,11 @@ def _sources_of(
 
 
 def _read_globs(names: set[str], namespace: Namespace) -> set[str]:
-    """The files the values of NAMES are read from, as globs relative to the
-    repo root. `v="$(jq -r .version "$dir/$tool.json")"` reads
-    `<dir>/*.json`: a part the text does not fix reads as `*`. A word the text
-    fixes no part of could be any file, so it is left out, and so is a flag.
-    A relative path lands in the reading command's directory, or in any
-    directory (`**/`) when the text does not fix that."""
+    """The files the values of NAMES are read from, as globs from the repo root.
+    `v="$(jq -r .version "$dir/$tool.json")"` reads `<dir>/*.json`: an unfixed
+    part reads as `*`. A word with no fixed part could be any file, so it is left
+    out, and so is a flag. A relative path lands in the reading command's
+    directory, or in any directory (`**/`) when the text does not fix that."""
     globs = set()
     for name in names:
         for assignment, owner in namespace.assignments.get(name, []):
@@ -566,10 +557,11 @@ def _local_imports(path: Path) -> list[Path]:
 
 @functools.cache
 def _inserted_roots(module: Path) -> tuple[Path, ...]:
-    """The directories MODULE puts on `sys.path`. An insert whose base the fold
-    cannot read (`repo_root(_HERE) / "bin" / "lib"`) names its literal tail
-    under each ancestor of MODULE in the repo that holds that tail. That is a
-    guess about the base, so it serves only to find a module by name."""
+    """The directories MODULE puts on `sys.path`.
+
+    The fold cannot read some bases (`repo_root(_HERE) / "bin" / "lib"`). Such an
+    insert names its literal tail under each repo ancestor of MODULE that holds it.
+    That is a guess, so it serves only to find a module by name."""
     tree = _parsed(module)
     inserts = [
         node
@@ -596,16 +588,11 @@ def _inserted_roots(module: Path) -> tuple[Path, ...]:
 def _checked_calls(
     commands: list[tuple[Node, Unit]], shell: _Shell, reported: frozenset[str]
 ) -> list[Fetch]:
-    """The pinned downloads COMMANDS make by calling a downloader function that
-    checks a digest. A function that REPORTED names already yields a fetch from
-    a command inside it, so a call to it adds none. A lookup
-    (`command -v fetch_verified`) runs nothing.
-
-    One chain of calls is one download, so one call reports it: the outermost
-    call whose arguments carry a pin, since that call names the tool and its
-    version. An argument-less wrapper above it (`provision() { fetch_verified
-    kata "$kata_version" …; }`) does not take its place. The outermost call
-    reports any download under it that no call names a pin for."""
+    """The pinned downloads COMMANDS make through a downloader that checks a digest.
+    A call to a REPORTED function adds no fetch. A lookup (`command -v f`) runs
+    nothing. One call chain is one download, and its outermost call with a pin in
+    its arguments reports it and each unpinned download under it. A wrapper with no
+    arguments above that call (`provision() { fetch_verified kata "$v"; }`) does not."""
     namespace = shell.namespace
     calls = []
     for command, unit in commands:
@@ -627,10 +614,10 @@ def _checked_calls(
 
 
 def _checked_fetch(call: _CheckedCall, shell: _Shell) -> Fetch:
-    """The fetch CALL makes. Its pins are the ones its arguments carry and the
-    ones the digest checks in the checking functions it reaches read. A
-    `hashFiles()` key may hash the calling file, a file that assigns one of its
-    pins, or a file that defines a checking function the call reaches."""
+    """The fetch CALL makes. Its pins are the ones its arguments carry, plus the
+    ones that the reached digest checks read. A `hashFiles()` key may hash the
+    calling file, a file that assigns a pin, or a file that defines a reached
+    checking function."""
     namespace = shell.namespace
     chain, pending = set(), list(call.called)
     while pending:
@@ -720,9 +707,9 @@ def _pin_values(fetch: Fetch) -> set[str]:
 
 
 def _covers(scope: CacheScope, fetch: Fetch) -> bool:
-    """True when SCOPE's path holds FETCH's output, it is the store of FETCH's
-    installer, or its key names FETCH's pin or a file that sets it and its
-    path can hold FETCH's output."""
+    """True when SCOPE covers FETCH. Its path is the store of FETCH's installer, or
+    its key names FETCH's pin or a file that sets it. In the second case, its
+    path must be able to hold FETCH's output."""
     if fetch.installer and scope.installers & {fetch.installer, ANY_INSTALLER}:
         return True
     if fetch.moving:
@@ -765,12 +752,9 @@ def _key_names(scope: CacheScope, fetch: Fetch) -> bool:
 
 def _hits_and_refreshes(scope: CacheScope, fetch: Fetch) -> bool:
     """True when SCOPE's key can restore an entry for the moving install FETCH
-    and can also save a newer one. No version names a moving install, so two
-    keys qualify. A key that hashes a file holding the install changes when
-    its package list changes. A per-run key changes on every run, and its
-    `restore-keys` restore the newest older entry. A per-run key with no
-    `restore-keys` never restores. A key with neither part never changes, so
-    its one entry ages while the index moves on."""
+    and also save a newer one. A key that hashes the file with the install
+    changes with its package list. A per-run key needs `restore-keys` to restore
+    the newest older entry. Any other key never changes, so its entry ages."""
     if _PER_RUN_KEY.search(scope.key or ""):
         return scope.restores
     return _key_names(scope, fetch)
@@ -784,9 +768,9 @@ def _load(path: Path) -> dict | None:
 
 
 class FlatStep(NamedTuple):
-    """One step a job really runs: the step mapping, the workflow line to
-    report it at, the composite action file it came from (empty for a step
-    written directly in the workflow), and what its expressions can read."""
+    """One step a job really runs, with the workflow line to report it at. `origin`
+    is its composite action file, or empty for a workflow step. `context` is what
+    its expressions can read."""
 
     step: dict
     line: int
@@ -799,13 +783,10 @@ def flatten(
 ) -> list[FlatStep]:
     """Every step a job really runs, with the workflow line to report it at.
 
-    A `uses: ./…` step is kept AND followed, because the composite action it names
-    may hold both the cache and the install. A step that comes from an action keeps
-    the ANCHOR line of the workflow step that reached it — the cache a finding asks
-    for belongs to the job, which lives in the workflow — and carries ORIGIN, the
-    action file, so the message can still say where the install is written. SEEN
-    breaks a cycle between two actions that use each other. CONTEXT is what the
-    expressions in STEPS can read.
+    A `uses: ./…` step is kept AND followed: its action may hold the cache and the
+    install. An action's step keeps the ANCHOR line, because the cache belongs to
+    the job. ORIGIN names the action file for the message. SEEN breaks a cycle
+    between actions, and CONTEXT is what STEPS can read.
     """
     flat: list[FlatStep] = []
     for step in steps:
@@ -855,9 +836,8 @@ def _action_context(
 def check_file(path: Path) -> list[tuple[int, str]]:
     """(line, message) for every pinned download in an uncached job.
 
-    A file this lint cannot parse — the workflow itself, or a composite action one
-    of its jobs uses — is reported as a violation rather than passed as clean, so a
-    syntax error can never read as "no uncached downloads here"."""
+    A file this lint cannot parse is a violation, so a syntax error never reads as
+    "no uncached downloads here". That file is the workflow or an action it uses."""
     try:
         return _check_parsed(path)
     except yaml.YAMLError as err:
@@ -904,9 +884,9 @@ def job_steps(doc: dict, job: object, anchor: int, path: Path) -> list[FlatStep]
 
 
 class StepRun(NamedTuple):
-    """Where a step's `run:` body runs: the composite action directory it
-    comes from, its directory relative to the repo root (None when the text
-    does not fix it), and the names its environment sets to a value."""
+    """Where a step's `run:` body runs: its composite action directory, and its
+    directory from the repo root (None when the text does not fix it). It also
+    holds the names its environment sets to a value."""
 
     action_dir: str | None
     directory: str | None
@@ -967,10 +947,9 @@ def _repo_machine(
 def _started_machine(
     words: list[str], values: list[str | None], directory: str | None
 ) -> _Machine | None:
-    """The machine that a command with WORDS starts: a guest that `limactl
-    create` or `start` boots, a container that `docker run … sh -c BODY`
-    runs, or an image that `docker build` builds. VALUES are the expanded
-    words, None where the text does not fix one."""
+    """The machine that a command with WORDS starts. It is a `limactl create` or
+    `start` guest, a `docker run … sh -c BODY` container, or a `docker build` image.
+    VALUES are the expanded words, None where the text does not fix one."""
     while words and program_name(words[0]) in _PREFIX_PROGRAMS:
         words, values = words[1:], values[1:]
     program = program_name(words[0]) if words else ""
@@ -1056,9 +1035,9 @@ def _machine_findings(name: str, flat: FlatStep, run: StepRun) -> list[tuple[int
 
 
 def _tilde_findings(name: str, flat: list[FlatStep]) -> list[tuple[int, str]]:
-    """A finding for each `run:` step of job NAME that reads `$X`, where the
-    `env:` value of X starts with `~/` and a cache `path:` of the job names
-    X or its value. The cache action expands that tilde, and bash does not."""
+    """A finding for each `run:` step of job NAME that reads `$X`. The `env:` value
+    of X starts with `~/`, and a cache `path:` of the job names X or its value.
+    The cache action expands that tilde, and bash does not."""
     paths = [
         line.strip()
         for step in flat
@@ -1100,11 +1079,9 @@ def _check_parsed(path: Path) -> list[tuple[int, str]]:
         flat = job_steps(doc, job, key_line, path)
         if not flat:
             continue  # a `uses:` job runs another workflow's steps, not its own
-        # The job-scoped marker reads the surfaces a `#` may open a comment on:
-        # a real YAML comment, and a `run:` value. A `#` inside any other scalar
-        # is content. The step-scoped read below keeps the raw script, because
-        # `flatten` also returns steps from a composite action in another file,
-        # whose text this job's BLOCK does not hold.
+        # The job-scoped marker sits in a real YAML comment or a `run:` value. The
+        # step-scoped read below keeps the raw script, because `flatten` also
+        # returns steps from a composite action that this job's BLOCK does not hold.
         if any(annotated(line, OPT_OUT) for line in yaml_script_view(block)):
             continue
         # Each cache with the index of its step: a cache restored after a
@@ -1155,11 +1132,9 @@ def _check_parsed(path: Path) -> list[tuple[int, str]]:
 def main() -> int:
     """Check every workflow, with the cyclic garbage collector off.
 
-    The run keeps every parse tree and namespace it builds until it ends, and
-    none of them is garbage, so each pass of the collector only re-walks them:
-    about a quarter of the run on a large tree. Reference counting still frees
-    everything else. The collector comes back on for a caller that runs `main`
-    in its own process."""
+    The run keeps every parse tree and namespace until it ends. So each collector
+    pass only re-walks them, about a quarter of the run on a large tree. The
+    collector comes back on for a caller that runs `main` in its own process."""
     enabled = gc.isenabled()
     gc.disable()
     try:
@@ -1173,11 +1148,9 @@ def _report() -> int:
     """Print every finding in the repo's workflows. Return 1 when there is
     one, else 0."""
     total = 0
-    # Only workflows are entry points: a composite action has no cache scope of its
-    # own, so it is judged inside each job that uses it, where `flatten` reaches it.
-    # `actions_dir` stays None for that reason. The shared discovery says so on
-    # stderr when it finds no workflow, which keeps an unscanned tree apart from a
-    # real pass — both exit 0.
+    # Only workflows are entry points, so `actions_dir` stays None. A composite
+    # action has no cache scope, so `flatten` judges it inside each job that uses
+    # it. The shared discovery reports an empty tree on stderr, apart from a pass.
     for path in workflow_files(WORKFLOWS_DIR):
         rel = path.relative_to(REPO_ROOT)
         try:
