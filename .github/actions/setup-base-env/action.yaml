@@ -58,11 +58,9 @@ runs:
       run: pnpm install
       shell: bash
 
-    # The Python half is gated on root scaffolding for the same reason the Node
-    # half above is. `uv python install` and `uv sync` both need a project to
-    # act on, and template-sync delivers neither pyproject.toml nor uv.lock — so
-    # a consumer that never had a Python project would otherwise hard-fail every
-    # workflow that passes setup-python: true, on its very first sync PR.
+    # The Python half needs a root project, like the Node half. Template-sync
+    # delivers neither pyproject.toml nor uv.lock. Without this gate, a consumer
+    # with no Python project fails each workflow that passes setup-python: true.
     - name: Set up uv
       if: inputs.setup-python == 'true' && hashFiles('pyproject.toml') != ''
       uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -77,11 +75,9 @@ runs:
       env:
         PYTHON_VERSION: ${{ inputs.python-version }}
 
-    # Needs BOTH files. pyproject.toml because the two steps above install uv
-    # itself only when it is present, so gating on uv.lock alone would run
-    # `uv sync` with no uv on PATH; uv.lock because `--frozen` is an error
-    # without a lockfile. A project with one and not the other still gets uv and
-    # Python, and resolves at `uv run` time.
+    # Needs BOTH files. The steps above install uv only with pyproject.toml, and
+    # `--frozen` fails with no uv.lock. A project with only one file still gets
+    # uv and Python, and resolves at `uv run` time.
     - name: Install Python Dependencies
       if: inputs.setup-python == 'true' && hashFiles('pyproject.toml') != '' && hashFiles('uv.lock') != ''
       run: uv sync --frozen

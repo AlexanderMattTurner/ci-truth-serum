@@ -1,22 +1,13 @@
 #!/usr/bin/env node
 /**
- * UserPromptSubmit: drop non-actionable PR webhook turns before the model runs.
+ * UserPromptSubmit: drop two kinds of PR webhook turn that the agent cannot act on.
  *
- * A session subscribed to a PR wakes with a full-context `<github-webhook-activity>`
- * turn for each check run and each bot comment. Two kinds of turn carry nothing the
- * agent can act on:
+ *   1. A CI failure on a HeadSHA that heads no remote branch. Branch protection
+ *      judges only the current head, so the stale red blocks nothing.
+ *   2. A github-actions[bot] alert that carries `[ignore-notif]`. The author gate
+ *      reads only the trusted header, so a forged body cannot drive suppression.
  *
- *   1. A CI failure on a HeadSHA that a newer push superseded. Branch protection
- *      judges only the current head, so the stale red blocks nothing. The hook drops
- *      it when the HeadSHA heads no remote branch.
- *   2. A github-actions[bot] alert that carries the `[ignore-notif]` opt-out marker.
- *      The author gate reads only the TRUSTED HEADER, so a forged author line in an
- *      untrusted body cannot drive suppression.
- *
- * Posture: fail OPEN. This is an advisory noise filter, not a defense. The turn passes on
- * an unparsable payload, on a git or ls-remote failure, and on a SHA that heads a branch.
- *
- * The verdict goes out through agent-control-plane-core, which owns the hook wire format.
+ * It fails OPEN: it is a noise filter, not a defense, so any doubt passes the turn.
  */
 import { execFile } from "node:child_process";
 import { join } from "node:path";
@@ -27,23 +18,18 @@ import { controlPlane, runJudgeCli } from "./lib-control-plane.mjs";
 
 const pExecFile = promisify(execFile);
 
-/** Conclusions that mark a run as red; success/skipped events are never dropped. */
+/** Only a red run can drop. */
 export const RED_CONCLUSIONS = ["failure", "cancelled", "timed_out"];
 
-// A universal opt-out marker: a github-actions[bot] alert that carries it is dropped,
-// with no code change here. The brackets keep a prompt that discusses the feature
-// from matching.
+// The brackets stop a prompt that only discusses the feature from a match.
 export const IGNORE_NOTIF_MARKER = "[ignore-notif]";
 
-// Markers that make a github-actions[bot] turn noise. A downstream repo adds the HTML
-// marker of each status comment that its bots regenerate on each push. A machine marker
-// AND the bot author keep untrusted PR or CI text from driving suppression.
+// A downstream repo adds the marker of each bot comment that each push regenerates.
 export const NOISE_COMMENT_MARKERS = [IGNORE_NOTIF_MARKER];
 
 /**
- * The structural prefix that the harness renders ABOVE the untrusted body, which it
- * wraps in `<untrusted_external_data …>`. A body can hold a `^HeadSHA:` line of its own,
- * so structural fields match only this prefix, which the harness alone controls.
+ * The text above `<untrusted_external_data`, which only the harness writes. A body can
+ * forge a `HeadSHA:` line, so structural fields match only here.
  * @param {string} prompt @returns {string}
  */
 export function trustedHeader(prompt) {
@@ -52,8 +38,7 @@ export function trustedHeader(prompt) {
 }
 
 /**
- * Whether MARKER appears in PROMPT, literal or with `<` and `>` entity-escaped. The
- * harness may entity-encode the untrusted body, so the drop fires either way.
+ * The body can be entity-encoded.
  * @param {string} prompt @param {string} marker @returns {boolean}
  */
 function promptHasMarker(prompt, marker) {
@@ -63,10 +48,7 @@ function promptHasMarker(prompt, marker) {
 }
 
 /**
- * The HeadSHA (and owner/repo, when present) of a red-CI webhook event, or null.
- * The red `Conclusion:` and full `HeadSHA:` lines must sit in the trusted header. The
- * `PR:` line names the repo, so a multi-repo session queries the RIGHT origin. With no
- * `PR:` line, the repo is `null`, and the project root answers.
+ * The `PR:` line names the repo, so a multi-repo session queries the right origin.
  * @param {string} prompt @returns {{ sha: string, repo: string | null } | null}
  */
 export function parseCiFailureEvent(prompt) {
@@ -82,10 +64,7 @@ export function parseCiFailureEvent(prompt) {
 }
 
 /**
- * The marker of a non-actionable github-actions[bot] alert, or null. The author gate
- * reads only the trusted header. So an attacker who quotes a marker in a PR comment
- * carries their own author, and the hook ignores it. The marker lives in the body, so
- * it matches over the whole prompt, literal or entity-encoded.
+ * The author must be the bot in the trusted header; the marker can be anywhere.
  * @param {string} prompt @returns {{ marker: string } | null}
  */
 export function parseNoiseComment(prompt) {
@@ -101,26 +80,20 @@ export function parseNoiseComment(prompt) {
 }
 
 /**
- * True when SHA heads any remote branch in `git ls-remote --heads` output.
- * Origin only: a head on a fork remote, or on a branch deleted after its run, reads
- * stale and drops. That is acceptable while only origin branches run CI.
+ * Origin only: a head on a fork or a deleted branch reads stale and drops.
  * @param {string} sha @param {string} lsRemoteOut @returns {boolean}
  */
 export function isCurrentHead(sha, lsRemoteOut) {
   return lsRemoteOut.split("\n").some((line) => line.startsWith(`${sha}\t`));
 }
 
-/**
- * Escape a string for literal use inside a RegExp.
- * @param {string} str @returns {string}
- */
+/** @param {string} str @returns {string} */
 function reEscape(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /**
- * True when DIR is a git checkout whose `origin` remote URL points at the GitHub
- * `owner/repo`. Any git failure reads false, so a non-git or other dir is skipped.
+ * Any git failure reads false.
  * @param {string} dir @param {string} repo @returns {Promise<boolean>}
  */
 async function originIsRepo(dir, repo) {
@@ -139,9 +112,7 @@ async function originIsRepo(dir, repo) {
 }
 
 /**
- * The local checkout whose remote heads answer for REPO: the project root, or for a
- * multi-repo session the sibling <root>/<name>. Null when no origin matches, so an
- * unresolved repo fails OPEN.
+ * The root, or the sibling `<root>/<name>` in a multi-repo session. Null fails open.
  * @param {string} repo @param {(string | undefined)[]} roots
  * @returns {Promise<string | null>}
  */
@@ -157,8 +128,7 @@ export async function repoCheckoutDir(repo, roots) {
 }
 
 /**
- * `git ls-remote --heads origin` from CWD. Throws on any git failure/timeout;
- * the judge's catch converts that into a pass.
+ * Throws on any git failure, and the judge then passes the event.
  * @param {string} cwd @returns {Promise<string>}
  */
 export async function remoteHeads(cwd) {
@@ -171,9 +141,7 @@ export async function remoteHeads(cwd) {
 }
 
 /**
- * The remote heads of the repo that the CI event names, from its local checkout. An
- * event with no `PR:` line uses the project root. Throws when no checkout matches,
- * so the judge fails open.
+ * Throws when no checkout matches, so the judge fails open.
  * @param {{ sha: string, repo: string | null }} parsed @returns {Promise<string>}
  */
 export async function defaultListHeads(parsed) {
@@ -186,9 +154,8 @@ export async function defaultListHeads(parsed) {
 }
 
 /**
- * ALLOW all but a bot alert with a noise marker, and a red-CI event on a superseded head.
- * @param {any} event normalized control-plane event
- * @param {(parsed: { sha: string, repo: string | null }) => Promise<string>} [listHeads] injectable head lister
+ * @param {any} event
+ * @param {(parsed: { sha: string, repo: string | null }) => Promise<string>} [listHeads]
  * @returns {Promise<{ decision: string, reason?: string }>}
  */
 export async function judgeDropWebhookNoise(
@@ -196,15 +163,11 @@ export async function judgeDropWebhookNoise(
   listHeads = defaultListHeads,
 ) {
   const { Decision, EventKind } = controlPlane();
-  // Advisory filter: anything it cannot positively identify as noise passes,
-  // including payloads the adapter cannot classify as a prompt submission.
   if (event.event !== EventKind.PROMPT_SUBMIT)
     return { decision: Decision.ALLOW };
   const prompt =
     typeof event.input.prompt === "string" ? event.input.prompt : "";
 
-  // A marked bot alert is non-actionable by construction — no network needed,
-  // so it is checked first and dropped immediately.
   const noise = parseNoiseComment(prompt);
   if (noise)
     return {
@@ -246,8 +209,7 @@ export async function main(read, write, listHeads = defaultListHeads) {
     {
       readInput: read,
       write,
-      // Fail-open posture: on any hook error the event passes through untouched
-      // (no stdout = no verdict); it is never blocked blind.
+      // Fail open: no stdout means no verdict.
       onError: (err) =>
         process.stderr.write(
           `drop-superseded-ci-events passing event through: ${errMessage(err)}\n`,
