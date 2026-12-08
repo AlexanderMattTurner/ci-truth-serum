@@ -1,22 +1,16 @@
 #!/usr/bin/env python3
 """Flag a path found by counting the parents of ``__file__``.
 
-``Path(__file__).resolve().parents[3]`` states a depth that nothing checks. Move
-the file one directory and the expression still evaluates. It now names a
-directory that holds no repository. A check that globs under that directory finds
-nothing, reports a clean result, and exits 0 on every later run.
+``Path(__file__).resolve().parents[3]`` states a depth that nothing checks. After
+a move, it names a directory that holds no repository. A check that globs there
+then finds nothing and exits 0. Find the root by a marker such as ``.git``, or
+ask ``git rev-parse --show-toplevel``.
 
-The fix is to find the root by a marker. Walk up from ``__file__`` to the first
-directory that holds ``.git`` or ``pyproject.toml``, and raise when no directory
-holds it. ``git rev-parse --show-toplevel`` gives the same answer.
-
-The rule is a node shape (``_cts_py_ast``): a ``parents[…]`` subscript whose
-object expression reads ``__file__``. A ``parents[1]`` on a path from somewhere
-else counts inside a structure the caller already holds, so it passes. A
-``.parent.parent`` chain does not match.
+The check flags a ``parents[…]`` subscript on ``__file__``, not a
+``.parent.parent`` chain.
 
 Opt out with ``# allow-counted-root: <reason>`` on a line the expression spans,
-or in the comment block directly above it. The reason is REQUIRED.
+or in the comment block above it. The reason is REQUIRED.
 """
 
 import ast
@@ -40,7 +34,7 @@ MESSAGE = (
 
 
 def _reads_dunder_file(node: ast.AST) -> bool:
-    """True when ``__file__`` appears anywhere in the expression NODE."""
+    """True when ``__file__`` appears in the expression NODE."""
     return any(
         isinstance(sub, ast.Name) and sub.id == "__file__" for sub in ast.walk(node)
     )
@@ -59,11 +53,7 @@ def _counted_roots(tree: ast.Module) -> list[ast.Subscript]:
 
 
 def violations(text: str) -> list[int]:
-    """1-based line numbers in TEXT that count a root off ``__file__``.
-
-    The finding sits on the line where the subscript starts. The opt-out may sit
-    on any line the subscript spans.
-    """
+    """1-based line numbers in TEXT that count a root off ``__file__``."""
     physical = lines(text)
     said = py_comments(text)
     hits = {

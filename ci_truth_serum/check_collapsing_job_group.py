@@ -2,52 +2,22 @@
 """
 Forbid a per-ref job concurrency group that collapses on an event the job runs on.
 
-A job-level `concurrency.group` that names a per-ref key — `github.head_ref`,
-`github.event.pull_request.number`, `github.ref` — reads as "one slot per branch
-or per pull request". That reading holds only on the events where the key holds
-a value. GitHub leaves `github.head_ref` and the pull-request number EMPTY off a
-pull-request event. GitHub pins `github.ref` to the default branch on an event
-that carries no ref of its own, such as `schedule`, `workflow_run`, or
-`pull_request_target`. On such an event the group is one fixed string, so every
-run of that event shares one slot.
+GitHub leaves `github.head_ref` and the pull-request number empty off a
+pull-request event. It sets `github.ref` to the default branch on `schedule`,
+`workflow_run`, or `pull_request_target`. On such an event a per-ref group is one
+fixed string. Take `group: labeler-${{ github.event.pull_request.number }}` with
+`cancel-in-progress: true`. Each scheduled run gets `labeler-`, so the second
+scheduled run cancels the first.
 
-Take `group: labeler-${{ github.event.pull_request.number }}` with
-`cancel-in-progress: true`, on a workflow that fires on `pull_request` and on
-`schedule`. Each pull-request run gets `labeler-41`, `labeler-42`, and so on.
-Every scheduled run gets `labeler-`. The second scheduled run therefore cancels
-the first, which was doing unrelated work on a different commit, and the check
-battery it started is paid for and thrown away.
+The check reports when the group collapses on a declared event and the job's
+`if:` still admits that event. An `if:` term that the check cannot classify,
+such as a `needs.<gate>.outputs` value, admits every event. A group with no
+per-ref key is out of scope, because the fix for a static workflow group moves it
+onto the job. Fix it with a key that varies on that event, such as
+`github.run_id`, a narrower `if:`, or no group.
 
-A job whose `if:` cannot run on the collapsing event is exempt, but not for the
-reason it looks like. GitHub claims a job's group slot when it CREATES the job,
-before it reads the `if:`, so a skipping run does take the slot. What makes it
-harmless HERE is that the runs sharing this collapsed slot are all runs of the
-same event, so every one of them skips the job and the eviction costs no work.
-A group that holds one value across the triggers a job SERVES and the triggers
-it SKIPS is the case where the victim is real, and
-`check_pending_cancel_concurrency` owns it.
-
-So the lint asks two questions and reports only when both answers point the same
-way: does the group collapse on an event the workflow declares, and does the
-job's `if:` still admit that event? The `if:` reading is one-sided — a term it
-cannot classify restricts nothing — so a job gated through a
-`needs.<gate>.outputs` value reads as admitting every event.
-
-Three fixes: add a key that varies on the collapsing event (`github.run_id`
-always does), narrow the job's `if:` to the events the group keys on, or drop
-the group.
-
-A group with NO per-ref key is out of scope, and deliberately so. Moving a
-static workflow-level group down onto the expensive job is the remedy
-check_static_concurrency and check_cancellable_required_check both prescribe, so
-a lint that flagged it would fire on every application of the blessed fix.
-
-Opt out with "# collapsing-group-ok: <reason>" on the job's key line or inside
-its body, for a job that serializes every run of the collapsing event on
-purpose, or whose real gate this reader cannot see. The reason is required; a
-bare annotation does not suppress.
-
-This lint is opinionated (Tier 2).
+Opt out with "# collapsing-group-ok: <reason>" on the job's key line or in its
+body. The reason is required. This lint is opinionated (Tier 2).
 """
 
 import sys
@@ -88,17 +58,10 @@ _MESSAGE = (
 
 
 def _block_opted_out(comment_lines: list[str], block: tuple[int, str]) -> bool:
-    """True if a reason-bearing `# inert-group-ok:` sits in a real YAML comment
-    inside the job's source block.
+    """True if a reason-bearing ALLOW marker sits in a real YAML comment in BLOCK.
 
-    COMMENT_LINES is the whole file with every non-comment character blanked, so
-    a `name: "# inert-group-ok: an example"` scalar cannot silence the lint.
-    BLOCK is the (1-based key line, source) pair `_job_blocks` returns, and the
-    block is contiguous, so its line count gives the window.
-
-    Line by line, because the shared matcher's reason tail deliberately cannot
-    cross a newline: run over the whole block at once, a bare annotation ending a
-    line would borrow the next line's first character as its reason."""
+    COMMENT_LINES blanks every character outside a comment, so a quoted scalar
+    cannot opt out. Read per line, a bare marker cannot take the next line as its reason."""
     start = block[0] - 1
     window = comment_lines[start : start + len(block[1].splitlines())]
     return any(annotated(line, ALLOW) for line in window)
@@ -108,9 +71,7 @@ def check_file(path: Path) -> list[tuple[int | None, str]]:
     """Return (line, message) for every job whose per-ref group collapses on an
     event the job's `if:` still admits.
 
-    A file that cannot be parsed as YAML is itself reported as a violation (line
-    ``None``) rather than silently passed as clean — matching the sibling
-    workflow lints (check_job_timeout &c.)."""
+    A file that is not valid YAML is a violation with line ``None``."""
     text = path.read_text(encoding="utf-8")
     try:
         doc = safe_load(text)

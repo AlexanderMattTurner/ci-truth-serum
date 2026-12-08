@@ -2,31 +2,23 @@
 """
 Enforce an always() reporter job on gated GitHub Actions workflows.
 
-A workflow with a decide gate (uses decide-reusable.yaml, or conditions jobs
-on needs.decide.outputs.*) fails open when the gate job itself fails: every
-gated work job skips, a skipped check run satisfies branch protection, and the
-merge greens over a gate that verified nothing. Two shapes close that hole. A
-reporter job with `if: always()` always runs and reds when the gate failed. A
-fail-closed twin (`if: always() && needs.<gate>.result != 'success'`) is
-SKIPPED on every healthy run — booting no runner, still satisfying required
-checks — and runs red only when a gate did not succeed; the gated work jobs
-themselves then carry the required-check markers.
+A workflow with a decide gate uses decide-reusable.yaml, or gates jobs on
+`needs.decide.outputs.*`. When the gate job fails, every gated work job skips.
+Branch protection accepts a skipped check run, so the merge greens over a gate
+that verified nothing. Two shapes close that hole:
+- a reporter job with `if: always()` that reds when the gate failed;
+- a fail-closed twin, `if: always() && needs.<gate>.result != 'success'`, that
+  skips on a healthy run and reds only when a gate did not succeed. The gated
+  work jobs then carry the required-check markers.
 
-A twin is accepted only when it really closes the hole, which its `if:` shape
-alone does not prove. Its disjuncts must name EVERY decide gate this workflow
-declares and no other job: a twin that names one of two gates leaves the other
-free to fail unreported, and a twin that names a work job reds every healthy
-run. It must `needs:` each gate it names, because an unneeded job's `result` is
-empty in that expression. Its last `run:` step must end in a failing command,
-because a twin that runs and exits 0 greens the merge on the one run it exists
-to redden.
+The check accepts a twin only when it closes the hole. Its disjuncts name every
+decide gate in the workflow and no other job. It `needs:` each gate it names,
+because the `result` of a job outside `needs:` is empty. Its last `run:` step
+ends in a failing command.
 
-This lint is opinionated: it assumes the decide-job architecture (a `decide`
-job exposing `outputs.*` and work jobs gated on `needs.decide.outputs.*`).
-Enable it only if you follow that pattern.
-
+This lint is opinionated: enable it only if you use the decide-job pattern.
 Opt out with "# not-required-check" on the pull_request: trigger line when the
-workflow is deliberately advisory and never a required status check.
+workflow is advisory and never a required status check.
 """
 
 import re
@@ -62,18 +54,14 @@ def _locate_trigger(text: str, trigger: str) -> tuple[int, bool]:
     pairs = zip(text.splitlines(), yaml_comment_view(text))
     for num, (line, said) in enumerate(pairs, 1):
         if re.match(rf"^\s*{trigger}\s*:", line):
-            # The raw line finds the trigger and anchors the report. SAID is
-            # that line's comment, so a `#` inside a quoted scalar
-            # (`branches: ["# not-required-check"]`) is content and opts nobody out.
+            # SAID is the line's real comment, so a `#` inside a quoted scalar
+            # (`branches: ["# not-required-check"]`) opts nobody out.
             return num, annotated(said, OPT_OUT, require_reason=False)
     return 1, False
 
 
 def _trigger_names(triggers: object) -> set[str]:
-    """The set of trigger names an `on:` value declares, across every spelling:
-    a scalar (`on: pull_request`), a list (`on: [pull_request, push]`), or a
-    mapping (`on:\n  pull_request:`). Mirrors check_requires_concurrency's
-    `_is_pr_triggered` so list/scalar forms are never silently skipped."""
+    """The trigger names that an `on:` value declares as a scalar, a list, or a mapping."""
     if isinstance(triggers, str):
         return {triggers}
     if isinstance(triggers, list):
@@ -86,9 +74,7 @@ def _trigger_names(triggers: object) -> set[str]:
 def check_file(path: Path) -> tuple[int | None, str] | None:
     """Return (line, message) if the workflow is gated but lacks an always() reporter.
 
-    A file that cannot be parsed as YAML is itself reported as a violation
-    (line ``None``) rather than silently passed as clean — matching the sibling
-    workflow lints (check_workflow_pipefail &c.)."""
+    A file that is not valid YAML is a violation with line ``None``."""
     text = path.read_text(encoding="utf-8")
     try:
         doc = safe_load(text)

@@ -3,42 +3,21 @@
 Forbid a static *cancellable* workflow-level concurrency lock on a workflow that
 declares a required status check.
 
-`check-static-concurrency` already flags a static workflow-level group (no
-per-ref key) on the *heuristic* required-check shape — a job that `uses:`
-decide-reusable.yaml or conditions on `needs.decide.outputs`, plus an `always()`
-reporter. But a required check does not have to take that shape: a workflow can
-declare one purely by marking a job `# required-check: true` (the mandatory SSOT
-marker that check-required-reporter enforces and sync-required-checks reads) with
-no decide gate at all. Such a workflow is invisible to the decide+always()
-heuristic, so a static workflow-level concurrency group on it slips through — the
-class this lint was added to close after the static-concurrency lint shipped.
+A workflow declares a required check with a `# required-check: true` job marker,
+or when `.mergify.yml` names the check in `check-success=<name>`. A static group
+has no per-ref key. With `cancel-in-progress` on, a sibling ref's run cancels this
+run. A run-level cancel stops every job, and `always()` does not survive it. So no
+status posts, and the required check waits forever. Each of these avoids it:
+- a per-ref or per-PR group;
+- the `concurrency:` block on the expensive job;
+- `cancel-in-progress: false`.
 
-The hazard, when the group is BOTH static (no per-ref key) AND cancellable
-(`cancel-in-progress` truthy): a sibling ref's run shares the one static slot and
-cancels this run wholesale. Because the `concurrency:` block sits at the
-*workflow* level, that cancellation tears down every job — including the
-`always()` reporter, which `always()` does NOT survive under a run-level cancel —
-so the run starts/keeps zero reporting jobs, no status is posted for this ref's
-head, and the required check hangs at "Expected — Waiting for status to be
-reported" forever. A per-ref/per-PR group avoids this (a superseding run is the
-same ref's newer run, which re-reports); moving the `concurrency:` block onto the
-expensive job avoids it (the run + reporter always execute and a superseded run
-goes definitively red); `cancel-in-progress: false` avoids the cancellation.
+A group is also static when its per-ref key is empty on one of the workflow's
+events. GitHub leaves `github.head_ref` empty off a pull-request event. So
+`${{ github.workflow }}-${{ github.head_ref || github.ref }}` is one fixed string
+on every `schedule` run.
 
-"Static" covers a group whose per-ref key holds no distinct value on one of the
-workflow's events, not only a group that names no key at all. GitHub leaves
-`github.head_ref` empty off a pull-request event, and sets `github.ref` to the
-default branch on an event that carries no ref of its own. So
-`${{ github.workflow }}-${{ github.head_ref || github.ref }}` is per-PR on a
-pull-request run and one fixed string on every `schedule` run. The message names
-the event that flattens the group. See `_cts_linecheck.group_collapse_event`.
-
-Keyed off the explicit `# required-check: true` marker (mandatory on such
-workflows), or a check `.mergify.yml` names in `check-success=<name>`, so false positives are low: this repo's required-check workflows all
-use per-ref cancellable groups — the blessed pattern — and none are flagged.
-
-Opt out with "# cancellable-required-check-ok" for a workflow whose static
-cancellable group is deliberate and known-safe.
+Opt out with "# cancellable-required-check-ok" when the group is deliberate.
 """
 
 import re
@@ -74,20 +53,15 @@ def _concurrency_line(text: str) -> int:
 
 
 def _opted_out(text: str) -> bool:
-    """True only when the opt-out token appears inside an actual `#` comment, not
-    anywhere in the byte stream — a `group: "<token>"` string value must not
-    silently disable the lint (that would be a fail-open)."""
+    """True only when the opt-out token sits in a real `#` comment, not a string value."""
     return opted_out(text, OPT_OUT)
 
 
 def _is_cancellable(value: object) -> bool:
     """True if a `cancel-in-progress` value can evaluate to cancel-on-supersede.
 
-    PyYAML parses `true`/`false` as bools and an expression such as
-    `${{ github.event_name == 'pull_request' }}` as a string. Absent (None) means
-    the field defaults to false. Any non-`false` value — `true` or an expression
-    that could be true at runtime — is treated as cancellable, so an expression is
-    conservatively flagged rather than assumed safe."""
+    An absent field (None) defaults to false. An expression string can be true at
+    runtime, so it counts as cancellable."""
     if value is None or value is False:
         return False
     if value is True:
@@ -98,13 +72,10 @@ def _is_cancellable(value: object) -> bool:
 def check_file(
     path: Path, names: frozenset[str] = frozenset()
 ) -> tuple[int | None, str] | None:
-    """Return (line, message) if PATH declares a required check (a
-    `# required-check: true` marker, or a Mergify check in NAMES) and carries a workflow-level concurrency
-    group that is both static (no per-ref key) and cancellable.
+    """Return (line, message) if PATH declares a required check and has a static,
+    cancellable workflow-level group. NAMES holds the Mergify check names.
 
-    A file that cannot be parsed as YAML is itself reported as a violation
-    (line ``None``) rather than silently passed as clean — matching the sibling
-    workflow lints (check_static_concurrency &c.)."""
+    A file that is not valid YAML is a violation with line ``None``."""
     text = path.read_text(encoding="utf-8")
     try:
         doc = safe_load(text)
