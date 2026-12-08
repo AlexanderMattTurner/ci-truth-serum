@@ -1,61 +1,22 @@
 #!/usr/bin/env python3
 """Require curl's own widened retry on a file-writing ``curl`` download.
 
-A single-shot ``curl … -o <file>`` has no resilience to a transient network
-blip: on a flaky link or a rate-limited shared-cloud IP, it fails the whole
-step for one dropped packet.
+A single-shot ``curl … -o <file>`` fails the whole step on one dropped packet.
+Use curl's own retry, not a caller-side wrapper.
 
-The retry must be curl's own ``--retry``, not a caller-side wrapper. A wrapper
-restarts the whole command on a sleep schedule somebody picked by hand. curl's
-``--retry`` knows the transfer's own state, so it waits, backs off and gives up
-on what actually happened. Where BOTH are present the two windows multiply,
-which is a defect of its own: one consumer measured a wrapped six-attempt curl
-that stalled a startup hook for tens of minutes.
+Plain ``--retry`` covers only a timeout and the 408, 429 and 5xx replies.
 
-Plain ``--retry`` is still too narrow. It covers only curl's default transient
-set: a timeout, a 408, a 429 and the 5xx replies. A refused or aborted
-connection is not in that set. An HTTP proxy that kills the CONNECT ends the
-transfer with curl exit 56, and curl tries again zero times.
-``--retry-all-errors`` adds every error to the set, exit 56 included.
-``--retry-connrefused`` adds the refused connection alone. This check accepts
-either flag, and the message names ``--retry-all-errors`` first.
+A proxy that kills the CONNECT ends the transfer with exit 56, and only a
+widening flag retries it. The check flags:
+- a file-writing ``curl`` with no ``--retry``, or a literal ``--retry 0``;
+- a file-writing ``curl`` with ``--retry`` but no ``--retry-all-errors`` or ``--retry-connrefused``.
 
-This flags two shapes, with a separate message for each:
+A flag in a variable counts when its literal assignment starts before the call
+and the expansion is the whole argument. A ``-o -`` or ``-o /dev/null``
+destination holds no file, so it owes no retry.
 
-  * a file-writing ``curl`` with no ``--retry`` at all;
-  * a file-writing ``curl`` with ``--retry`` but no widening flag.
-
-The bash grammar supplies the command's words, so a backslash-continued
-download is one command with all of its flags, and a ``curl`` inside a comment,
-a string a message command prints, or an inert heredoc body is never read as an
-invocation.
-
-A destination that holds no bytes owes no retry: ``-`` captures into a shell
-variable and ``/dev/null`` discards, so neither leaves a partial file. A
-var-capturing ``curl "$(…)"`` fetch (no ``-o``) is out of scope; it is a
-separate, noisier class.
-
-curl reads its argument list IN ORDER, so this check does too. ``--next``
-starts a separate operation with its own flags, and each operation is judged on
-its own. A boolean flag's last spelling wins, so ``--no-retry-all-errors``
-turns an earlier ``--retry-all-errors`` back off.
-
-``--retry 0`` asks for no attempt at all, so it reads as the first shape. Only
-a zero WRITTEN AT THE CALL SITE reads that way: a count that arrives through a
-variable, such as ``--retry "$n"``, credits the retry, because reading it as
-zero would report a legitimate computed count as a defect.
-
-A flag the script assigns to a variable counts, under three limits. The
-assignment must START before the call in source order. The expansion must be
-the WHOLE argument, because a name inside a URL sends no flag to curl. The
-assignment's value must be literal, because the words of a ``$(…)`` are unknown
-here.
-
-``--retry-wrapper NAME`` is retired. A wrapper no longer exempts a download.
-``main()`` still accepts the flag and ignores it, so an existing consumer
-config keeps running. A site that must stay single-shot opts out with
-``# curl-retry-ok`` (a reason is welcome but not required) on the command's own
-lines or the comment block above them. The same marker covers both shapes.
+Opt out with ``# curl-retry-ok`` on the command's lines or the comment block
+above them. A reason is welcome but not required.
 """
 
 import argparse
@@ -85,31 +46,22 @@ OPT_OUT = "curl-retry-ok"
 ARM_MISSING = "missing"
 ARM_NARROW = "narrow"
 
-# Destinations that cannot hold a partial download: stdout (a capture into a
-# shell variable) and the null device (a discard, so the transfer is a
-# measurement of latency or throughput rather than a download).
+# Destinations that cannot hold a partial download: stdout and the null device.
 _NO_FILE_DESTINATIONS = frozenset({"-", "/dev/null"})
 
-# Command words whose whole job is to PRINT their arguments — a word list
-# carries no quotes, so a policed word among them is prose, not a download.
+# Command words that PRINT their arguments, so a `curl` among them is prose.
 _MESSAGE_COMMANDS = frozenset({"echo", "printf", "warn", "status", "die", "log", ":"})
 
-# The flags that widen curl's retry set past its default transient replies, so
-# that a refused or aborted connection (exit 56) is retried too.
+# The flags that make curl retry a refused or aborted connection (exit 56) too.
 _WIDENING_FLAGS = frozenset({"--retry-all-errors", "--retry-connrefused"})
 
-# The `--no-` spelling that turns each widening flag back off. curl's manual:
-# every boolean option is enabled with `--option` and disabled with
-# `--no-option`. `--retry`, `--retry-delay` and `--retry-max-time` each take a
-# value, so none of the three has a `--no-` form.
+# The `--no-` spelling that turns each widening flag back off.
 _WIDENING_NEGATIONS = {f"--no-{flag[2:]}": flag for flag in _WIDENING_FLAGS}
 
-# curl starts a separate operation at each of these, with its own URL, its own
-# output file and its own flags.
+# curl starts a separate operation, with its own flags, at each of these.
 _OPERATION_SEPARATORS = frozenset({"--next", "-:"})
 
-# The node types that make an assignment's value COMPUTED. A value holding one
-# of these names words no lint can read, so it credits nothing.
+# The node types that make an assignment's value COMPUTED, so it credits nothing.
 _COMPUTED_VALUE_TYPES = frozenset(
     {"command_substitution", "process_substitution", "arithmetic_expansion"}
 )
@@ -120,9 +72,7 @@ def _is_message(name: str) -> bool:
 
 
 def _output_flag(word: str) -> bool:
-    """True when WORD is curl's ``-o``/``--output`` flag, including a bundled
-    short-flag tail (`-fsSLo` == `-f -s -S -L -o`) a bare `-o` check would
-    miss. `--connect-timeout` is not it: the `o` must end the flag cluster."""
+    """True when WORD is curl's ``-o``/``--output`` flag, also at the end of a cluster (`-fsSLo`)."""
     if word == "--output":
         return True
     return (
@@ -134,9 +84,7 @@ def _output_flag(word: str) -> bool:
 
 
 def _writes_a_file(words: list[str]) -> bool:
-    """True when WORDS carry an ``-o``/``--output`` whose destination is a
-    file — read from the flag's VALUE, since `-o -` and `-o /dev/null` name no
-    file at all."""
+    """True when WORDS carry an ``-o``/``--output`` whose value names a file."""
     for index, word in enumerate(words):
         if word.startswith("--output="):
             if word.removeprefix("--output=") not in _NO_FILE_DESTINATIONS:
@@ -149,29 +97,21 @@ def _writes_a_file(words: list[str]) -> bool:
 
 
 def _is_retry_flag(word: str) -> bool:
-    """True for curl's ``--retry N`` or ``--retry=N``. Only that flag asks curl
-    to try again. ``--retry-delay`` and ``--retry-max-time`` shape a ladder that
-    ``--retry`` starts; on their own they retry nothing, so a prefix match on
-    ``--retry`` would read a dead knob as resilience."""
+    """True for curl's ``--retry N`` or ``--retry=N``.
+
+    ``--retry-delay`` and ``--retry-max-time`` retry nothing on their own."""
     return word == "--retry" or word.startswith("--retry=")
 
 
 def _is_zero(count: str) -> bool:
-    """True when COUNT is a literal zero. A count this check cannot read — a
-    variable, a substitution, an empty tail — is not zero here."""
+    """True when COUNT is a literal zero. A count that the check cannot read is not zero."""
     return count.isdigit() and int(count) == 0
 
 
 def _starts_a_retry(tokens: list["Token"]) -> bool:
     """True when TOKENS ask curl for at least one more attempt.
 
-    ``--retry 0`` is the flag with the work taken out: curl makes the one
-    request and stops, so the download is as single-shot as one with no
-    ``--retry`` at all.
-
-    Only a count WRITTEN AT THE CALL SITE as a literal zero reads that way. A
-    count that arrives through a variable credits the retry, because reading it
-    as zero would report a legitimate computed count as a defect.
+    Only a literal ``--retry 0`` at the call site asks for none.
     """
     for index, token in enumerate(tokens):
         if token.text == "--retry":
@@ -187,11 +127,7 @@ def _starts_a_retry(tokens: list["Token"]) -> bool:
 def _widened(tokens: list["Token"]) -> bool:
     """True when TOKENS leave a widening flag ON.
 
-    curl reads its argument list in order, and the last spelling of a boolean
-    flag wins. So ``--retry-all-errors --no-retry-all-errors`` widens nothing.
-    Each flag is tracked on its own, because ``--no-retry-connrefused`` says
-    nothing about ``--retry-all-errors``. A set of the words cannot answer
-    this: a set has no order.
+    The last spelling of each boolean flag wins.
     """
     state = dict.fromkeys(_WIDENING_FLAGS, False)
     for token in tokens:
@@ -206,17 +142,7 @@ def _literal_tokens(value: Node) -> list[str] | None:
     """The literal words under VALUE, an assignment's right-hand side, in
     source order. ``None`` says VALUE is COMPUTED, so its words are unknown.
 
-    The grammar names each literal piece: a bare `word`, a `raw_string`, the
-    `string_content` inside a double-quoted string. An array's parentheses and
-    an expansion's own text never arrive as tokens. One piece can still hold
-    several flags (`f="--retry 3 --retry-all-errors"`), and the shell
-    word-splits it, so this does too.
-
-    A value that holds a command substitution, a process substitution or an
-    arithmetic expansion answers ``None``. Its words come from a program this
-    check cannot run. The literals NESTED inside such a piece are that
-    program's own arguments, not the variable's value, so
-    `OPTS="$(echo --retry 3)"` must credit nothing.
+    The check word-splits each literal piece as the shell does.
     """
     if next(iter_nodes(value, *_COMPUTED_VALUE_TYPES), None) is not None:
         return None
@@ -227,10 +153,8 @@ def _literal_tokens(value: Node) -> list[str] | None:
 
 
 class Token(NamedTuple):
-    """One word of a curl operation, as curl reads it. ``literal`` is true for
-    a word written at the call site, and false for one this check substituted
-    out of a variable. That difference decides whether a ``0`` is the count
-    curl will really see."""
+    """One word of a curl operation. ``literal`` is false for a word from a variable,
+    so its ``0`` is not a known count."""
 
     text: str
     literal: bool
@@ -251,13 +175,6 @@ class Carrier(NamedTuple):
 def _flag_carrying_assignments(root: Node) -> list[Carrier]:
     """Every assignment in ROOT whose value holds literal words, with the byte
     offset where the assignment starts.
-
-    A script often computes the flag rather than writing it at the call site:
-    `retry_widen="--retry-connrefused"` on one line, then
-    `curl … "$retry_widen" -o f` on the next. The grammar finds the assignment
-    and its VALUE node. `_operation_tokens` then compares the offset against
-    the curl command, so an assignment that starts AFTER the call credits
-    nothing.
     """
     carriers: list[Carrier] = []
     for node in iter_nodes(root, "variable_assignment"):
@@ -273,16 +190,10 @@ def _flag_carrying_assignments(root: Node) -> list[Carrier]:
 
 
 def _standalone_expansion_name(node: Node) -> str | None:
-    """The one variable name NODE expands, when NODE is an argument that is
-    NOTHING BUT that expansion: `$x`, `${x}`, `"${x[@]}"`. Anything else
-    answers ``None``.
+    """The variable name NODE expands when NODE is only that expansion, else ``None``.
 
-    An expansion inside a larger word is not a flag. In
-    `curl "https://example/$retry/$wide" -o f` both names sit inside a URL, so
-    the request goes to a different address and curl gets no flag at all. The
-    grammar separates the two: a whole-argument expansion is an `expansion` or
-    a `simple_expansion` node, while an embedded one is one child of a `string`
-    or a `concatenation`.
+    In `curl "https://example/$retry" -o f` the name sits inside a URL, so curl
+    gets no flag.
     """
     if node.type == "string":
         inner = [child for child in node.children if child.type != '"']
@@ -294,12 +205,7 @@ def _standalone_expansion_name(node: Node) -> str | None:
 
 
 def _operations(nodes: list[Node]) -> list[list[Node]]:
-    """NODES split at each `--next` (short spelling `-:`).
-
-    curl runs a separate operation for every `--next`. Each one has its own
-    URL, its own output file and its own retry flags, so a widened first
-    download says nothing about the second.
-    """
+    """NODES split at each `--next` (short spelling `-:`)."""
     parts: list[list[Node]] = [[]]
     for node in nodes:
         if unquote(node_text(node)) in _OPERATION_SEPARATORS:
@@ -315,17 +221,9 @@ def _operation_tokens(
     """One operation's words, in the order curl reads them, with a variable
     that carries flags replaced by the words it carries.
 
-    Only an assignment that STARTS before BEFORE_BYTE counts, and the latest
-    such assignment wins. Source order is the approximation here, and it is the
-    conservative one. The real question is dominance: which assignments run
-    before this call, over every branch, loop and function this call can be
-    reached through. This check does not answer that. It asks the weaker
-    question the grammar answers on its own, and the weaker question only ever
-    credits LESS. An assignment written after the call gives the call nothing.
-    The cost is a false positive on a script that assigns the flag below the
-    line that uses it, and `# curl-retry-ok` answers that. A fail-open would
-    not be recoverable, because a clean verdict on an un-retried download is
-    the defect this check exists to report.
+    Only an assignment that starts before BEFORE_BYTE counts, and the latest one
+    wins. Source order credits less than dominance analysis would, so it never
+    fails open.
     """
     tokens: list[Token] = []
     for node in nodes:
@@ -356,10 +254,9 @@ def _operation_arm(
 
 
 def _download_arm(command: Node, carriers: list[Carrier]) -> str | None:
-    """The shape COMMAND is in, or ``None`` when it is clean. Read over the
-    whole word list, not just the command word, because a wrapper can stand in
-    front of curl: `timeout 30 curl -o f url` is still the download this check
-    judges. The first offending operation names the arm."""
+    """The shape COMMAND is in, or ``None`` when it is clean.
+
+    A wrapper can stand in front of curl, as in `timeout 30 curl -o f url`."""
     nodes = word_nodes(command)
     words = [node_text(node) for node in nodes]
     if not words:
@@ -376,9 +273,7 @@ def _download_arm(command: Node, carriers: list[Carrier]) -> str | None:
 
 
 def findings(text: str) -> list[tuple[int, str]]:
-    """The (1-based line, arm) pairs for the file-writing ``curl`` commands in
-    TEXT that no ``# curl-retry-ok`` annotation exempts. One line reports once,
-    under the first arm that claims it."""
+    """The (1-based line, arm) pairs for the unexempted file-writing ``curl`` commands in TEXT."""
     physical = source_lines(text)
     said = shell_comments(text)
     root = parse(text)
@@ -464,10 +359,7 @@ def main(argv: list[str]) -> int:
             "curl must carry its own `--retry`. Drop the flag from your config.",
             file=sys.stderr,
         )
-    # `findings` already says which arm each hit is, so the message is looked
-    # up per HIT. A pass per arm would report nothing for an arm missing from
-    # MESSAGES, and a silent pass over a real defect is what this module exists
-    # to prevent. `MESSAGES[arm]` raises instead.
+    # Look up the message per hit, so an arm missing from MESSAGES raises.
     return run_message_checks(
         args.files,
         lambda text, _path: [(line, MESSAGES[arm]) for line, arm in findings(text)],

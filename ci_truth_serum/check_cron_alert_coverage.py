@@ -61,9 +61,8 @@ from _cts_failure_routing import (  # noqa: E402,I001  # pylint: disable=wrong-i
 from _cts_files import workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_workflow import LineLoader, has_trigger  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
-# The workflow lints anchor discovery at the repo being scanned. pre-commit runs
-# the hook from the consumer repo root, so cwd is that root; tests override these.
-# Composite actions are NOT scanned: only a workflow can carry `on.schedule:`.
+# pre-commit runs the hook from the consumer repo root, and tests override these.
+# Only a workflow can carry `on.schedule:`, so composite actions are not scanned.
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 
@@ -74,15 +73,10 @@ def violations(
     require_alert: bool,
     watched: Collection[str] = (),
 ) -> list[tuple[int, str]]:
-    """(1-based line, message) for every cron-alert-coverage violation in one
-    workflow's source. An empty list means the workflow is either unscheduled or
-    covered.
+    """(1-based line, message) for every cron-alert-coverage violation in one workflow.
 
-    WATCHED is the set of workflow display names the tree's failure notifiers
-    list; a workflow in it is already paged for by the notifier and needs no
-    notification of its own. `main` fills it in from the tree — the default
-    empty set means a caller that passes one workflow in isolation simply gets
-    no credit for that route, never a wrong verdict about the other three.
+    WATCHED holds the workflow names that the tree's failure notifiers list. A
+    workflow in it needs no notification of its own.
     """
     try:
         doc = yaml.load(text, Loader=LineLoader)
@@ -106,8 +100,7 @@ def violations(
     if not unrouted_scheduled(route):
         return []
 
-    # Past this point nothing routes this workflow's failures anywhere. What is
-    # left is to say WHY the notification it does have (if any) does not count.
+    # No route reaches a human. Say why the notification it has, if any, does not count.
     notifiers = notifier_steps(doc, matcher)
 
     blocked = [n for n in notifiers if is_failure_blocked(n)]
@@ -171,11 +164,8 @@ def _schedule_line(text: str) -> int:
 def tree_watched_names(matcher: "re.Pattern[str]") -> set[str]:
     """Every workflow display name the tree's failure notifiers already watch.
 
-    A workflow the notifier pages for needs no notification of its own, so this
-    check must see the same tree check_failure_notifier_coverage does — the two
-    lints reading different inputs is what let them demand opposite things of
-    one workflow. A file the parser rejects is skipped here and reported by
-    `violations` on its own line.
+    This check reads the same tree as check_failure_notifier_coverage, so the two
+    never disagree. `violations` reports a file that the parser rejects.
     """
     docs = []
     for path in workflow_files(WORKFLOWS_DIR):

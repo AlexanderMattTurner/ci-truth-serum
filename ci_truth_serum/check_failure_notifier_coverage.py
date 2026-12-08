@@ -1,72 +1,26 @@
 #!/usr/bin/env python3
 """Keep a failure notifier's workflow_run list covering what nothing else covers.
 
-A failure-notifier workflow listens via `on.workflow_run.workflows:` — a list of
-workflow display NAMES (`name:` values). `workflow_run` has no wildcard, so that
-list is necessarily a generated copy of part of the tree; this lint is the
-round-trip freshness check that makes it a sanctioned derived cache rather than
-hand-maintained duplication. Two halves, each with its own invariant:
+A failure notifier lists workflow display names under `on.workflow_run.workflows:`.
+`workflow_run` has no wildcard, so this lint checks that copied list:
 
-  * FRESHNESS — every listed name must name a workflow that exists. A name no
-    workflow in the tree carries notifies on nothing, wherever it sits.
-  * EXHAUSTIVENESS — every workflow whose failure reaches a human by no other
-    route must be listed. That residual is `_cts_failure_routing.needs_tree_notifier`
-    over the push/schedule workflows: the ones that neither notify themselves,
-    nor surface on a pull request, nor carry a reasoned `# cron-alert: false`.
+- FRESHNESS: every listed name names a workflow that exists.
+- EXHAUSTIVENESS: the list holds each push or schedule workflow with no other route.
 
-The residual is the point. Demanding EVERY push/schedule workflow instead would
-undo the sibling lint's sanctioned opt-out marker, double-page a workflow that
-already alerts on its own, and page on failures a reviewer is already looking at
-on the PR — and a repo whose every failure pages has trained its owner to swipe
-the notifications away. Being listed is deliberately not itself a route (see
-`needs_tree_notifier`): this is the check that decides what the list must hold.
+A workflow has another route when it notifies itself, runs on a pull request, or
+carries `# cron-alert: false` with a reason. A repo can watch more than this set.
+The check finds each notifier by its shape: a `workflow_run` trigger and a
+notification sink. Coverage is the union of all notifier lists. When the check
+finds no notifier, it fails. It flags a required workflow without a `name:`, and on
+a mismatch it prints the correct `workflows:` block. The flags:
 
-Freshness and exhaustiveness are asymmetric on purpose, and the asymmetry is
-load-bearing: a repo may watch MORE than the residual. Listing a workflow that
-also surfaces on a PR, or one that already self-notifies, is a repo's call to
-make — so a listed name is stale only when it matches no workflow at all, never
-merely because it sits outside the required set.
+- `--notifier-pattern REGEX` adds a sink pattern. You can repeat it.
+- `--notifier FILENAME` names the expected notifier in the failure message.
+- `--allow-no-notifier` passes a repo that routes failures nowhere.
+- `--require-alert-priority` asks each call of a local composite action that
+  sets a default `priority:` to pass a value. The default is often the maximum.
 
-The notifier is found by SHAPE, not by filename. A repo calls the file whatever
-it likes (`ci-failure-notify.yaml` in the shared template, but also
-`build-publish-notify.yaml`, `alerts.yaml`), and a check that recognizes only one
-spelling reports success while checking nothing in every repo that chose
-another — the exact failure mode this package exists to catch. Discovery is
-`_cts_failure_routing.is_notifier`: a `workflow_run` trigger plus a named
-notification sink, both halves required. Teach it a house sink with
-`--notifier-pattern REGEX` (repeatable); the flag EXTENDS the built-in patterns
-rather than replacing them.
-
-More than one notifier is allowed: coverage is the UNION of their lists (two
-notifiers may legitimately split the tree), while staleness and duplication are
-judged per file, since a name no workflow carries is dead wherever it sits.
-
-Discovery FAILS CLOSED. When no notifier can be found the check reports a
-failure, never a pass: it verified nothing, and "verified nothing" is exactly how
-a notifier that was deleted, renamed, or never synced from the template goes
-unnoticed. The message names `--notifier FILENAME` (default
-`ci-failure-notify.yaml`, the shared template's spelling) — the expectation to
-state when a repo's notifier is undiscoverable — and distinguishes "that file is
-not there at all" from "that file is there but observes nothing". A repo that
-deliberately routes failures nowhere says so with `--allow-no-notifier`.
-
-`--require-alert-priority` adds a second invariant on the alerts themselves: a
-step invoking a local composite action that DEFAULTS a `priority:` input must
-pass one. Omitting it is not neutral — it inherits whatever urgency the action
-chose, which for an alert action is the maximum, and a repo whose every alert
-arrives at max urgency has trained its owner to swipe them all away. The trigger
-is the invoked action's own declared inputs, never an action name, so a house
-alert composite is covered the day it grows a defaulted `priority`. Cosmetic
-inputs (`tags:`) are deliberately not required: priority is what drives phone
-behaviour, and demanding every optional input would make this noise instead of a
-severity discipline.
-
-A residual workflow without a `name:` field is flagged: GitHub falls back to the
-workflow's file path as its display name, which is what the notifier list would
-then have to carry — add an explicit `name:` instead. On any mismatch the
-corrected `workflows:` YAML block is printed so the fix is copy-paste; it keeps
-the names the repo already watches and adds the ones it must. Globs every
-workflow like the other workflow lints; the passed file list is ignored.
+The check reads every workflow and ignores the file list from pre-commit.
 """
 
 import argparse
@@ -97,30 +51,23 @@ REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
 
-# The filename the shared automation template gives its notifier. It is the
-# EXPECTATION this check falls back to when shape discovery finds nothing — the
-# name to put in the error message, not a filter: a repo whose notifier is called
-# something else is still found by shape. Override with `--notifier`.
+# The notifier filename that the error message names. It is not a filter.
 DEFAULT_NOTIFIER = "ci-failure-notify.yaml"
 
-# The composite-action input whose silent default is a real cost: ntfy priority
-# drives phone behaviour (5 bypasses Do Not Disturb and repeats), so a call site
-# that omits it inherits max urgency without anyone deciding to. `tags:` is left
-# optional on purpose — it is cosmetic, and requiring every optional input would
-# make the check noise rather than a severity discipline.
+# The ntfy priority sets phone behaviour, and 5 bypasses Do Not Disturb. The
+# cosmetic `tags:` input stays optional.
 ALERT_PRIORITY_INPUT = "priority"
 
 
 def has_monitored_trigger(doc: dict) -> bool:
-    """True when the workflow fires on push or schedule (the events the notifier
-    must observe), whatever shape the `on:` value takes."""
+    """True when the workflow fires on push or schedule, in any `on:` shape."""
     return has_trigger(doc, *MONITORED_TRIGGERS)
 
 
 def display_name(path: Path, doc: dict) -> tuple[str, bool]:
-    """(the name GitHub shows for this workflow, whether it is an explicit
-    `name:`). Without one GitHub falls back to the file's repo-relative path,
-    which is then what a notifier list has to carry verbatim."""
+    """(the name GitHub shows for this workflow, whether it is an explicit `name:`).
+
+    Without a `name:`, GitHub shows the repo-relative path of the file."""
     name = doc.get("name")
     if isinstance(name, str) and name:
         return name, True
@@ -128,8 +75,7 @@ def display_name(path: Path, doc: dict) -> tuple[str, bool]:
 
 
 class WorkflowDoc(NamedTuple):
-    """One readable workflow: its path, parsed mapping, and source text (the
-    text rides along because an opt-out marker is a comment the parser drops)."""
+    """One readable workflow: its path, parsed mapping, and source text."""
 
     path: Path
     doc: dict
@@ -137,8 +83,7 @@ class WorkflowDoc(NamedTuple):
 
 
 class StaleEntry(NamedTuple):
-    """One notifier file whose `workflows:` list is out of date: the file,
-    the stale (nonexistent) names it lists, and whether it has duplicates."""
+    """One notifier file with stale names or duplicates in its `workflows:` list."""
 
     path: Path
     stale: list[str]
@@ -148,16 +93,9 @@ class StaleEntry(NamedTuple):
 def residual_names(
     docs: list[WorkflowDoc], matcher: "re.Pattern[str]"
 ) -> tuple[set[str], list[str]]:
-    """(display names the notifier must list, unnamed-workflow warnings) over the
-    monitored workflows in DOCS (the notifiers excluded by the caller).
+    """(display names the notifier must list, unnamed-workflow warnings) over DOCS.
 
-    The residual is every push/schedule workflow whose failure reaches nobody by
-    any other route — `_cts_failure_routing.needs_tree_notifier`. A workflow that
-    self-notifies, surfaces on a pull request, or carries a reasoned
-    `# cron-alert: false` is somebody else's responsibility already, and adding
-    it here would double-page or silently overrule the opt-out. A marker that
-    states no reason is no opt-out, so such a workflow stays in the residual;
-    check_cron_alert_coverage reports the malformed marker itself.
+    A `# cron-alert: false` marker with no reason is not an opt-out.
     """
     names: set[str] = set()
     warnings: list[str] = []
@@ -179,22 +117,16 @@ def residual_names(
 
 
 def corrected_block(names: set[str]) -> str:
-    """The exact `workflows:` YAML block the notifier should carry, sorted so
-    the output is stable and copy-paste ready."""
+    """The sorted `workflows:` YAML block that the notifier should carry."""
     lines = ["    workflows:"] + [f'      - "{name}"' for name in sorted(names)]
     return "\n".join(lines)
 
 
 def load_workflows() -> tuple[list[WorkflowDoc], list[str]]:
     """(path, parsed mapping, source text) for every readable workflow, plus one
-    message per file the parser rejected.
+    message per file that the parser rejected.
 
-    The source text rides along because an opt-out marker is a COMMENT: the
-    parser drops it, and the routing predicate has to read it back off the lines.
-
-    An unparseable workflow is reported rather than raised: it may be the
-    notifier or a workflow the notifier must list, and either way coverage can no
-    longer be verified — which is a finding, not a crash.
+    The source text keeps the opt-out comments that the parser drops.
     """
     docs: list[WorkflowDoc] = []
     errors: list[str] = []
@@ -217,9 +149,7 @@ def load_workflows() -> tuple[list[WorkflowDoc], list[str]]:
 
 
 def local_action_dir(uses: object) -> Path | None:
-    """The `.github/actions/<name>` directory a `uses: ./.github/actions/<name>`
-    step points at, or None when the step calls anything else (a published
-    action, a reusable workflow)."""
+    """The `.github/actions/<name>` directory of a local action step, or None."""
     if not isinstance(uses, str):
         return None
     prefix = "./.github/actions/"
@@ -230,9 +160,7 @@ def local_action_dir(uses: object) -> Path | None:
 
 
 def defaults_an_input(action_dir: Path, input_name: str) -> bool:
-    """True when the composite action in ACTION_DIR declares INPUT_NAME as an
-    OPTIONAL input — i.e. a caller that omits it silently inherits a value the
-    action chose. A required input needs no lint: the caller cannot skip it."""
+    """True when the composite action in ACTION_DIR declares INPUT_NAME as optional."""
     for filename in ("action.yaml", "action.yml"):
         path = action_dir / filename
         if not path.exists():
@@ -250,15 +178,9 @@ def defaults_an_input(action_dir: Path, input_name: str) -> bool:
 
 
 def unprioritized_alert_steps(doc: dict) -> list[tuple[int, str]]:
-    """(line, step label) for every step invoking a local composite action that
-    DEFAULTS `priority:` without the step stating one.
+    """(line, step label) for every local composite call that omits a defaulted `priority:`.
 
-    Omitting it is not neutral: the call site inherits whatever urgency the
-    action picked, which for an alert action is the maximum. A repo where every
-    alert arrives at max urgency has trained its owner to swipe them all away, so
-    the one that mattered is the one that gets ignored. Discovery is by the
-    action's declared inputs, never by action name, so a house alert composite is
-    covered the day it grows a defaulted `priority`.
+    The check reads the declared inputs of the action, never its name.
     """
     jobs = doc.get("jobs")
     if not isinstance(jobs, dict):
@@ -312,11 +234,8 @@ def check_repo(
 
     notifiers = [(path, doc) for path, doc, _ in docs if is_notifier(doc, matcher)]
     if not notifiers:
-        # Fail CLOSED: this is the refusal that stops the check reporting a green
-        # it did not earn. It verified nothing here, because the thing it verifies
-        # is absent — and "absent" is exactly how a notifier gets deleted, renamed,
-        # or never synced without anyone noticing. `--allow-no-notifier` is the one
-        # way to a pass, and it is a stated decision rather than a silent one.
+        # Fail closed: with no notifier, the check verified nothing. This refusal
+        # catches a notifier that was deleted or renamed.
         if allow_no_notifier:
             return found
         detail = (
@@ -345,9 +264,7 @@ def check_repo(
         matcher,
     )
     found += [f"::error::{w}" for w in warnings]
-    # Staleness is judged against EVERY workflow in the tree, notifiers included,
-    # not against the residual: a repo may deliberately watch more than the
-    # minimum, so a listed name is dead only when it names no workflow at all.
+    # A listed name is stale only when it names no workflow in the tree.
     real = {display_name(path, doc)[0] for path, doc, _ in docs}
 
     covered: set[str] = set()
@@ -368,9 +285,7 @@ def check_repo(
             stale_by_file.append(StaleEntry(path, stale, duplicated))
 
     missing = sorted(required - covered)
-    # What the list should hold: everything it already watches that really
-    # exists, plus whatever the residual says is still unwatched. Dropping the
-    # extras a repo chose to watch is not this check's call to make.
+    # The list keeps every name that exists and adds each missing name.
     suggested = (covered & real) | required
 
     for path, stale, duplicated in stale_by_file:

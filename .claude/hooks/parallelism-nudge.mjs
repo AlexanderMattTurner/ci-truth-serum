@@ -1,21 +1,13 @@
 #!/usr/bin/env node
 /**
- * PostToolUse advisory: measure, from the session transcript, whether the
- * current user-turn is actually using parallel execution — sub-agent
- * delegation (Task/Agent/Workflow) or same-message tool-call batches — and
- * splice in a one-time nudge with the concrete numbers when a long
- * fully-serial streak is detected. This is the deterministic enforcement arm
- * of CLAUDE.md's parallelism rule: prose is ignorable, a mid-turn count of
- * "31 serial tool calls, 0 delegations" is not.
+ * PostToolUse advisory: measure from the transcript whether the current user-turn runs in
+ * parallel, by sub-agent delegation (Task/Agent/Workflow) or by same-message tool batches.
+ * After a long fully-serial streak, it adds a one-time nudge with the real numbers. This
+ * enforces CLAUDE.md's parallelism rule: "31 serial tool calls, 0 delegations" is hard to ignore.
  *
- * Non-blocking by design (additionalContext, never a block): serial work can
- * be legitimate (a chain of dependent edits), so this is friction, not a
- * wall. It fails OPEN — any internal error lets the tool result through
- * untouched — and nudges at most once per user-turn segment (a /tmp sentinel
- * keyed on session + segment), so a long turn is not re-narrated per call.
- *
- * Dependency-free on purpose: the template ships no node_modules, so the hook
- * must run on a bare `node` from a fresh clone.
+ * It never blocks, because serial work can be legitimate. It fails OPEN, and nudges at most
+ * once per user-turn segment, by a /tmp sentinel. The template ships no node_modules, so the
+ * hook has no dependencies.
  */
 import { createHash } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
@@ -27,10 +19,8 @@ import { isMain, readTranscriptTail } from "./lib-hook-io.mjs";
  * short dependent chain (read -> edit -> test) never trips it. */
 export const SERIAL_TOOL_TURN_THRESHOLD = 15;
 
-/** Cross-turn cadence: after this many consecutive user-turns with NO sub-agent
- * delegation anywhere, re-ask whether the remaining work is delegable — the
- * complement to the within-turn serial streak, catching a long run that stays
- * serial across turns even when no single turn crosses the streak threshold. */
+/** Cross-turn cadence: after this many user-turns in a row with NO delegation, ask again
+ * whether the remaining work is delegable. It catches a serial run across many short turns. */
 export const TURN_CADENCE_THRESHOLD = 8;
 
 /** Tools whose use IS parallel delegation — any one of them in the current
@@ -57,13 +47,9 @@ function toolUsesOf(entry) {
 }
 
 /**
- * Parallelism stats for the transcript's CURRENT user-turn segment (all
- * main-thread entries after the last real user prompt). One API message is
- * written to the transcript as one line per content block, all sharing
- * `message.id` — so a tool "turn" is a distinct assistant message id, and its
- * batch size is the number of tool_use blocks across its lines. Sidechain
- * (sub-agent) lines are excluded: they must not count as the main thread's own
- * serial work. Malformed lines are skipped, never fatal.
+ * Parallelism stats for the CURRENT user-turn segment, after the last real user prompt.
+ * One API message is one transcript line per content block, with a shared `message.id`,
+ * so a tool "turn" is one message id. Sidechain lines and malformed lines do not count.
  * @param {string} jsonlText transcript tail, JSONL
  * @returns {{
  *   toolTurns: number, totalCalls: number, batchedTurns: number,
@@ -175,13 +161,8 @@ export function cadenceNudgeMessage(turnsSinceDelegation) {
 }
 
 /**
- * The nudge text for `stats` when one is warranted, else null. The within-turn
- * serial streak takes precedence over the cross-turn cadence when both fire (its
- * concrete per-turn counts are the more actionable signal):
- *   - serial: this segment has ZERO delegations and crossed the serial
- *     tool-turn threshold.
- *   - cadence: a positive multiple of TURN_CADENCE_THRESHOLD whole turns has
- *     elapsed since the last delegation.
+ * The nudge text for `stats`, or null. The serial streak (ZERO delegations, at the serial
+ * threshold) has more actionable counts, so it wins over the cadence nudge.
  * @param {ReturnType<typeof analyzeParallelism>} stats
  * @returns {string | null}
  */
@@ -213,8 +194,7 @@ export function nudgeSentinel(sessionId, segmentKey, dir) {
 }
 
 /**
- * Decide the hook response for one raw PostToolUse payload: the
- * hookSpecificOutput body carrying the nudge, or null for silence.
+ * The hook response for one PostToolUse payload: the nudge body, or null for silence.
  * @param {any} payload parsed hook stdin JSON
  * @param {{
  *   readTranscript: (path: string) => string,

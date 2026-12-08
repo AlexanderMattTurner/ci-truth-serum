@@ -58,20 +58,15 @@ def _concurrency_line(text: str) -> int:
 
 
 def _opted_out(text: str) -> bool:
-    """True only when the opt-out token appears inside an actual `#` comment, not
-    anywhere in the byte stream — a `group: "<token>"` string value must not
-    silently disable the lint (that would be a fail-open)."""
+    """True only when the opt-out token sits in a real `#` comment."""
     return opted_out(text, OPT_OUT)
 
 
 def _is_cancellable(value: object) -> bool:
     """True if a `cancel-in-progress` value can evaluate to cancel-on-supersede.
 
-    PyYAML parses `true`/`false` as bools and an expression such as
-    `${{ github.event_name == 'pull_request' }}` as a string. Absent (None) means
-    the field defaults to false. Any non-`false` value — `true` or an expression
-    that could be true at runtime — is treated as cancellable, so an expression is
-    conservatively flagged rather than assumed safe."""
+    An absent field (None) defaults to false. An expression string can be true at
+    runtime, so it counts as cancellable."""
     if value is None or value is False:
         return False
     if value is True:
@@ -82,13 +77,10 @@ def _is_cancellable(value: object) -> bool:
 def check_file(
     path: Path, names: frozenset[str] = frozenset()
 ) -> tuple[int | None, str] | None:
-    """Return (line, message) if PATH declares a required check (a
-    `# required-check: true` marker, or a Mergify check in NAMES) and carries a workflow-level concurrency
-    group that is both static (no per-ref key) and cancellable.
+    """Return (line, message) if PATH declares a required check and has a static,
+    cancellable workflow-level group. NAMES holds the Mergify check names.
 
-    A file that cannot be parsed as YAML is itself reported as a violation
-    (line ``None``) rather than silently passed as clean — matching the sibling
-    workflow lints (check_static_concurrency &c.)."""
+    A file that is not valid YAML is a violation with line ``None``."""
     text = path.read_text(encoding="utf-8")
     try:
         doc = safe_load(text)
@@ -115,7 +107,7 @@ def check_file(
     if not _is_cancellable(conc.get("cancel-in-progress")):
         return None  # not cancel-on-supersede — nothing tears down the reporter
 
-    # Only a workflow that actually declares a required check can be stranded.
+    # Only a workflow that declares a required check can be stranded.
     jobs = doc.get("jobs")
     if not isinstance(jobs, dict) or not gating_jobs(_job_blocks(text), jobs, names):
         return None

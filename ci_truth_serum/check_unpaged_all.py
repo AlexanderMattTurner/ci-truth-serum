@@ -1,53 +1,25 @@
 #!/usr/bin/env python3
 """Ban an all-shaped verdict over one unpaged page of a GitHub listing.
 
-PROBLEM CLASS — GitHub answers a listing endpoint with an envelope,
+A listing endpoint answers with an envelope such as
 ``{"total_count": 137, "jobs": [ … ]}``, and one page holds at most 100 rows.
-Code that asks "did EVERY job pass?" of that page reads a run with more rows as
-a pass, because the rows that failed are on page two. The verdict is a green
-that nobody earned, and no check anywhere goes red.
+"Did EVERY job pass?" over that page reads a failure on page two as a pass. A
+decide step once took a commit as verified from 100 of its 137 jobs.
 
-One worked case. A pull request's decide step picked a memo base from the newest
-commit whose jobs all concluded ``success``. The run it read had 137 jobs, the
-answer carried 100, and every one of those 100 had passed. The step took that
-commit as verified, so the expensive checks did not run again on the later
-commits — a skipped check that reads on the pull request as an inherited green.
-A second site made the same read one week later.
+The check fires on a FILE that holds all four of these:
 
-The lint fires on a scope that holds all four of:
+  1. a GitHub API read (``api.github.com``, ``/repos/…``, ``gh api``,
+     ``octokit``, ``github_request``) in code;
+  2. a read of a listing envelope key (``jobs``, ``check_runs``, …);
+  3. an all-shaped verdict: ``all(…)``, ``not any(…)``, ``.every(…)``,
+     ``!….some(…)``;
+  4. no paging evidence: ``total_count``, ``--paginate``, a ``page`` walk, a
+     ``link`` header, a ``paginate`` or ``pages`` call, or a ``while`` loop.
 
-  * a GitHub API read — an ``api.github.com`` or ``/repos/…`` path, ``gh api``,
-    ``octokit``, or a call this pack names (``github_request``);
-  * a read of a listing envelope key (``jobs``, ``check_runs``, …);
-  * an all-shaped verdict over it — ``all(…)``, ``not any(…)``, ``.every(…)``,
-    ``!….some(…)``;
-  * no evidence of paging.
-
-Paging evidence is generous by design, because a false finding here costs a
-reader more than a missed one: a mention of ``total_count``, ``--paginate``, a
-``per_page``-and-``page`` walk, a ``link`` header, a call whose name carries
-``paginate`` or ``pages``, or any loop in the scope. A ``per_page=100`` alone is
-not paging — it is the parameter that makes the truncated answer look complete.
-
-The scope is the FILE, and the four signals need not share a function. The
-defect this lint was written from is split across two: one function fetches the
-page, a second takes the list as an argument and reduces it, and neither one
-holds all four signals. Containment therefore stands in for data flow, so a file
-that reads the API, names a listing key and reduces some list with ``all`` is
-judged even when a reader can see the two lists are different. That is the one
-approximation here, and it is why the opt-out takes a reason.
-
-Each language is read through its own grammar (``_cts_py_ast``, ``_cts_js_ast``). A text
-scan would count a key inside a string literal or a comment as a read, and an
-opt-out spelled inside a string would disarm the lint that reads it.
-
-Shell is not scanned. There the same defect spans two statements — ``gh api``
-captures a document, and a later ``jq`` call reduces it — which is a data-flow
-question rather than a structural one, so this lint would answer it by guess.
-
-A site that must reduce one page opts out with a same-line or
-preceding-line ``# allow-unpaged-all: <reason>`` (``// allow-unpaged-all:`` in
-JavaScript). Invoked by pre-commit with the staged Python and JavaScript paths.
+The signals need not share a function, so the check can flag two unrelated
+lists. Python and JavaScript are read through their grammars, and shell is not
+scanned. Opt out with ``# allow-unpaged-all: <reason>`` (``//`` in JavaScript)
+on the line or the line above.
 """
 
 import ast
@@ -57,8 +29,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-# `iter_nodes` walks any tree-sitter tree, whichever grammar built it — the same
-# reason `check_replacement_expansion` reaches into `_cts_bash_ast` for it.
+# `iter_nodes` walks any tree-sitter tree, whichever grammar built it.
 from _cts_bash_ast import iter_nodes  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_js_ast import parse  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import run_file_cli, run_source_checks  # noqa: E402,I001  # pylint: disable=wrong-import-position
@@ -74,8 +45,7 @@ MESSAGE = (
     f"`total_count`, or annotate `# {OPT_OUT}: <reason>`"
 )
 
-# The keys GitHub answers a `total_count` envelope under. Each one is the array
-# a caller reduces, and each one is truncated to the page size.
+# The keys of a `total_count` envelope's array, which one page truncates.
 ENVELOPE_KEYS = frozenset(
     {
         "artifacts",
@@ -87,9 +57,8 @@ ENVELOPE_KEYS = frozenset(
     }
 )
 
-# A name or string anywhere in the scope that shows the author knows the answer
-# arrives in pages. `per_page` is absent on purpose: it sets the page size and
-# leaves the truncation exactly where it was.
+# Words that show the author knows the answer arrives in pages. `per_page` only
+# sets the page size.
 PAGING_EVIDENCE = (
     "total_count",
     "paged",
@@ -104,10 +73,7 @@ PAGING_EVIDENCE = (
     "link",
 )
 
-# The scope must also SHOW a GitHub API read. Without this, `jobs` matched every
-# test that walks a workflow YAML document, whose top-level key is also `jobs`:
-# that shape was all 17 findings of the first dogfood run over this repo and
-# agent-glovebox, and none of them touched the API.
+# The words of a GitHub API read. A workflow document also has a `jobs` key.
 API_EVIDENCE = (
     "api.github.com",
     "repos/",
@@ -120,9 +86,7 @@ API_EVIDENCE = (
 )
 
 _PY_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.Module)
-# Only a `while` counts as a pager's loop. A `for` is what the caller writes to
-# walk the ONE page it already holds, so counting it would excuse every finding
-# this lint exists to make.
+# Only a `while` counts as a pager's loop. A `for` walks the page it holds.
 _PY_LOOPS = (ast.While,)
 _JS_FUNCTIONS = frozenset(
     {
@@ -157,10 +121,7 @@ def _mentions(words: set[str], evidence: tuple[str, ...]) -> bool:
 
 
 def _py_reduction(node: ast.AST, constants: frozenset[str]) -> bool:
-    """True when NODE asks one question of a WHOLE list. `any` counts beside
-    `all`: "did any job fail?" over one page misses the failures on page two,
-    which is the same wrong answer in the other direction. A reduction that walks
-    only literal collections reads no listing, so it is not one."""
+    """True when NODE is `all` or `any` over a list that is not a literal."""
     if not (isinstance(node, ast.Call) and name_of(node.func) in ("all", "any")):
         return False
     return not (node.args and _py_walks_literals(node.args[0], constants))
@@ -189,9 +150,8 @@ def _py_walks_literals(node: ast.AST, constants: frozenset[str]) -> bool:
 
 
 def _py_constants(tree: ast.Module) -> frozenset[str]:
-    """The names a top-level assignment binds to a literal collection, and that
-    nothing else touches: every other mention is an `all`/`any` walking it. A
-    mutation, a rebinding, a parameter or a pass to a call is such a mention."""
+    """The names a top-level assignment binds to a literal collection, which
+    only an `all`/`any` mentions elsewhere."""
     walked = {
         id(each)
         for node in walk(tree)
@@ -238,13 +198,8 @@ class PyWords(NamedTuple):
 
 def _py_words(tree: ast.Module) -> PyWords:
     """Every name, attribute, keyword and string literal in TREE, plus whether
-    TREE holds a `while` loop, as (code words, docstring words, loop).
-
-    The two sets are read for different questions. An API read is CODE, so a
-    module that names `api.github.com` only in its own header made no read — one
-    such file was a finding over agent-glovebox's 1751 files. Paging evidence
-    reads both, because a docstring that explains the paging is still an author
-    who knew, and this lint would rather miss than shout."""
+    TREE holds a `while` loop, as (code words, docstring words, loop). An API
+    read counts only in code, and paging evidence counts in both."""
     code: set[str] = set()
     prose: set[str] = set()
     has_loop = False
@@ -322,9 +277,8 @@ def _js_receiver(node):
 
 
 def _js_constants(root) -> frozenset[str]:
-    """The names a top-level `const` binds to a literal array, and that nothing
-    else touches: every other mention is a `.every`/`.some` receiver. A `.push`,
-    a parameter or a pass to a call is such a mention."""
+    """The names a top-level `const` binds to a literal array, which only a
+    `.every`/`.some` receiver mentions elsewhere."""
     walked = {
         receiver.id
         for node in iter_nodes(root, "call_expression")

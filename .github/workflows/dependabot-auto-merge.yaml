@@ -1,18 +1,14 @@
 name: Dependabot Auto-Merge
 
-# Arms auto-merge on every Dependabot PR, a major version bump included.
-# Auto-merge only sets a flag, so a bump that breaks a required check stays
-# open. That gate is only as wide as the PR checks: an action that only a
-# scheduled or post-merge workflow runs is never exercised by them, so a major
-# bump of one merges green and its breakage surfaces afterwards through
-# ci-failure-notify.yaml.
+# Arms auto-merge on every Dependabot PR, a major version bump included. Auto-merge only sets
+# a flag, so a bump that breaks a required check stays open. The PR checks never run an
+# action that only a scheduled or post-merge workflow uses. A major bump of such an action
+# merges green, and ci-failure-notify.yaml reports its breakage afterwards.
 
 on:
   pull_request:
-    # `opened` only, deliberately. The merge-conflict resolver runs
-    # `gh pr merge --disable-auto` when a resolution drops an edit or goes
-    # unread, and its push emits `synchronize` — re-arming there would defeat
-    # that hold. Auto-merge survives a later push, so one arm is enough.
+    # No `synchronize`, on purpose. The merge-conflict resolver runs `gh pr merge
+    # --disable-auto` to hold a PR, and its push emits `synchronize`. Auto-merge survives a push.
     types:
       - opened
       - reopened
@@ -29,12 +25,9 @@ jobs:
   auto-merge:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # Gate on the PR author from the event payload. We deliberately do NOT add
-    # a `github.actor == 'dependabot[bot]'` clause to also pin the pusher: the
-    # zizmor `bot-conditions` audit flags github.actor as a spoofable actor
-    # context (a HIGH finding). A collaborator pushing onto a dependabot branch
-    # is already contained by branch protection — auto-merge only sets the flag,
-    # so the pushed commit must still pass every required check before it merges.
+    # Gate on the PR author from the event payload. A `github.actor` clause would be a zizmor
+    # `bot-conditions` HIGH finding (a spoofable actor context). Branch protection contains a
+    # collaborator push onto a dependabot branch: every required check must still pass.
     if: github.event.pull_request.user.login == 'dependabot[bot]'
     steps:
       - name: Arm auto-merge

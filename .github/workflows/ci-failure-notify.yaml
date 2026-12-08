@@ -1,27 +1,15 @@
 name: CI failure notify
 
-# Post-merge (push-to-main) and scheduled workflow failures emit no PR webhook,
-# so they rot unnoticed — releases have silently stopped for weeks downstream.
-# This workflow converts such a failure into an open issue (label: ci-failure),
-# deduplicated per workflow name: repeat failures comment on the existing issue.
-#
-# `workflow_run` has no wildcard, so `workflows:` below must name every
-# workflow in this repo with a `push:` or `schedule:` trigger (matched by the
-# workflow's `name:`). A ci-truth-serum hook (check-failure-notifier-coverage)
-# keeps this list in sync with the tree. Binding is by NAME, not filename: a
-# repo that keeps its own release workflow instead of the template's
-# auto-version.yaml must give it the name listed here or add its own.
-# The dangerous-triggers finding targets workflows that check out or execute
-# the triggering ref's code with write credentials; this one checks out only
-# the default branch (credential-less) and gates on default-branch runs.
+# Push and schedule failures emit no PR webhook, so this workflow files each one as a ci-failure
+# issue, one per workflow name. `workflow_run` has no wildcard, so `workflows:` lists every push or
+# schedule workflow by its `name:`, and check-failure-notifier-coverage keeps that list in sync.
+# A downstream release workflow must use a listed name. zizmor dangerous-triggers: the job checks
+# out only the default branch, with no credentials, and acts only on default-branch runs.
 on: # zizmor: ignore[dangerous-triggers]
   workflow_run:
     types: [completed]
-    # The head branch of the run that triggered this one. The job below already
-    # acts only on default-branch runs, so this filter states the same rule one
-    # step earlier: without it GitHub creates a run here for every completion on
-    # every branch, and the gate discards it after the run exists — see
-    # check-workflow-run-branch-filter.
+    # The job acts only on default-branch runs. This filter applies the same rule earlier, so
+    # GitHub creates no run here for other branches (see check-workflow-run-branch-filter).
     branches: [main, master]
     workflows:
       - Auto-resolve merge conflicts
@@ -47,9 +35,8 @@ on: # zizmor: ignore[dangerous-triggers]
       - Tag release (post-merge)
 
 concurrency:
-  # Keyed per triggering workflow so failures of different workflows never
-  # queue behind each other; never cancel — a dropped notification defeats
-  # the whole point.
+  # Keyed per triggering workflow, so failures of different workflows never queue together.
+  # It never cancels, because a dropped notification defeats the workflow.
   group: ${{ github.workflow }}-${{ github.event.workflow_run.name }}
   cancel-in-progress: false
 
@@ -59,11 +46,8 @@ permissions:
 jobs:
   notify:
     name: File or update ci-failure issue
-    # PR-triggered failures are already visible on the PR; only failures of
-    # push/schedule runs on the default branch go unnoticed. The conclusion set
-    # is the whole terminal-red set check-conclusion-coverage declares:
-    # `cancelled` and `skipped` are not failures, but `timed_out`,
-    # `startup_failure` and `action_required` are.
+    # A PR-triggered failure already shows on its PR. The conclusion set is the terminal-red set
+    # that check-conclusion-coverage declares: `cancelled` and `skipped` are not failures.
     if: >-
       contains(fromJSON('["failure","timed_out","startup_failure","action_required"]'),
       github.event.workflow_run.conclusion) &&

@@ -1,38 +1,20 @@
 #!/usr/bin/env python3
-"""
-Forbid a static workflow-level concurrency lock on a required-check workflow.
+"""Forbid a static workflow-level concurrency lock on a required-check workflow.
 
-A workflow-level `concurrency.group` with no per-ref/per-PR key (no `github.ref`,
-`github.head_ref`, …) serializes *every* ref through one slot. GitHub keeps at
-most one running + one pending run per group and cancels the older *pending* run
-wholesale when a newer one arrives — that cancelled run starts **zero** jobs, so
-an `always()` reporter never executes and the required status check it backs
-hangs at "Expected — Waiting for status to be reported" forever. The existing
-always()-reporter guard cannot catch this: the cancellation happens at the
-concurrency-queue stage, before any job initializes. GitHub reads the scalar
-shorthand `concurrency: <expr>` as that group, so the lint judges it the same way.
+GitHub keeps one running and one pending run per concurrency group. A newer run
+cancels the pending one before any job starts. So an `always()` reporter never
+runs, and the required check waits forever. The scalar `concurrency: <expr>`
+is a group too.
 
-A key in the group is not the same as a key with a value in it, so the lint asks
-whether the key holds a distinct value on each event the workflow declares.
-GitHub leaves `github.head_ref` empty off a pull-request event. GitHub sets
-`github.ref` to the default branch on an event that carries no ref of its own,
-such as `workflow_run`, `issue_comment`, or `schedule`. The house group
-`${{ github.workflow }}-${{ github.head_ref || github.ref }}` therefore names
-the PR branch on a pull-request run, and one fixed string on every
-`workflow_run` run of the same workflow. The lint reports that group as static
-and names the event that flattens it.
+The group key must hold a distinct value on each declared event. Off a pull
+request, `github.head_ref` is empty. On an event with no ref of its own, such as
+`workflow_run`, `github.ref` is the default branch. So
+`${{ github.head_ref || github.ref }}` is static on `workflow_run`.
 
-A workflow "backs a required check" here when it has a decide gate plus one of
-the two shapes that fail closed on a broken gate: an `always()` reporter, or a
-fail-closed twin (`if: always() && needs.<gate>.result != 'success'`), whose
-gated work jobs post the required check runs. A cancelled pending run starts
-zero jobs, so neither shape ever reports and the check hangs either way. When
-global serialization is genuinely needed (e.g. a shared volume), put the
-`concurrency:` block on the expensive **job** instead: the run always starts,
-every job executes, and a superseded run surfaces as a definitive red.
-
-Opt out with "# static-concurrency-ok" for a serialized workflow that is
-deliberately never a required check.
+The check reads a workflow as a required check when it has a decide gate and an
+`always()` reporter or a fail-closed twin. Put a needed lock on the expensive
+job. Opt out with "# static-concurrency-ok" for a workflow that is never a
+required check.
 """
 
 import sys
@@ -62,11 +44,8 @@ WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 
 def check_file(path: Path) -> tuple[int | None, str] | None:
     """Return (line, message) if the workflow has a static workflow-level lock
-    on a required-check shape (a decide gate plus a reporter or a twin).
-
-    A file that cannot be parsed as YAML is itself reported as a violation
-    (line ``None``) rather than silently passed as clean — matching the sibling
-    workflow lints (check_workflow_pipefail &c.)."""
+    on a required-check shape. A file that PyYAML cannot parse is a finding at
+    line ``None``."""
     text = path.read_text(encoding="utf-8")
     try:
         doc = safe_load(text)

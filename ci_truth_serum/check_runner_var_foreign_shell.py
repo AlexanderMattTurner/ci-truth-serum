@@ -1,68 +1,16 @@
 #!/usr/bin/env python3
 """Ban a runner variable in a step whose shell GitHub does not set up.
 
-A GitHub Actions step talks to the runner through four FILES, not through
-memory. The runner makes each file, puts its path in an environment variable,
-and reads the file back after the step ends:
+`GITHUB_OUTPUT`, `GITHUB_ENV`, `GITHUB_PATH` and `GITHUB_STEP_SUMMARY` name files
+that the runner reads after the step. A foreign `shell:` can run the script
+elsewhere (`docker run … {0}`). The write then reaches no such file, the output
+is empty, and a later `if:` skips a job that GitHub counts as satisfied.
 
-  * `GITHUB_OUTPUT` — the step's outputs, which `steps.<id>.outputs.<name>` reads
-  * `GITHUB_ENV` — environment variables for the LATER steps of the same job
-  * `GITHUB_PATH` — directories the runner prepends to `$PATH` for later steps
-  * `GITHUB_STEP_SUMMARY` — the Markdown the run's summary page shows
+Opt out with `# allow-runner-var-foreign-shell: <reason>` in a YAML comment above
+or inside the step. A marker inside the script never counts.
 
-GitHub sets up six shells: `bash`, `sh`, `pwsh`, `powershell`, `python`, and
-`cmd`. It starts each one on the runner itself, so the four paths above name
-files that shell can open. Any other `shell:` value is a program the author
-chose, and this pack calls it a foreign shell. A foreign shell often runs the
-script somewhere else: `shell: docker run --rm -v … {0}` runs it in a
-container, and a remote-execution wrapper runs it on another machine. The
-environment variable still arrives, because a child process inherits it, but
-the PATH it holds belongs to the runner's filesystem. In the container that
-path is absent or points at a different file.
-
-The failure is silent, which is why this is a Tier 1 honesty check. Take a step
-that appends `result=ok` to `$GITHUB_OUTPUT` inside a container. The append
-succeeds against a file in the container, the step exits 0, and the check run
-is green. The runner then reads its OWN empty file, so `steps.build.outputs.result`
-is the empty string. A later `if: steps.build.outputs.result == 'ok'` is false,
-that job skips, and GitHub counts a skipped required check as satisfied. The
-whole pull request reports green with the guarded work never run, and no log
-line anywhere names the container as the cause.
-
-The remedies, in the order to prefer them:
-
-1. Move the write into a step that uses a shell GitHub sets up. Let the foreign
-   shell print the value, capture it, and write it from `bash`.
-2. Pass the value out of the foreign environment yourself, for example through a
-   bind-mounted file, then write the runner variable outside.
-3. Annotate the step with `# allow-runner-var-foreign-shell: <reason>` when the
-   foreign shell demonstrably runs on the runner's own filesystem, as
-   `shell: node {0}` does.
-
-WHERE THE OPT-OUT GOES. In a YAML comment, above the step or on a comment line
-inside it — never in the `run:` script. The script is a YAML string value, and a
-foreign language gives this check no grammar to tell that language's comments
-from its data. Honouring the marker anywhere in the script text would let
-`console.log("// allow-runner-var-foreign-shell: …")` turn the check off, which
-is a fail-open. `yaml_marker_comments` keeps only a real YAML comment and a
-comment in a bash script, and a flagged step's script is never bash.
-
-WHY THIS PARSES YAML BUT SCANS THE SCRIPT AS TEXT. The two questions have
-different answers. "What is this step's shell?" is structural — a `shell:` key
-in a comment is not a shell, and a step's own `shell:` beats the job's
-`defaults.run.shell`, which beats the workflow's — so PyYAML answers it. "Does
-this script name `GITHUB_OUTPUT`?" is a question about text in an UNKNOWN
-language: the script under a foreign shell may be Perl, Ruby, a Dockerfile
-`RUN` body, or anything else, so there is no grammar to pick. That is the
-carve-out `.claude/rules/shell-lint-parsing.md` names, and the name is the same
-literal string in every language.
-
-Known blind spots, both false-negative: a `shell:` value that holds a `${{ }}`
-expression is computed, so this cannot read it and skips the step; and a step
-that reaches a runner variable through a script FILE it calls is not followed
-into that file.
-
-Globs every workflow and composite action; the passed file list is ignored.
+The script may be in any language, so the check scans its text. It skips a
+`${{ }}` shell and script files, and ignores the passed file list.
 """
 
 import re
@@ -93,32 +41,20 @@ ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
 
 ALLOW = "allow-runner-var-foreign-shell"
 
-# The six shells GitHub itself sets up, by the keyword a `shell:` names. A custom
-# template that re-invokes one of them with different flags (`bash -e {0}`) still
-# runs THAT interpreter on the runner, so it is judged by its first word.
-# `python3` is here for the template form; it is not a keyword GitHub accepts.
+# The shells GitHub sets up. A template (`bash -e {0}`) is judged by its first
+# word, so `python3` is here for the template form.
 NATIVE_SHELLS = frozenset(
     {"bash", "sh", "pwsh", "powershell", "python", "python3", "cmd"}
 )
 
 # The four files the runner writes for a step and reads back after it.
 RUNNER_VARS = ("GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_STEP_SUMMARY")
-# Matched without regard to case. A Windows runner looks an environment variable
-# up case-insensitively, and so do the runtimes a foreign shell starts there, so
-# `$ENV{github_output}` in Perl on Windows reads the same file as the capitals do.
+# Matched without regard to case, as a Windows runner looks the variables up.
 _RUNNER_VAR_RE = re.compile(rf"\b(?:{'|'.join(RUNNER_VARS)})\b", re.IGNORECASE)
 
 
 def is_foreign_shell(shell: str | None) -> bool:
-    """True when GitHub does not set this shell up, so it may run off the runner.
-
-    False in the three cases this check must not flag. An unset or empty shell is
-    the job's default (`bash` on Linux and macOS, `pwsh` on Windows). A custom
-    template is judged by its first word, because that word names the program the
-    runner starts, so `bash -e {0}` is still bash. And a `${{ }}` expression in
-    that first word hides the program, which this check reads as unknown rather
-    than as foreign.
-    """
+    """True when GitHub does not set this shell up. A `${{ }}` is unknown."""
     if shell is None:
         return False
     program = shell_program(shell)
@@ -126,11 +62,7 @@ def is_foreign_shell(shell: str | None) -> bool:
 
 
 def runner_vars(script: str) -> list[str]:
-    """Every runner variable SCRIPT names, in first-appearance order, once each.
-
-    Reported by its canonical capitals whatever case the script spells, so one
-    variable named twice in two spellings is one entry.
-    """
+    """Every runner variable SCRIPT names, once each, in capitals."""
     seen: list[str] = []
     for match in _RUNNER_VAR_RE.finditer(script):
         name = match.group().upper()
@@ -141,12 +73,7 @@ def runner_vars(script: str) -> list[str]:
 
 class Container(NamedTuple):
     """One block that holds steps: a job, or a composite action's `runs:` block.
-
-    NAME is the key `_job_blocks` uses, so a step's opt-out window can be bounded
-    by its OWN job's block. A composite action's `runs:` block is not a job and
-    has no such entry, so it takes the file as its bound. LABEL is what a finding
-    calls the block, and MAPPING holds the steps.
-    """
+    NAME is the `_job_blocks` key that bounds a step's opt-out window."""
 
     name: str
     label: str
@@ -180,12 +107,7 @@ def _message(location: str, shell: str, names: list[str]) -> str:
 
 
 def analyze(doc: object, text: str) -> list[tuple[int, str]]:
-    """Every violation in one parsed document, as (step's 1-based line, message).
-
-    TEXT is the file's own source. The opt-out lookup reads it through
-    `yaml_marker_comments`, which gives back nothing from a script that is not
-    bash, so on a flagged step only a real YAML comment suppresses a finding.
-    """
+    """Every violation in one parsed document, as (step's 1-based line, message)."""
     if not isinstance(doc, dict):
         return []
     lines = source_lines(text)
@@ -198,9 +120,7 @@ def analyze(doc: object, text: str) -> list[tuple[int, str]]:
         steps = step_mappings(container)
         if not steps:
             continue
-        # Bound each step's opt-out window by its OWN job's block. A window that
-        # ran to the next job's first step would swallow that job's header, so an
-        # opt-out written there would suppress this job's last step.
+        # Bound each step's opt-out window by its OWN job's block.
         ends = step_span_ends(steps, container_block_end(blocks, name, last_line))
         for step in steps:
             script = step.get("run")
@@ -228,12 +148,8 @@ def analyze(doc: object, text: str) -> list[tuple[int, str]]:
 
 
 def violations(text: str) -> list[tuple[int, str]]:
-    """(1-based line, message) for every violation in one workflow's TEXT.
-
-    A file this cannot parse as YAML is itself reported rather than passed as
-    clean: "no findings" on a document nobody read is the false green this pack
-    exists to refuse.
-    """
+    """(1-based line, message) for every violation in one workflow's TEXT. A
+    file that PyYAML cannot parse is a finding."""
     try:
         doc = yaml.load(text, Loader=LineLoader)
     except yaml.YAMLError as err:

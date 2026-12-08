@@ -4,10 +4,8 @@
 Named groups (?P<name>...) are required; non-capturing groups (?:...) are fine.
 Skips f-strings and other non-literal patterns it can't statically evaluate.
 
-Resolves how the file reaches ``re`` before matching call targets, so an aliased
-import can't smuggle an unnamed group past the check: ``import re as x`` (``x.compile``)
-and ``from re import compile`` (a bare ``compile(...)``) are inspected too. That
-resolver lives in ``_cts_py_ast``, shared with every other lint that matches ``re.*``.
+``_cts_py_ast`` resolves how the file reaches ``re``. So ``import re as x``
+(``x.compile``) and ``from re import compile`` (a bare ``compile(...)``) count too.
 """
 
 import ast

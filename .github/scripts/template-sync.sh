@@ -37,11 +37,8 @@ is_excluded() {
   return 1
 }
 
-# An OPT_IN_PATHS directory entry covers every file under it, so the
-# `/`* arm is required beside the equality test, exactly as in is_excluded.
-# A template feature is only correct in a repo with no equivalent of its own: an
-# adopter that already publishes releases, and then received the template's own
-# version-bump workflow, ran two workflows racing the same bump.
+# An OPT_IN_PATHS directory entry covers every file under it, as in is_excluded. A template
+# feature such as the release workflow is correct only in a repo with no equivalent of its own.
 is_opt_in() {
   local candidate="$1" opt_in
   for opt_in in "${OPT_IN_PATHS[@]}"; do
@@ -50,13 +47,10 @@ is_opt_in() {
   return 1
 }
 
-# PROBLEM CLASS — a template file this repo deleted comes back on the next sync, since the sync
-# copies in any template file the repo does not have; this refusal is what makes the deletion hold.
-# The evidence is this repo's own deletion commit, not the template's tree: a commit that deleted
-# the path IS this repo saying it does not want the file, where the template tree at PREV_SHA only
-# says the file was available then, which is true of every template file this repo never adopted. A
-# path with no deletion commit was never here, so it is new and still arrives. The sync checks out
-# with `fetch-depth: 0`; a shallow checkout finds no deletion and falls back to copying.
+# A template file that this repo deleted would come back on the next sync. This refusal makes
+# the deletion hold. The evidence is this repo's own deletion commit, because the template tree
+# at PREV_SHA holds every file that this repo never adopted. A path with no deletion commit is
+# new and still arrives. A shallow checkout finds no deletion, so the sync uses `fetch-depth: 0`.
 was_deleted_here() {
   [[ "$(git log --diff-filter=D --format=%H -1 -- "$1")" != "" ]]
 }
@@ -151,12 +145,9 @@ report_inert_entries() {
   done
 }
 
-# A "clean" 3-way merge that silently drops adopter content. The
-# base is the single repo-wide PREV_SHA, which is STALE for a file first synced at
-# another template SHA, and git then reports a clean merge for a result missing
-# lines this repo had. Counts the non-blank lines the result lost against the
-# pre-sync local. Sorted, so a line that merely moved does not count. `grep -c`
-# exits 1 printing "0" when nothing matches, so the default keeps set -e quiet.
+# A "clean" 3-way merge can drop adopter content: PREV_SHA is STALE for a file first synced at
+# another template SHA. Counts the non-blank lines that the result lost against the pre-sync
+# local, sorted, so a moved line does not count. `grep -c` exits 1 with "0" on no match.
 count_dropped_lines() {
   local local_f="$1" result_f="$2" n
   n=$(comm -23 <(sort "$local_f") <(sort "$result_f") |
@@ -205,18 +196,11 @@ record_diff_conflict() {
   } >>"$report"
 }
 
-# A conflict in a file CI loads writes nothing and joins MARKERLESS_FILES, the short path list the
-# PR body prints ahead of the report. Every other conflict leaves markers in the tree; this one
-# writes nothing, so the report is its ONLY record, and the template's version reaches the reviewer
-# as a diff.
-# INVARIANT — a markerless path never joins CONFLICT_FILES. That output is the resolver's input,
-# and template-sync-resolve.sh documents it as marker-bearing paths. A marker-free file handed to
-# mergiraf comes back unchanged, which the resolver scores DETERMINISTIC, which arms auto-merge on a
-# sync whose own PR body says to port the file by hand.
-# A markerless entry goes in its OWN report file, which the emit step puts FIRST. The report takes a
-# byte cap, and a marker-bearing file loses nothing when its entry is cut — its content is on the
-# branch. A markerless file's entry is the only copy of the template's change anywhere, and the sync
-# still advances .template-version, so the next run sees no change and never reports it again.
+# A conflict in a file that CI loads writes no markers, and joins MARKERLESS_FILES, which the PR
+# body prints first. The report is its ONLY record, with the template's version as a diff.
+# INVARIANT: a markerless path never joins CONFLICT_FILES, the resolver's input. mergiraf returns
+# a marker-free file unchanged, and the resolver would score it DETERMINISTIC and arm auto-merge.
+# The entry goes in its OWN report file, which goes FIRST, ahead of the report's byte cap.
 record_markerless_conflict() {
   local rel_path="$1" template_file="$2" explanation="$3"
   echo "$rel_path" >>"$MARKERLESS_FILES"
@@ -245,13 +229,10 @@ random_token() {
   fi
 }
 
-# Every field the PR body assembles is capped here, so the body stays under Linux's MAX_ARG_STRLEN
-# (128 KiB per single string) and the PR is created. peter-evans/create-pull-request receives `body:`
-# as the INPUT_BODY environment variable and the runner exec's node with it, so a single env string
-# over that limit makes execve fail with E2BIG and the action never starts. Conflict excerpts, up to
-# 500 lines per file across many synced files, blow past it. The truncation lands on an entry
-# boundary using byte-accurate head -c/wc -c, never splitting a UTF-8 sequence, a conflict fence or
-# a path, and appends a pointer to the branch that carries the rest.
+# Cap every field of the PR body, so the body stays under Linux's 128 KiB MAX_ARG_STRLEN.
+# peter-evans/create-pull-request gets `body:` as the INPUT_BODY env string, and one over the
+# limit makes execve fail with E2BIG. The cut lands on an entry boundary by byte count. It
+# never splits a UTF-8 sequence, a fence or a path, and it appends a pointer to the branch.
 cap_body_field() {
   local content="$1" max="$2" note="$3" bytes cut
   bytes=$(printf '%s' "$content" | wc -c)
@@ -286,17 +267,10 @@ emit_multiline_output() {
   } >>"$GITHUB_OUTPUT"
 }
 
-# merge_file_clean RESULT BASE OTHER — 3-way merge RESULT in place; true on a clean merge, false
-# when it wrote conflict markers. git merge-file exits with the CONFLICT COUNT, and with 255 on a
-# real failure such as an unreadable path or binary input, so treating "non-zero" as "conflicted"
-# would commit a merge that never ran as a merge that conflicted. 255 is separated out and kills the
-# sync.
-#
-# --diff3 is load-bearing, not cosmetic: it writes the `||||||| base` section mergiraf needs to
-# re-merge structurally. install-mergiraf.sh proves that contract with a probe carrying that exact
-# marker. Without the flag every conflict falls through tier 1 of template-sync-resolve.sh to the
-# paid model tier, `all_deterministic` never holds, and no sync auto-merges again — with no red
-# anywhere to say so.
+# merge_file_clean RESULT BASE OTHER: 3-way merge RESULT in place; true on a clean merge.
+# git merge-file exits with the CONFLICT COUNT, and with 255 on a real failure, which kills
+# the sync. --diff3 writes the `||||||| base` section that mergiraf needs. Without it, each
+# conflict falls through to the paid model tier, and no sync auto-merges, with no red anywhere.
 merge_file_clean() {
   local rc=0
   git merge-file --diff3 -L "local" -L "base" -L "template" "$1" "$2" "$3" >/dev/null 2>&1 || rc=$?
@@ -307,16 +281,9 @@ merge_file_clean() {
   ((rc == 0))
 }
 
-# Resolve a single file's sync outcome using a 3-way merge of the file at PREV_SHA
-# (base), the current local file, and the template's HEAD. Decision tree:
-#   1. File is new in template → copy it in.
-#   2. Files are already identical → no-op.
-#   3. No merge base (first sync or lost history) → conflict markers, both sides kept.
-#   4. Template is unchanged since base → local diverged alone; keep local.
-#   5. Local is unchanged since base → template advanced alone; adopt template.
-#   6. Both sides changed → attempt a 3-way merge:
-#      a. Clean merge → write merged result.
-#      b. Conflict → write conflict markers, so both sides reach the reviewer.
+# Resolve one file's sync outcome with a 3-way merge of the file at PREV_SHA (base), the
+# local file, and the template's HEAD. With no merge base, the file gets conflict markers
+# with both sides. A clean merge writes the result; a conflict writes markers.
 process_file() {
   local rel_path="$1"
   local template_file="_template/$rel_path"

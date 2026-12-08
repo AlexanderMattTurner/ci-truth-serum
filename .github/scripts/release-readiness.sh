@@ -1,44 +1,30 @@
 #!/usr/bin/env bash
-# Automated release-readiness check. Decides whether the default branch has
-# accumulated enough user-facing change since the last release to merit cutting a
-# new vX.Y.Z release. On a `should_release` verdict it cuts the release itself. It
-# bumps package.json, pins the README `rev:` examples, rolls the pending
-# changelog.d/ fragments into a dated CHANGELOG section, commits that, and pushes
-# the commit to the branch this run checked out. There is no pull request. The
-# commit only advances the version and folds in fragments a reviewer already read,
-# so a PR bought a CI round and a human wait for nothing. tag-release.yaml fires on
-# that push and cuts the vX.Y.Z tag.
+# Automated release-readiness check. It decides whether the default branch has enough
+# user-facing change since the last release to cut a new vX.Y.Z release. On a
+# `should_release` verdict, it bumps package.json, pins the README `rev:` examples, and rolls
+# the changelog.d/ fragments into a dated CHANGELOG section. It pushes that commit to the
+# checked-out branch with no PR, because a reviewer already read the fragments.
+# tag-release.yaml fires on that push and cuts the vX.Y.Z tag.
 #
-# The push rides GH_TOKEN, which the workflow fills from TEMPLATE_SYNC_TOKEN_ORG.
-# That identity must be allowed to bypass the pull-request rule on the default
-# branch. It must also be a PAT. A push that GITHUB_TOKEN makes starts no workflow,
-# so tag-release.yaml would never fire and the new version would stay untagged. A
-# denied push is a configuration error, so this script says so and stops. It does
-# not retry an identical 403.
+# The push uses GH_TOKEN, which the workflow fills from TEMPLATE_SYNC_TOKEN_ORG. That
+# identity must be a PAT that can bypass the pull-request rule on the default branch.
+# A GITHUB_TOKEN push starts no workflow, so the new version would stay untagged.
+# A denied push is a configuration error, so the script stops and does not retry a 403.
 #
-# release-prep.yaml is the parallel HUMAN path: a maintainer labels a hand-made PR.
-# The `release` label is the shared marker. An open release PR makes this path stand
-# down, so the two paths never cut colliding releases.
+# release-prep.yaml is the HUMAN path. An open PR with the shared `release` label makes
+# this path stand down, so the two paths never cut colliding releases.
 #
-# The verdict comes from a model call over a ladder of credentials. When every rung
-# is missing or rejected, this run cuts nothing and fails. The push reaches the
-# default branch with no human in between, so a bump that nobody judged must not
-# ship.
+# The verdict comes from a model call over a ladder of credentials. When every rung is
+# missing or rejected, the run cuts nothing and fails. No human reviews this push.
 set -euo pipefail
-# Repo content (package.json, CHANGELOG, changelog.d, the assembler) is read from
-# the checked-out working tree — the job runs from the repo root.
+# Repo content (package.json, CHANGELOG, changelog.d, the assembler) comes from the
+# working tree. The job runs from the repo root.
 ROOT="$(git rev-parse --show-toplevel)"
 # shellcheck source=../../bin/lib/release-model-call.bash disable=SC1091
 source "$ROOT/bin/lib/release-model-call.bash"
 
-# Fail fast when a credential the run needs is unset — a dropped workflow env var
-# must abort loudly here, before any real work, not surface as a misparse deep in
-# the run. GH_TOKEN carries the concurrent-release probe, the label, and the push
-# of the release commit, so without it the run cannot do its job at all. The model
-# credentials are deliberately NOT guarded here: anthropic_call walks a ladder of
-# them and the run still completes on the deterministic floor when every rung is
-# missing or rejected, so demanding any one of them up front would abort a run
-# that a later rung — or no credential at all — could have finished.
+# GH_TOKEN carries the release probe, the label and the push, so fail fast when it is
+# unset. The model credentials have no guard here: anthropic_call walks its own ladder.
 : "${GH_TOKEN:?GH_TOKEN is not set. The workflow must pass the org PAT.}"
 
 ASSEMBLE_CHANGELOG="${ASSEMBLE_CHANGELOG:-$ROOT/scripts/assemble-changelog.mjs}"
@@ -52,20 +38,17 @@ if ! [[ "$CURRENT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   exit 1
 fi
 
-# Cap and strip control chars before the changelog reaches the model: it is
-# maintainer-authored but treated as untrusted data the model must not obey.
-# Truncate with parameter expansion, NOT `| head -c`: under `set -o pipefail`,
-# head closing the pipe early SIGPIPEs the upstream `tr` and fails the pipeline
-# once the input exceeds the cap (which the pending fragments routinely do).
+# Cap and strip control chars, because the model treats the changelog as untrusted data.
+# Truncate with parameter expansion, NOT `| head -c`: under pipefail, SIGPIPE fails the
+# pipeline when the input exceeds the cap.
 sanitize_changelog_section() {
   local text
   text=$(printf '%s' "$1" | tr -cd '[:print:]\n')
   printf '%s' "${text:0:4000}"
 }
 
-# The release signal is the set of pending changelog.d/ fragments. The assembler
-# renders them to the markdown that would land in the version block; empty output
-# means nothing has accrued since the last release, so there is nothing to decide.
+# The release signal is the set of pending changelog.d/ fragments. Empty assembler output
+# means nothing accrued since the last release.
 UNRELEASED=$(node "$ASSEMBLE_CHANGELOG" --draft)
 if [[ -z "$UNRELEASED" ]]; then
   echo "No pending changelog.d/ fragments since v$CURRENT_VERSION; nothing to release."
@@ -77,8 +60,8 @@ if [[ -z "$UNRELEASED" ]]; then
   exit 0
 fi
 
-# Per-category fragment counts, read straight from the filenames (the SSOT) so the
-# tally can't drift from the rendered markdown.
+# Per-category fragment counts come from the filenames (the SSOT), so the tally matches
+# the rendered markdown.
 declare -A COUNTS=()
 shopt -s nullglob
 for frag in "$ROOT"/changelog.d/*.md; do
@@ -98,8 +81,8 @@ for cat in added changed deprecated removed fixed security; do
   COUNTS_SUMMARY+="${COUNTS_SUMMARY:+, }${n} ${cat}"
 done
 
-# Days since the last dated release header in the CHANGELOG, as soft context for
-# the cadence judgment. awk exits on the first match (no pipe → no pipefail trap).
+# Days since the last dated CHANGELOG release, as soft context for the cadence judgment.
+# awk exits on the first match, so no pipe can trip pipefail.
 LAST_DATE=$(awk '/^## \[[0-9]+\.[0-9]+\.[0-9]+\] - / {
   for (i = 1; i <= NF; i++) if ($i ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) { print $i; exit }
 }' "$ROOT/CHANGELOG.md")
@@ -142,10 +125,8 @@ RULES:
 
 Use the release_decision tool to report the verdict and a one-paragraph rationale."
 
-# A Claude Code subscription OAuth token (sk-ant-oat…) is only authorized on
-# /v1/messages when the first system block is this exact identifier; without it
-# the API rejects the request with HTTP 400. It is a plain, harmless system
-# prompt for an sk-ant-api key, so send it unconditionally (matches release-prep.sh).
+# A Claude Code OAuth token (sk-ant-oat…) needs this exact first system block on
+# /v1/messages, or the API returns HTTP 400. An sk-ant-api key accepts it, so always send it.
 CLAUDE_CODE_SYSTEM="You are Claude Code, Anthropic's official CLI for Claude."
 
 REQUEST_BODY=$(jq -n --arg prompt "$PROMPT" --arg system "$CLAUDE_CODE_SYSTEM" \
@@ -185,11 +166,8 @@ if anthropic_call "$REQUEST_BODY" "$RESPONSE_FILE"; then
     exit 1
   fi
 else
-  # Every credential rung is missing or rejected. This path pushes the release to
-  # the default branch, so nobody reviews the cut before it ships. A bump derived
-  # from the fragment categories alone would be a release that no judgment backs,
-  # so stop instead. The run fails, and the workflow's failure step opens the
-  # tracking issue that names the dead credential.
+  # Every credential rung is missing or rejected. Nobody reviews this push, so a bump that
+  # no judgment backs must not ship. The failure step opens the tracking issue.
   echo "::error title=Release readiness has no model verdict::Every configured credential rung was missing or rejected. No release was cut."
   echo "Error: no model verdict, so this run cut no release. Fix the Anthropic credentials — the per-rung reasons are above." >&2
   {
@@ -210,9 +188,8 @@ patch) CANDIDATE="${MAJOR}.${MINOR}.$((PATCH_NUM + 1))" ;;
 esac
 echo "Decision: should_release=$SHOULD_RELEASE bump=$BUMP candidate=v$CANDIDATE"
 
-# release_push_die MESSAGE — report a push the branch rules refused, on every
-# surface a maintainer reads, then stop. Every later attempt gets the same answer,
-# so a retry only buries the reason.
+# release_push_die MESSAGE: report a push that the branch rules refused, on every surface
+# a maintainer reads, then stop. A retry gets the same answer.
 release_push_die() {
   local msg="$1"
   echo "::error title=Release push denied::${msg}"
@@ -226,17 +203,13 @@ release_push_die() {
   exit 1
 }
 
-# The push budget. A test overrides both so it drives the retry path without
-# waiting out the real backoff.
+# The push budget. A test overrides both to drive the retry path with no real backoff.
 RELEASE_PUSH_ATTEMPTS="${RELEASE_PUSH_ATTEMPTS:-4}"
 RELEASE_PUSH_RETRY_DELAY="${RELEASE_PUSH_RETRY_DELAY:-2}"
 
-# push_release_commit BRANCH — push the release commit to BRANCH on origin.
-#
-# A commit that lands on BRANCH between this run's checkout and its push makes the
-# push a non-fast-forward. Rebase onto the new tip and try again. Never force-push
-# the default branch. A push the branch rules refuse is a configuration error, so
-# report it and stop.
+# push_release_commit BRANCH: push the release commit to BRANCH on origin.
+# A concurrent commit on BRANCH makes the push a non-fast-forward, so rebase and try
+# again. Never force-push the default branch. A refusal from the branch rules stops the run.
 push_release_commit() {
   local branch="$1" attempt=1 out=""
   while :; do # retry-loop-ok: each attempt must rebase onto the new branch tip between tries, and retry_cmd runs the same command again with no hook to do that
@@ -272,29 +245,20 @@ push_release_commit() {
   exit 1
 }
 
-# Cut the release on the branch this run checked out: bump package.json, pin the
-# README `rev:` examples, roll the pending changelog.d/ fragments into a dated
-# CHANGELOG section, commit that, and push the commit. tag-release.yaml fires on
-# the push and cuts the vX.Y.Z tag.
+# Cut the release on the checked-out branch. tag-release.yaml then cuts the vX.Y.Z tag.
 cut_release() {
   local others release_date branch
 
-  # Ensure the shared `release` label exists FIRST — the stand-down probe below
-  # filters on it, and `gh pr list --label release` errors ("could not resolve to
-  # a label") when it does not exist yet, which on a fresh repo would wedge every
-  # run before it could create the label. --force creates it or updates in place,
-  # exiting 0 either way. release-prep.yaml keys off the same label.
+  # Create the shared `release` label FIRST. On a fresh repo, `gh pr list --label release`
+  # fails until the label exists. --force creates or updates it and exits 0.
   if ! gh label create release --force \
     --color 0E8A16 --description "Release automation: version bump, tagged on merge"; then
     echo "Error: could not ensure the 'release' label exists." >&2
     exit 1
   fi
 
-  # Stand down if a HUMAN release is in flight (release-prep.yaml, a maintainer
-  # labelled a PR). That PR carries its own bump and roll on a branch this run
-  # cannot see, so the fragments still read as pending here and this run would cut
-  # a second, colliding release. The `release` label is the shared marker. Fail
-  # closed on a gh error.
+  # Stand down if a HUMAN release PR is open. Its bump is on a branch this run cannot see,
+  # so this run would cut a second, colliding release. Fail closed on a gh error.
   if ! others=$(gh pr list --state open --label release --json number --jq '[.[].number] | join(", #")'); then
     echo "Error: could not list open 'release' PRs to check for a concurrent release." >&2
     exit 1
@@ -308,20 +272,14 @@ cut_release() {
     return 0
   fi
 
-  # Build the release commit on the branch this run checked out. The CHANGELOG roll
-  # goes through the shared assembler (--release writes the dated section and
-  # deletes the consumed fragments) — the same operation release-prep.sh performs
-  # for a human PR.
-  # GITHUB_REF_NAME first: actions/checkout can leave the runner on a detached
-  # HEAD, where `git rev-parse --abbrev-ref HEAD` answers the literal "HEAD" and
-  # the push below would name the bogus ref HEAD:HEAD. version-bump.sh reads the
-  # branch the same way. Only a local run falls back to git.
+  # The CHANGELOG roll uses the shared assembler, as release-prep.sh does for a human PR.
+  # GITHUB_REF_NAME first: on a detached HEAD, `git rev-parse --abbrev-ref HEAD` returns
+  # "HEAD". Only a local run falls back to git.
   branch="${GITHUB_REF_NAME:-$(git rev-parse --abbrev-ref HEAD)}"
   release_date=$(date -u +%Y-%m-%d)
   NEW_VERSION="$CANDIDATE" node "$ROOT/.github/scripts/set-package-version.mjs" "$ROOT/package.json"
-  # Same pin move release-prep.sh makes for a human release PR: the README's
-  # `rev:` examples must name the tag this release cuts, or the default branch
-  # lands red on tests/cts/test_readme_rev.py.
+  # Pin the README `rev:` examples to this tag, as release-prep.sh does.
+  # tests/cts/test_readme_rev.py fails otherwise.
   node "${PIN_README_REV:-$ROOT/scripts/pin-readme-rev.mjs}" "$CANDIDATE" "$ROOT/README.md"
   node "$ASSEMBLE_CHANGELOG" --release "$CANDIDATE" --date "$release_date"
 

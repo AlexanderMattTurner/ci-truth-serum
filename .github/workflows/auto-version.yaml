@@ -1,22 +1,10 @@
 name: Auto version bump and publish
 
-# On every push to the default branch, decide a Conventional-Commits semver bump
-# from the commits since the last vX.Y.Z tag and publish the package to npm with
-# provenance (OIDC trusted publishing — no NPM_TOKEN). The version is tracked by
-# the npm registry and git tags, never committed to package.json. The Claude API
-# drafts the CHANGELOG prose and degrades to a plain commit list when it is
-# unavailable. See .github/scripts/version-bump.sh for the full logic.
-#
-# Self-publish guard: version-bump.sh exits early when package.json has
-# "private": true, so the template repo never publishes itself. A downstream
-# repo opts in by dropping `private` and setting a real, publishable name.
-#
-# Versioned-app workflow: only adopt this in a repo that is published to npm and
-# has no publisher of its own. It is listed in the template-sync OPT_IN_PATHS, so
-# the sync never introduces it — a repo that does not have this file keeps not
-# having it, and deleting it is how you opt back out. Two publishers on one
-# default branch race the same semver bump and the loser fails with an
-# unrecognizable npm E404 on an already-published version.
+# On each push to the default branch, version-bump.sh decides a Conventional-Commits bump and
+# publishes to npm with OIDC provenance. A package.json with "private": true skips the release.
+# Adopt this only in a published repo with no publisher of its own. Two publishers race the
+# same bump, and the loser fails with an npm E404. template-sync lists it in opt-in-paths, so
+# the sync never introduces it, and a delete opts out.
 
 on:
   push:
@@ -38,31 +26,18 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        # Credentials stay persisted: version-bump.sh pushes the release-docs
-        # commit and the vX.Y.Z tag with them.
-        #
-        # Which token to use:
-        #   - Unprotected default branch (the default): leave RELEASE_BYPASS_TOKEN
-        #     unset. GITHUB_TOKEN's `contents: write` authorizes
-        #     github-actions[bot] to push to the branch and tags of its own repo.
-        #   - Default branch protected by a ruleset with required status checks:
-        #     GITHUB_TOKEN's push is rejected with GH013, which strands the
-        #     release — npm publishes but the tag and docs commit never land, so
-        #     the next run re-reads the climbed npm version and bumps again. Set
-        #     RELEASE_BYPASS_TOKEN to a PAT for THIS repo's owner that is
-        #     registered as a bypass actor on the ruleset.
-        #
-        # RELEASE_BYPASS_TOKEN must belong to this repo's own owner. A
-        # cross-account PAT (e.g. a TEMPLATE_SYNC_TOKEN minted for a different
-        # owner) is rejected 403 and strands the release exactly the same way.
+        # Credentials stay persisted: version-bump.sh pushes the docs commit and the tag.
+        # On an unprotected default branch, GITHUB_TOKEN's `contents: write` can push.
+        # A ruleset with required checks rejects that push with GH013, and npm publishes with
+        # no tag, so the next run bumps again. Then set RELEASE_BYPASS_TOKEN to a bypass-actor
+        # PAT of THIS repo's owner. A PAT of another owner gets a 403, with the same result.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
         with:
           # Need full history so `git describe`/`git log` can find the last tag.
           fetch-depth: 0
           # A private copy can refuse the lazy blob fetch, so it gets no filter.
           filter: "${{ !github.event.repository.private && 'blob:none' || '' }}"
-          # Both rungs are own-repo credentials, so the push identity never
-          # crosses accounts; see the token guidance above.
+          # Both rungs are credentials of this repo, so the push identity never crosses accounts.
           # token-fallback-ok: GITHUB_TOKEN is the correct default, not a degraded stand-in.
           token: ${{ secrets.RELEASE_BYPASS_TOKEN || secrets.GITHUB_TOKEN }}
 

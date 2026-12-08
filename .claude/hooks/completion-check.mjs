@@ -1,22 +1,16 @@
 #!/usr/bin/env node
 /**
- * Stop: once this session has pushed, ask ONCE whether ALL the requested work is
- * finished, and block the stop until it answers. The check ARMS on whichever comes
- * first: a moment drawn uniformly from the window after the first push, or the
- * k-th stop that has something to certify after that push, k drawn uniformly from
- * 1 to ARMING_STOPS_MAX. Neither is predictable, and the stop count reaches a
- * session that pushes and quits inside the window. Before arming, and in a session
- * that never pushes, the stop is allowed silently.
+ * Stop: once this session has pushed, ask ONCE whether ALL the requested work is finished,
+ * and block the stop until it answers. The check ARMS on the first of two random draws.
+ * One is a moment in the window after the first push. The other is the k-th stop after it,
+ * k from 1 to ARMING_STOPS_MAX. Before arming, the stop is allowed silently.
  *
  * The push is RECORDED, never parsed: `.claude/settings.json` runs this file with
- * `--record-push` on PreToolUse under the `Bash(git push:*)` matcher, the same
- * matcher pre-push-check.sh trusts, so Claude Code decides what a push is and no
- * shell text is read here. The pings are bounded (default 3, `COMPLETION_CHECK_MAX`)
- * and the check is one-shot, so a session can never be trapped; `COMPLETION_CHECK=0`
- * disables it. An armed stop with nothing to certify — a turn that called no tool,
- * or whose only tool calls were empty `ReadNotifications` polls — is allowed WITHOUT
- * spending the one shot. Advisory posture: malformed events and state failures allow
- * the stop. Dependency-free on purpose: the template ships no node_modules.
+ * `--record-push` on PreToolUse under the `Bash(git push:*)` matcher. The pings are bounded
+ * (default 3, `COMPLETION_CHECK_MAX`), and `COMPLETION_CHECK=0` disables the check. An armed
+ * stop with nothing to certify is allowed WITHOUT spending the one shot: a turn with no tool,
+ * or only empty `ReadNotifications` polls. Advisory posture: malformed events and state
+ * failures allow the stop. The template ships no node_modules, so there are no dependencies.
  */
 import { mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,10 +28,9 @@ import {
 export const AFFIRMATION = "Yes.";
 
 /**
- * What the agent leads with instead when work remains, so the operator can count
- * how often this check caught real unfinished work. Count only assistant replies
- * whose FIRST line is the marker: the literal also sits in this file, in its test,
- * and inside the question text itself.
+ * What the agent leads with when work remains, so the operator can count real catches.
+ * Count only replies whose FIRST line is the marker: the literal also sits in this file,
+ * its test and the question text.
  */
 export const RESUMPTION = "**Resuming work**";
 
@@ -51,10 +44,9 @@ export const PUSH_WINDOW_MS = 5 * 60 * 1000;
 export const ARMING_STOPS_MAX = 3;
 
 /**
- * Whether this reply answers the question. The answer must be the LAST non-empty
- * line, so the word inside a report ("Yes. the tests pass, but …") does not end the
- * check. Emphasis, backticks, case and the period are all ignored, so a cosmetic
- * difference cannot trap a session that did answer.
+ * Whether this reply answers the question. The answer must be the LAST non-empty line, so
+ * "Yes. the tests pass, but …" does not end the check. Emphasis, backticks, case and the
+ * period are ignored, so a cosmetic difference cannot trap a session.
  * @param {string} text
  * @returns {boolean}
  */
@@ -116,12 +108,9 @@ function toolResultText(part) {
 }
 
 /**
- * The turn that just ended, read backwards from the end of the JSONL transcript
- * and stopped at the user prompt that opened it: the last assistant text ("" when
- * the turn produced none) and whether the turn called a tool worth certifying. A
- * tool result is itself a user-role entry, so only an entry with no `tool_result`
- * part counts as the prompt that opened the turn. Subagent (sidechain) lines and
- * unparsable lines are skipped: neither is a reason to hold the session open.
+ * The turn that just ended, back to the user prompt that opened it: the last assistant
+ * text, and whether it called a tool worth certifying. A tool result is a user-role entry,
+ * so only an entry with no `tool_result` opens a turn. Sidechain lines are skipped.
  * @param {string} transcript raw JSONL
  * @returns {{reply: string, usedTools: boolean}}
  */
@@ -200,11 +189,8 @@ export function statePath(sessionId, dir) {
 }
 
 /**
- * The state in `path`, or the fresh state when the file is absent or unreadable —
- * an absent file is the normal first-event case, and a lost one costs at most a
- * redrawn arming moment. A number that fails to parse reads as its fresh value, so
- * a damaged record arms at this stop: arming early is the safe direction for a
- * check that only asks a question.
+ * The state in `path`. An absent or unreadable file gives the fresh state. A field that
+ * fails to parse gets its fresh value, so a damaged record arms at this stop: the safe way.
  * @param {string} path
  * @returns {CheckState}
  */
@@ -242,9 +228,8 @@ function save(path, state) {
 }
 
 /**
- * The PreToolUse arm: record when this session first ran a push. The matcher in
- * settings.json is what decided the command IS a push; this only stamps the time.
- * Later pushes leave the first stamp alone, so the arming window opens once.
+ * The PreToolUse arm: stamp the time of this session's first push. The settings.json
+ * matcher decides what a push is. Later pushes keep the first stamp.
  * @param {string} path the session's state file
  * @param {number} now epoch milliseconds
  * @returns {boolean} whether a first push was recorded by this call
@@ -256,10 +241,8 @@ export function recordPush(path, now) {
 }
 
 /**
- * One Stop event: the response that blocks it with the question, or null to allow
- * it. The arming draw is taken once, from the recorded push, and persists — so a
- * redraw on every event cannot keep it out of reach. Only an affirmation or a spent
- * ping budget ends the check; a stop allowed for any other reason leaves it armed.
+ * One Stop event: a response that blocks it with the question, or null. The arming draw is
+ * stored once, and only an affirmation or a spent ping budget ends the check.
  * @param {{session_id?: unknown, transcript_path?: unknown}} payload the Stop payload
  * @param {{stateDir?: string, maxPings?: number, now?: () => number,
  *   random?: () => number}} [options] test overrides
@@ -295,8 +278,8 @@ export function run(payload, options = {}) {
 
   const { reply, usedTools } = readTurn(readTranscriptTail(transcript));
   if (state.pings === 0) {
-    // Nothing to certify neither counts toward the arming stop nor spends the one
-    // shot: the question is still owed on the next turn that does work.
+    // A turn with nothing to certify neither counts toward the arming stop nor spends
+    // the one shot. The question is still owed on the next turn that does work.
     if (!usedTools || reply === "") {
       save(path, armed);
       return null;
@@ -307,8 +290,8 @@ export function run(payload, options = {}) {
     }
   } else if (isAffirmative(reply)) {
     // A question is outstanding, so the reply answers IT — with or without a tool
-    // call. Before the first ping the reply answers the USER, so a turn that merely
-    // ends in "Yes." must not spend the one shot on a question never asked.
+    // call. Before the first ping, the reply answers the USER. So a turn that ends in
+    // "Yes." must not spend the one shot on a question never asked.
     save(path, { ...armed, done: true });
     return null;
   }
@@ -340,7 +323,7 @@ if (isMain(import.meta.url)) {
       if (response) process.stdout.write(`${JSON.stringify(response)}\n`);
     }
   } catch {
-    // Fail open: a malformed payload or an unwritable state directory allows the
-    // stop, so this hook can never hold a session open on its own defect.
+    // Fail open: a malformed payload or an unwritable state directory allows the stop.
+    // So this hook never holds a session open on its own defect.
   }
 }

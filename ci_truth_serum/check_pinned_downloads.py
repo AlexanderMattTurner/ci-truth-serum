@@ -1,70 +1,21 @@
 #!/usr/bin/env python3
 """Demand that every downloaded artifact is checksum/signature-verified.
 
-A ``curl``/``wget`` that saves a file to disk and is then run, installed, or
-extracted is a supply-chain entry point: without verifying the bytes against a
-pinned digest, a compromised mirror or a tampered release silently swaps what
-you execute. The same is true of a Dockerfile ``ADD <url> <dest>``, which writes
-the remote bytes straight into the image. This check fires on any ``curl``/``wget``
-invocation that writes an artifact — an explicit output flag (``-o FILE`` / ``-O`` /
-``--output`` / ``--remote-name``), a shell redirect into a file (``> FILE`` /
-``>> FILE``), a bare ``wget <url>`` (which saves to disk by default), or a pipe
-straight into a shell (``curl … | sh`` / ``curl -fsSL … | sudo bash``, the marquee
-one-line installer, which never touches disk but *executes* the unverified bytes) —
-and on any ``ADD`` from an ``http(s)://`` URL, unless a verification token appears
-close after it:
+Without a digest check, a tampered mirror swaps what you run. The check flags
+a ``curl``/``wget`` that saves a file (an output flag, a redirect, or a bare
+``wget <url>``) or pipes into a shell. It also flags ``bash <(curl …)`` and a
+Dockerfile ``ADD <http(s)-url>``. Within a few lines, a ``sha*sum``/``md5sum``,
+``cosign verify``, ``gpg --verify``, ``_sha256_verify`` or
+``ADD --checksum=sha256:`` must verify it.
 
-  * ``sha256sum`` / ``sha512sum`` / ``shasum`` / ``md5sum`` (a ``… -c`` check)
-  * ``cosign verify`` or ``gpg --verify`` (signature check)
-  * ``_sha256_verify`` (a common verify-helper naming)
-  * ``ADD --checksum=sha256:<digest>`` (Docker's own built-in pin)
+The scan reads the bash grammar, so a message string or a heredoc written to a
+file is text. Opt out with ``# pin-exempt: <reason>`` on the command or the
+line above it.
 
-The scan runs on the REAL bash grammar (``_cts_bash_ast``), walking ``command`` nodes,
-so the questions that sink a text scan are answered by structure instead of
-guessed at:
-
-  * a download named inside a quoted message (``gb_warn "curl -o t $url"``) is a
-    ``string`` argument of the command that prints it — one token, holding no
-    commands, so it is text and never a finding;
-  * a ``heredoc_body`` written to a file (``cat <<'EOF' > doc.txt``) is data, so
-    the grammar yields no commands from it at all — while the same body fed to an
-    interpreter (``bash <<'EOF'``) is a script, and is parsed as one;
-  * a redirection is a ``file_redirect`` under the command's
-    ``redirected_statement``, never an argument — which is what keeps a ``>&2``
-    (an ``>&`` operator, or a ``2>`` carrying a ``file_descriptor``) out of the
-    output-target list;
-  * ``|`` / ``&&`` / ``;`` split a ``pipeline``/``list`` into separate commands,
-    and one written inside a string splits nothing — so the interpreter that a
-    download is piped INTO is a real downstream stage, matched by token rather
-    than by "some shell name appears after a ``|`` character";
-  * an inline fetch the interpreter executes (``bash -c "$(curl …)"``,
-    ``bash <(curl …)``, ``eval "$(curl …)"``) is a
-    ``command_substitution``/``process_substitution`` child carrying a real
-    ``curl`` command.
-
-Downloads to ``/dev/null``/``/dev/stdout``/``-`` (reachability probes, piped
-API reads to a data reader like ``| jq``) are not artifacts and are ignored — but a
-stdout sink piped into a *shell* (``curl -O- … | sh``) still executes, so it fires.
-A download that genuinely cannot be pinned opts out with a same-line or
-preceding-line ``# pin-exempt: <reason>``.
-
-A ``# pin-exempt``'d download still owes one proof. The saved file must not be
-empty when something runs it. An empty file is a real outcome, not a
-hypothetical one. A 200 response can carry an empty body. A proxy can answer
-with nothing. A full disk can truncate the write. ``curl -f`` reports success
-in each of these cases. ``bash`` on an empty file runs no command and exits 0.
-The install then reports success and installs nothing. A checksum catches
-this for free, because an empty file fails its own digest. This second check
-therefore fires ONLY where ``pin-exempt`` already fired.
-
-It fires when the file's first later reference runs it — as ``bash``/``sh``/…,
-as ``source``/``.``, or as ``chmod +x``. No earlier reference may sit between
-the download and that run. An earlier ``[[ -s FILE ]]`` or ``test -s FILE``
-closes the check: its ``test_command`` node carries no enclosing ``command``
-node, so the grammar reads it as no executor. Every other arm here uses this
-same structural read. Opt out with ``# empty-download-ok: <reason>``.
-
-Invoked by pre-commit with the staged shell + Dockerfile paths as arguments.
+A ``pin-exempt`` file must still prove that it holds bytes before a later
+``bash``, ``source`` or ``chmod +x`` runs it. ``curl -f`` passes an empty body,
+and ``bash`` on an empty file exits 0. An earlier ``[[ -s FILE ]]`` closes the
+check. Opt out with ``# empty-download-ok: <reason>``.
 """
 
 import re
@@ -106,60 +57,40 @@ def _empty_download_message(target: str, exec_line: int) -> str:
     )
 
 
-# How many lines after a download to scan for its verification before giving up.
-# The scan also stops at the next download, so one check can't cover two.
+# The lines after a download that may hold its verification.
 _WINDOW = 25
 
 _WGET = "wget"
 _DOWNLOADERS = frozenset({"curl", _WGET})
 
-# Any `scheme://` value. A token carrying one is a URL the fetch reads, so it is
-# never the name of the command being run.
+# A token with a `scheme://` is a URL, never a command name.
 _URL_SCHEME = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://")
 
-# An output flag that makes the fetch write a file. `-o`/`--output` and wget's
-# `-O` take a target (so a /dev/null/stdout/- sink can be excused); curl's `-O`
-# and `--remote-name` derive the name from the URL and take none. The target may
-# be the next token (`-o f`), `=`-joined (`--output=f`), or the `-` glued after a
-# short-flag cluster (`wget -qO-`, write to stdout). `o`/`O` is recognized at the
-# END of a cluster (`-qO-`, `-sSLo f`, `-fsSLO`): a `-q` on wget is quiet mode,
-# not an output flag, and misreading `-qO-` as flag-less makes a piped stdout read
-# look like a "bare wget artifact download". A cluster whose target is GLUED after
-# a non-final `o`/`O` (`-Oq`) is not an output flag and conservatively leaves the
-# fetch an artifact download.
+# An output flag. `o`/`O` counts only at the END of a short-flag cluster
+# (`-qO-`, `-sSLo f`). The target is the next token, `=`-joined, or a glued `-`.
 _OUTPUT_FLAG = re.compile(
     r"^(?:-[A-Za-z]*[oO]|--output|--remote-name(?:-all)?)(?P<glued>|=\S*|-)$"
 )
 
 _NULL_TARGETS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr", "-"})
 
-# The shells whose `-c` argument is a script, plus the commands whose arguments are
-# code by definition (`eval`'s every argument, `ssh`'s remote command). A string or
-# heredoc body reached this way is parsed as its own script — the one place where
-# quoted text and heredoc data are treated as commands. The shell names also
-# identify the interpreter a download is piped into, or the one running an inline
-# `$(curl …)`.
+# The shells whose `-c` argument is a script. `eval` and `ssh` also run their
+# arguments. Only a string that one of these runs is parsed as commands.
 _SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh", "ash", "busybox"})
 _EVAL = "eval"
 _SSH = "ssh"
 
-# `source`/`.` run a file as shell code in the current session, the same
-# commitment `_SHELLS` names for a subprocess interpreter.
 _SOURCE_NAMES = frozenset({"source", "."})
 _CHMOD = "chmod"
-# A symbolic chmod mode that GRANTS execute (`+x`, `a+x`, `u+x`, `go+rx`, `=rwx`)
-# — never a numeric mode (`755`) or one that only REMOVES it (`-x`). Narrow on
-# purpose: a numeric mode needs the current mode bits to know if `x` is being
-# added, which the grammar alone cannot tell.
+# A symbolic chmod mode that GRANTS execute (`+x`, `go+rx`, `=rwx`). A numeric
+# mode needs the current bits to tell, so it never counts.
 _CHMOD_EXEC_MODE = re.compile(r"^[ugoa]*[+=][rwxXst]*[xX][rwxXst]*$")
 
-# A remote source for a Dockerfile `ADD`. `ADD` of a build-context path fetches
-# nothing; only an http(s) URL pulls bytes into the image.
+# A remote source for a Dockerfile `ADD`.
 _HTTP_URL = re.compile(r"https?://")
 _ADD = "ADD"
 
-# Verification a download can be held to. Each is matched as a COMMAND TOKEN, so a
-# `sha256sum` named inside a message string (one `string` token) verifies nothing.
+# Verification commands, each matched as a COMMAND TOKEN.
 _VERIFY_COMMANDS = frozenset(
     {
         "sha256sum",
@@ -173,40 +104,29 @@ _VERIFY_COMMANDS = frozenset(
 )
 _CHECKSUM_FLAG = "--checksum=sha256:"  # Docker `ADD --checksum=sha256:<digest> <url>`
 
-# The redirection operators that write the fetched bytes into a file. `>&`/`&>`
-# (an FD dup, `>&2`) and `>|` are excluded, as is any redirect carrying a
-# `file_descriptor` (`2>/dev/null` routes diagnostics, not the artifact).
+# The redirection operators that write the fetched bytes into a file.
 _WRITE_OPERATORS = frozenset({">", ">>"})
 
-# Nodes that pass a redirection down to the commands inside them: `{ curl …; } > f`
-# and `( curl …; ) > f` send each grouped command's stdout to the file. A
-# `pipeline` is deliberately absent — inside `{ curl … | jq .; } > f` the fetch
-# writes to `jq`, not to the file.
+# Nodes that pass a redirection to the commands inside them.
 _REDIRECT_WRAPPERS = frozenset({"compound_statement", "subshell", "list"})
 
 
 def _tokens(command) -> list[str]:
-    """A `command` node's argument tokens as literal text. A quoted message is ONE
-    token, so a command name spelled inside it never matches a command word."""
+    """A `command` node's argument tokens as literal text. A quoted message is ONE token."""
     return [unquote(node_text(node)) for node in command_arguments(command)]
 
 
 def _names(tokens: list[str]) -> set[str]:
-    """The command names TOKENS could be invoking: each token's basename, so
-    `/bin/sh` reads as `sh` and a leading wrapper (`sudo`, `retry`, `RUN`) leaves
-    the real name matchable at any position. A URL is an argument value and never
-    a name, so its last path segment stays out (`https://cdn/curl` invokes
-    nothing)."""
+    """The basename of each token that is not a URL. A wrapper such as `sudo`
+    leaves the real name at a later position."""
     return {
         token.rsplit("/", 1)[-1] for token in tokens if not _URL_SCHEME.search(token)
     }
 
 
 def _output_target(tokens: list[str]) -> tuple[bool, str | None]:
-    """(an output flag is present, the file it names) for a fetch's TOKENS.
-
-    The target is None when the flag derives the name from the URL (curl's `-O`,
-    `--remote-name`) — still a real artifact on disk."""
+    """(an output flag is present, the file it names) for a fetch's TOKENS. The
+    target is None when the name comes from the URL (curl's `-O`)."""
     for index, token in enumerate(tokens):
         flag = _OUTPUT_FLAG.match(token)
         if not flag:
@@ -223,10 +143,7 @@ def _output_target(tokens: list[str]) -> tuple[bool, str | None]:
 
 def _write_target(redirect) -> str | None:
     """The real file a `file_redirect` node sends stdout into, or None.
-
-    An FD dup (`>&2`, whose operator is `>&`) and an FD-qualified route
-    (`2>/dev/null`, which carries a `file_descriptor`) move diagnostics, not the
-    artifact, so neither counts as a saved download."""
+    `>&2` and `2>/dev/null` move diagnostics, so neither counts."""
     kinds = {child.type for child in redirect.children}
     if "file_descriptor" in kinds or not kinds & _WRITE_OPERATORS:
         return None
@@ -242,20 +159,11 @@ def _write_target(redirect) -> str | None:
 
 
 def _redirect_target(command) -> str | None:
-    """The real file a redirection covering COMMAND writes its stdout into, or
-    None.
+    """The real file a redirection covering COMMAND writes its stdout into, or None.
 
-    Redirections belong to the enclosing `redirected_statement`, never to the
-    command's argument list — which is why a `>&2` cannot be read as an output
-    file here. A group that redirects as a whole (`{ curl …; } > f`) covers the
-    commands inside it, so the search climbs the grouping nodes.
-
-    A `list` is the exception among those groups, and the reason the climb checks
-    POSITION: tree-sitter parses `a && curl … > f` as one `redirected_statement`
-    wrapping the whole list, but bash gives `> f` to the LAST branch alone.
-    Crediting every branch instead makes an earlier one look like it saved a file
-    — which, with a package named `curl` in an `apt-get install` list, is enough
-    to manufacture a download that never happened."""
+    The search climbs the grouping nodes, so `{ curl …; } > f` counts. In
+    `a && curl … > f`, bash gives `> f` to the LAST branch of the `list` alone.
+    """
     node = command
     while node.parent is not None:
         parent = node.parent
@@ -278,9 +186,7 @@ def _redirect_target(command) -> str | None:
 
 
 def _stage_command(stage):
-    """The command a `pipeline` child runs, or None for the `|` tokens between
-    them. A stage carrying its own redirection is a `redirected_statement`
-    wrapping the command."""
+    """The command a `pipeline` child runs, or None for a `|` token."""
     if stage.type == "command":
         return stage
     if stage.type == "redirected_statement":
@@ -289,12 +195,7 @@ def _stage_command(stage):
 
 
 def _piped_into_shell(command) -> bool:
-    """True when COMMAND's output is piped into an interpreter that runs it.
-
-    The interpreter has to be a real downstream STAGE of the `pipeline` — so a
-    `|` written inside a quoted string separates nothing, `ssh` is a different
-    token than `sh`, and a shell named deep inside a later stage's argument
-    (`| tee "$(bash -c name)"`) is not the thing being piped to."""
+    """True when a later STAGE of COMMAND's `pipeline` is an interpreter."""
     stage = command
     while stage.parent is not None and stage.parent.type != "pipeline":
         stage = stage.parent
@@ -314,12 +215,8 @@ def _names_a_downloader(tokens: list[str]) -> bool:
 
 
 def _executes_an_inline_fetch(command, tokens: list[str]) -> bool:
-    """True when COMMAND is an interpreter running bytes fetched inline —
-    ``bash -c "$(curl …)"``, ``bash <(curl …)``, ``eval "$(curl …)"``.
-
-    The fetch has to sit inside the substitution the interpreter consumes, so a
-    `bash -c "$(build_cfg)"` sharing a line with an unrelated (already verified)
-    curl is not swept in."""
+    """True when COMMAND is an interpreter running bytes fetched inline, as in
+    ``bash <(curl …)``. The fetch must sit inside the interpreter's substitution."""
     names = _names(tokens)
     if not (names & _SHELLS or _EVAL in names):
         return False
@@ -331,8 +228,7 @@ def _executes_an_inline_fetch(command, tokens: list[str]) -> bool:
 
 
 def _adds_from_url(tokens: list[str]) -> bool:
-    """True for a Dockerfile `ADD <url> <dest>`, which writes the remote bytes
-    straight into the image."""
+    """True for a Dockerfile `ADD <url> <dest>`."""
     return bool(
         tokens
         and tokens[0].upper() == _ADD
@@ -342,11 +238,7 @@ def _adds_from_url(tokens: list[str]) -> bool:
 
 def _is_download(command, tokens: list[str]) -> bool:
     """True when COMMAND fetches remote bytes that then get saved or executed.
-
-    Executing the fetched bytes (piped into a shell, or run from a `$(…)`/`<(…)`
-    substitution) counts regardless of any stdout sink, and a redirect into a real
-    file saves them regardless of one (`wget -qO- url > tool` writes `tool`) — so
-    both are decided before the `-O-`/`-o -` sinks are excused."""
+    `wget -qO- url > tool` writes `tool`, so a redirect beats a stdout sink."""
     if _executes_an_inline_fetch(command, tokens) or _adds_from_url(tokens):
         return True
     if not _names_a_downloader(tokens):
@@ -356,19 +248,13 @@ def _is_download(command, tokens: list[str]) -> bool:
     flagged, target = _output_target(tokens)
     if flagged:
         return target not in _NULL_TARGETS
-    # wget (unlike curl, which defaults to stdout) writes to disk by default, so a
-    # bare `wget <url>` with no output flag or redirect is still an artifact.
+    # wget writes to disk by default, and curl writes to stdout.
     return _WGET in _names(tokens)
 
 
 def _saved_file(command, tokens: list[str]) -> str | None:
-    """The literal name of the file COMMAND saved, or None when it derived the
-    name from the URL (curl's `-O`, `--remote-name`) or executed the bytes with
-    no file ever touching disk (a piped installer).
-
-    An explicit output flag wins over a shell redirect — a download can carry
-    both (`curl -o a url > b` writes `a`, ignoring the never-reached `b`), and
-    the flag is the name curl/wget itself act on."""
+    """The literal name of the file COMMAND saved, or None when the name comes
+    from the URL or no file was saved. An output flag wins over a redirect."""
     flagged, target = _output_target(tokens)
     if flagged:
         return target if target is not None and target not in _NULL_TARGETS else None
@@ -387,12 +273,7 @@ def _verifies(tokens: list[str]) -> bool:
 
 
 def _executed_strings(tokens: list[str], args: list) -> list:
-    """String arguments whose contents something RUNS, so they hold commands.
-
-    A shell's `-c` script, `eval`'s arguments and `ssh`'s remote command are code;
-    an interpreter reached through a wrapper (`xargs … sh -c '…'`) is covered
-    because the shell is found at any token position. Every other string is text a
-    command prints or passes on."""
+    """The string arguments that a shell's `-c`, `eval` or `ssh` RUNS."""
     quoted = [node for node in args if node.type in ("string", "raw_string")]
     if not (quoted and tokens):
         return []
@@ -408,17 +289,12 @@ def _executed_strings(tokens: list[str], args: list) -> list:
 def _executed_scripts(
     command, tokens: list[str], args: list
 ) -> list[tuple[object, str]]:
-    """(node, script) for every body COMMAND runs as shell code of its own.
-
-    Two shapes carry a script the grammar does not parse as commands on its own:
-    a quoted argument something executes (see `_executed_strings`), and a heredoc
-    fed to an interpreter (`bash <<'EOF' … EOF`) — whose body IS the script, unlike
-    a heredoc written to a file (`cat <<'EOF' > doc.txt`), which is data."""
+    """(node, script) for each executed string, and for a heredoc that a shell
+    reads (`bash <<'EOF'`)."""
     scripts = [
         (node, unquote(node_text(node))) for node in _executed_strings(tokens, args)
     ]
-    # Only the command's OWN redirections can carry its heredoc: a `heredoc_body`
-    # found anywhere else belongs to another command's redirect.
+    # Only the command's OWN redirections carry its heredoc.
     statement = command.parent
     if _names(tokens) & _SHELLS and statement is not None:
         scripts += [
@@ -431,15 +307,9 @@ def _executed_scripts(
 
 
 def _executes(command, target: str) -> bool:
-    """True when COMMAND runs TARGET as code: an interpreter in `_SHELLS` passed
-    TARGET as an argument, `source`/`.` on TARGET, or `chmod` granting TARGET
-    execute permission with a symbolic mode.
-
-    The `_SHELLS` check only looks at tokens BEFORE TARGET's first occurrence —
-    an interpreter runs a script named after it, never after — so `sudo bash t`
-    still matches (the shell precedes the target past position 0) while
-    `cp t /usr/local/bin/bash` does not (the shell name is the copy's
-    destination, not an invoked interpreter)."""
+    """True when COMMAND runs TARGET as code: a shell, `source`/`.`, or a `chmod`
+    that grants execute. A shell must come BEFORE TARGET, so
+    `cp t /usr/local/bin/bash` does not count."""
     tokens = _tokens(command)
     if not tokens:
         return False
@@ -455,36 +325,17 @@ def _executes(command, target: str) -> bool:
 
 
 def _execution_of(root, after_byte: int, target: str) -> int | None:
-    """1-based line of the first reference to TARGET at or after AFTER_BYTE that
-    runs it as code, or None.
-
-    Only the FIRST reference decides this. Climbing from it to the nearest
-    enclosing `command` node answers whether that reference is a guard or an
-    execution: a `[[ -s TARGET ]]`/`[ -s TARGET ]` test is a `test_command`,
-    which carries no enclosing `command` for the grammar to judge, so it closes
-    the search — as does any other command that merely names the file
-    (`cp TARGET dest`), since a reference the grammar cannot read as an
-    execution still counts as the proof the caller was looking for."""
+    """1-based line where the FIRST reference to TARGET after AFTER_BYTE runs it,
+    or None. Any other first reference, such as `[[ -s TARGET ]]`, closes the search."""
     found, line = _first_reference(root, after_byte, target)
     return line if found else None
 
 
 def _first_reference(root, after_byte: int, target: str) -> tuple[bool, int | None]:
     """(found, line) for the first reference to TARGET in ROOT at or after
-    AFTER_BYTE, in document order.
-
-    `found` is False when nothing in ROOT names TARGET at all — the signal an
-    outer, still-in-progress search needs to keep looking past ROOT rather than
-    conclude TARGET was never referenced. `found` is True with LINE set when the
-    reference executes TARGET, and True with LINE unset when it merely names
-    TARGET (a guard, or an unrelated command); either way the search stops,
-    since only the FIRST reference decides the caller's question.
-
-    A reference hidden inside a heredoc body or a `bash -c`/`eval`/`ssh` string
-    is invisible to a plain node walk — that text is unparsed until something
-    executes it — so a `command` wrapping one of those bodies is re-parsed in
-    place, the same boundary `_findings` already crosses for the download
-    itself."""
+    AFTER_BYTE. `found` is False when ROOT never names TARGET, so an outer
+    search goes on. LINE is set only when the reference runs TARGET.
+    """
     stack = [root]
     while stack:
         node = stack.pop()
@@ -513,10 +364,8 @@ def _first_reference(root, after_byte: int, target: str) -> tuple[bool, int | No
 
 @dataclass(frozen=True)
 class _Download:
-    """One flagged fetch: the 1-based (first, last) line of the command, the
-    file it saved (None when the fetch derived no file — a piped installer, or
-    `curl -O`, whose name comes from the URL), and the 1-based line where that
-    file is first run (None when nothing later runs it)."""
+    """One flagged fetch: its 1-based (first, last) line, the file it saved or
+    None, and the 1-based line where that file first runs or None."""
 
     first_line: int
     last_line: int
@@ -526,11 +375,7 @@ class _Download:
 
 def _findings(root) -> tuple[list[_Download], set[int]]:
     """(every download under ROOT, lines carrying a verification), all 1-based.
-
-    Recurses into the bodies something executes, so a download inside
-    `bash -c "…"` or a `bash <<'EOF'` heredoc is judged as the command it becomes;
-    its lines (and its execution line, if any) are reported relative to the
-    enclosing script."""
+    It recurses into each executed script."""
     downloads: list[_Download] = []
     verified: set[int] = set()
     for command in iter_nodes(root, "command"):
@@ -570,28 +415,12 @@ def _findings(root) -> tuple[list[_Download], set[int]]:
 
 
 def violations(text: str) -> list[tuple[int, str]]:
-    """(1-based line, message) for every artifact download this check flags —
-    either unverified, or (pin-exempt'd) run with no proof it saved real bytes.
-
-    Detection walks the bash grammar, so a `\\`-continued download is ONE node
-    (reported at its first line), a download written in a comment is a `comment`
-    node rather than a command, and one written inside a message string or a
-    heredoc body is text the grammar yields no command from. A verification is
-    likewise a real command, so a ``# TODO: verify with sha256sum`` cannot satisfy
-    the gate. The raw physical lines are kept for the ``# pin-exempt:``/
-    ``# empty-download-ok:`` opt-outs, which by definition live in a comment
-    (accepted on any physical line of the flagged command, or the line directly
-    above it)."""
+    """(1-based line, message) for every download this check flags: unverified,
+    or pin-exempt and run with no proof that it saved real bytes."""
     raw = source_lines(text)
     said = shell_comments(text)
     downloads, verified = _findings(parse(text))
-    # One finding per line, carrying the WIDEST span that starts there: two
-    # downloads can begin on the same row (`curl -o a x; curl -o b y`, or a
-    # `bash -c` string whose fetch sits on the line that opened it), and a line
-    # reported twice would be a duplicate finding — plus the wider span gives the
-    # `pin-exempt` lookup every physical line the reader would put it on. Ties
-    # keep the first download seen (document order), same as the plain `max`
-    # this replaced.
+    # One finding per line, with the WIDEST span that starts there.
     widest: dict[int, _Download] = {}
     for download in downloads:
         current = widest.get(download.first_line)
@@ -601,21 +430,17 @@ def violations(text: str) -> list[tuple[int, str]]:
     hits: list[tuple[int, str]] = []
     for index, start in enumerate(starts):
         download = widest[start]
-        # Each download must carry its OWN check: the scan reaches _WINDOW lines
-        # past it and stops before the next download, so one checksum can't cover
-        # two fetches.
+        # The window stops before the next download, so one checksum covers one fetch.
         limit = start + _WINDOW
         if index + 1 < len(starts):
             limit = min(limit, starts[index + 1] - 1)
         if any(start <= line <= limit for line in verified):
-            continue  # a real checksum/signature makes both arms moot
+            continue
         if not annotated_near(
             raw, start, OPT_OUT, span_end=download.last_line, comments=said
         ):
             hits.append((start, MESSAGE))
             continue
-        # The annotation may sit anywhere between the download and the run it
-        # excuses — the same range a real `[[ -s FILE ]]` guard would occupy.
         if download.exec_line is not None and not annotated_near(
             raw, start, EMPTY_OPT_OUT, span_end=download.exec_line, comments=said
         ):

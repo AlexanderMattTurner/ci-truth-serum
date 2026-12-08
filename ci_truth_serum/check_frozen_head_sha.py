@@ -2,43 +2,22 @@
 """
 Flag `github.event.pull_request.head.sha` in a step's `run:` or `with:` value.
 
-The event payload is frozen at trigger time: `github.event.pull_request.head.sha`
-is the head commit as it stood when the workflow was *queued*, not the commit the
-job actually checked out. A force-push or the routine autofix-amend (which
-rewrites the PR head and force-pushes) moves the real head after the trigger
-fires, so a step that scopes a diff/range to that stale SHA silently mis-scopes:
-`git diff <frozen>...HEAD` spans the whole branch history (the frozen SHA is no
-longer an ancestor), and `actions/checkout` `ref: <frozen>` fetches a commit that
-may no longer exist. The correct head is derived from the checkout itself —
-`git rev-parse HEAD` after `actions/checkout` — never from the event payload.
+The event payload holds the head commit at trigger time. A force-push, such as an
+autofix amend, moves the real head later. Then `git diff <frozen>...HEAD` spans the
+whole branch, and `actions/checkout` with `ref: <frozen>` can fetch a lost commit.
+Take the head from `git rev-parse HEAD` after `actions/checkout`.
 
-This lint scans every workflow/composite-action step's inline `run:` script and
-its `with:` input values for the frozen expression and fails on each hit. Only
-`head.sha` is matched: `github.event.pull_request.base.sha` (the correct base for
-a range) and `github.event.pull_request.head.ref` (a branch name, re-resolved on
-checkout) are legitimate and untouched.
+The check reads the `run:` script and the `with:` values of each step. The base
+SHA and the head ref pass.
 
-A genuine use — pinning `--force-with-lease=<ref>:<frozen>` so a concurrent push
-rejects the amend, where the *point* is to compare against the pre-trigger head —
-opts out with a `# frozen-head-ok: <reason>` comment anywhere in the step block.
-The reason is mandatory.
+An `env:` value that binds the frozen SHA counts only where a step spends it. That
+is an end of a `git` revision range, or the checkout `ref:`.
+The check parses the `run:` script with the bash grammar, so a range in a printed
+message is text.
 
-An `env:` value binding the frozen SHA is judged by what CONSUMES it, not by the
-binding. Routing the expression through `env:` is the shape the template-
-injection lints demand, so most bindings are correct and flagging them all is
-noise: on a 50-workflow tree, 41 of the 45 uses sit under `env:` and none is a
-defect. The lint therefore follows the variable and fires only where the frozen
-value mis-scopes — as an endpoint of a `git` revision range (`$SHA...HEAD`), or
-as `actions/checkout`'s `ref:`. Those are the two positions the direct rule above
-already bans, so an env var is no longer a one-hop route around a Tier 1 check.
-
-Reading the range endpoint is a structural question, so the `run:` script is
-parsed with the bash grammar and only a `git` command's own words are judged
-(`.claude/rules/shell-lint-parsing.md`). A range quoted inside a message a
-command prints names no `git` command, so it is text and stays silent.
-
-Globs every workflow + composite action like check_inline_run_length; argv is
-ignored.
+A step that needs the trigger-time head, such as a `--force-with-lease` pin, opts
+out with `# frozen-head-ok: <reason>` in the step block. The reason is required.
+The check reads every workflow and composite action, and ignores argv.
 """
 
 import re
@@ -68,14 +47,9 @@ WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
 ALLOW = "frozen-head-ok"
 
-# The frozen head-SHA context. `\b` after `sha` keeps `head.sha` from also
-# matching a hypothetical `head.sha_short`; `base.sha` and `head.ref` never match.
+# The frozen head-SHA context. The `\b` skips a name such as `head.sha_short`.
 FROZEN = re.compile(r"github\.event\.pull_request\.head\.sha\b")
-# The opt-out: `# frozen-head-ok: <reason>` with a non-empty reason after the colon.
-# Built by the shared matcher, not hand-rolled: this searches a whole multi-line
-# job block, and a hand-spelled `\s*` reason gap crosses a NEWLINE — so a bare
-# `# frozen-head-ok:` at end of line adopted the next line's first character as
-# its "reason" and suppressed the lint with an empty claim.
+# The opt-out with a reason. The shared matcher keeps the reason on the marker line.
 _ALLOW_RE = annotation_re(ALLOW)
 
 _MESSAGE = (
@@ -99,25 +73,18 @@ _ENV_MESSAGE = (
     f"'# {ALLOW}: <reason>'."
 )
 
-# The shells that are a different LANGUAGE, where parsing the script as bash
-# would report on text the grammar never understood. Named as an exclusion, not
-# as an allowlist of bash spellings: a custom template
-# (`bash --noprofile --norc -eo pipefail {0}`) is still bash, and an allowlist
-# would skip it — a fail-open on the one shape an author writes deliberately.
+# The shells that are not bash. An exclusion list keeps a custom bash template in scope.
 _NON_BASH_SHELLS = frozenset({"python", "pwsh", "powershell", "cmd"})
 
 
 def _shell_ref(name: str) -> str:
-    """The regex source for a shell reference to NAME — `$NAME` or `${NAME}`. The
-    negative lookahead stops `$HEAD_SHA_BASE` from matching `HEAD_SHA`, which
-    would report a different variable."""
+    """The regex source for `$NAME` or `${NAME}`, so `$HEAD_SHA_BASE` is not `HEAD_SHA`."""
     escaped = re.escape(name)
     return rf"\$(?:{escaped}(?![A-Za-z0-9_])|\{{{escaped}\}})"
 
 
 def _range_use(name: str) -> "re.Pattern[str]":
-    """Matches NAME spent as an endpoint of a git revision range — `$NAME...X` or
-    `X..${NAME}`."""
+    """Matches NAME as an end of a git revision range, such as `$NAME...X`."""
     ref = _shell_ref(name)
     return re.compile(rf"{ref}\s*\.{{2,3}}|\.{{2,3}}\s*{ref}")
 
@@ -135,9 +102,7 @@ def _env_names_binding_frozen(scope: object) -> set[str]:
 
 
 def _git_range_words(script: str) -> list[str]:
-    """Every word of every `git` command in SCRIPT. Only a `git` command's own
-    words can carry a revision range, so a range inside a printed message or a
-    heredoc body — neither of which is a `git` command — is never returned."""
+    """Every word of every `git` command in SCRIPT, without printed text."""
     words: list[str] = []
     for command in iter_nodes(parse(script), "command"):
         if command_name(command) == "git":
@@ -165,14 +130,12 @@ def _spends_as_checkout_ref(step: dict, name: str) -> bool:
     ref = inputs.get("ref") if isinstance(inputs, dict) else None
     if not isinstance(ref, str):
         return False
-    # A `with:` value is an expression, never shell, so `${{ env.NAME }}` is the
-    # only spelling that reaches the variable here.
+    # A `with:` value reaches the variable only as `${{ env.NAME }}`.
     return bool(re.search(rf"env\.{re.escape(name)}(?![A-Za-z0-9_])", ref))
 
 
 def _env_scopes(doc: dict) -> list[tuple[object, list[dict]]]:
-    """(scope, steps the scope's `env:` reaches) for every level that can declare
-    one: the workflow, each job, each step, and a composite action's `runs`."""
+    """(scope, steps that its `env:` reaches) for each level that can declare one."""
     scopes: list[tuple[object, list[dict]]] = []
     all_steps = _all_steps(doc)
     scopes.append((doc, all_steps))
@@ -189,8 +152,7 @@ def _env_scopes(doc: dict) -> list[tuple[object, list[dict]]]:
 
 
 def _step_candidates(step: dict) -> list[str]:
-    """Every string a step exposes to this lint: its inline `run:` script and each
-    scalar value under `with:`."""
+    """The inline `run:` script of a step and each scalar value under `with:`."""
     candidates: list[str] = []
     run = step.get("run")
     if isinstance(run, str):
@@ -202,11 +164,9 @@ def _step_candidates(step: dict) -> list[str]:
 
 
 def _step_block(lines: list[str], start_1based: int) -> str:
-    """The source lines of the step beginning at START_1BASED: that line plus every
-    following line indented deeper than it (blank lines included), stopping at the
-    next line indented the same or shallower — i.e. the next list item / sibling
-    key. Used to find an opt-out comment scoped to the offending step, including a
-    `#` comment trailing a `with:` value that PyYAML would have discarded."""
+    """The source lines of the step that starts at START_1BASED.
+
+    The block ends at the next line with the same or a smaller indent."""
     i = start_1based - 1
     if i < 0 or i >= len(lines):
         return ""
@@ -223,26 +183,16 @@ def _step_block(lines: list[str], start_1based: int) -> str:
 
 
 def _step_opted_out(block: str) -> bool:
-    """True when a reason-bearing `# frozen-head-ok:` marks this step.
+    """True when a `# frozen-head-ok:` with a reason marks this step.
 
-    The step holds two languages, and `yaml_script_view` keeps the surface each
-    one writes a marker on:
-
-      * a real YAML comment beside the step's keys;
-      * the step's `run:` value, whatever style it is written in, where a `#`
-        opens a shell comment. This is where the marker goes beside the line
-        that spends the SHA. A one-line `run: 'git diff  # frozen-head-ok: x'`
-        carries the marker as surely as a `run: |` body does.
-
-    The view blanks every other byte. A `#` inside a quoted scalar is a value,
-    so `name: "# frozen-head-ok: x"` marks nothing — the step's own author
-    writes that name, and honouring it would let them switch the check off.
+    The marker sits in a YAML comment or in a `run:` value of any style. A `#`
+    inside a quoted `name:` value marks nothing.
     """
     return any(_ALLOW_RE.search(shown) for shown in yaml_script_view(block))
 
 
 def _iter_steps(container: object) -> list[dict]:
-    """The step dicts of a job/composite-action `steps:` list."""
+    """The step dicts of a `steps:` list."""
     steps = container.get("steps") if isinstance(container, dict) else None
     if not isinstance(steps, list):
         return []
@@ -261,9 +211,9 @@ def _all_steps(doc: dict) -> list[dict]:
 
 
 def find_violations(text: str) -> list[tuple[int | None, str]]:
-    """(line, message) for every step whose `run:`/`with:` uses the frozen head
-    SHA without an opt-out. An unparseable workflow is reported as a violation
-    (line None) rather than passed as clean — a false-green on the file under test."""
+    """(line, message) for every step that uses the frozen head SHA without an opt-out.
+
+    A workflow that will not parse is a violation with line None."""
     try:
         doc = yaml.load(text, Loader=_LineLoader)
     except yaml.YAMLError as err:
@@ -283,9 +233,7 @@ def find_violations(text: str) -> list[tuple[int | None, str]]:
     flagged: set[int | None] = set()
 
     def report(step: dict, message: str) -> None:
-        """Record one finding for STEP unless its block opts out, or unless the
-        step already carries one — a step spending the SHA directly AND through
-        an env var has one edit to make, so it earns one line."""
+        """Record one finding for STEP, unless it opts out or has a finding."""
         line = step.get(LINE_KEY)
         block = _step_block(lines, line) if isinstance(line, int) else ""
         if _step_opted_out(block) or line in flagged:

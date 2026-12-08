@@ -1,54 +1,25 @@
 #!/usr/bin/env python3
-"""
-Flag a job that EXECUTES code resolved from an untrusted checkout while secrets
+"""Flag a job that EXECUTES code resolved from an untrusted checkout while secrets
 are live in that job.
 
-``check_trusted_base`` reports the *shape* — privilege sitting in a job that
-checked out the PR head. This lint reports the *evidence*: the specific step
-whose executed bytes come out of that checkout. The two cover different halves,
-so a job this lint would report is skipped when ``check_trusted_base`` already
-reports it (no duplicate finding), and reported when it does not — including
-when the file carries a ``# trusted-base-ok`` opt-out, because the reason that
-opt-out is usually given ("it only runs the base branch's trusted copy") is
-exactly the claim this lint exists to test.
+``check_trusted_base`` reports a privileged job that checks out the PR head.
+This check reports the step that runs code from that checkout, and it skips a
+job that ``check_trusted_base`` already reports. ``# trusted-base-ok`` does not
+suppress it. It counts three forms of execution from ``$GITHUB_WORKSPACE``:
 
-THE THREE EXECUTION FORMS, each resolved from ``$GITHUB_WORKSPACE`` — i.e. from
-the checked-out pull-request head, which the PR author rewrites at will:
+  1. ``uses: ./path``, a local composite action;
+  2. a package-manager script (``pnpm <script>``, ``npm run``, ``yarn``,
+     ``npx``, ``make``) from the checkout's manifest;
+  3. a workspace path (``bash ./x.sh``, ``node x.mjs``, ``./bin/x``), a
+     ``python -m`` module the checkout holds, or ``pytest``.
 
-  1. ``uses: ./path`` — GitHub reads a LOCAL composite action's manifest out of
-     the workspace. The PR rewrites ``action.yml`` and gets arbitrary steps.
-  2. a ``run:`` invoking a workspace-relative package-manager script —
-     ``pnpm <script>`` / ``npm run <script>`` / ``yarn <script>`` /
-     ``npx <bin>`` / ``make <target>``. The body comes from the checked-out
-     ``package.json`` / ``Makefile``.
-  3. a ``run:`` executing a workspace-relative path — ``bash ./scripts/x.sh``,
-     ``node scripts/x.mjs``, ``./bin/x``, ``python scripts/x.py`` — or a module
-     the checkout holds (``python -m pkg``), or ``pytest``, which imports the
-     checkout's tests. ``env`` and ``uv run`` prefixes are read through.
+The unit is the JOB. An earlier step can write ``$GITHUB_ENV`` and
+``$GITHUB_PATH``, which apply to every later step. So the order of steps and a
+copy in ``$RUNNER_TEMP`` do not help. Under ``pull_request``, a run from the
+merge commit before a re-checkout of the default branch counts too.
 
-THE UNIT OF ANALYSIS IS THE JOB, NOT THE STEP. One attacker-controlled step
-compromises every later step in the same job: it can append to ``$GITHUB_ENV``
-(``BASH_ENV``, ``NODE_OPTIONS``) and ``$GITHUB_PATH``, both of which GitHub
-applies to all subsequent steps. So "the untrusted execution happens before the
-secret-bearing step" is not a defence, and neither is staging a trusted copy of
-a script into ``$RUNNER_TEMP`` and running that — same uid, same PATH, so an
-earlier attacker step owns both. A ``$RUNNER_TEMP``-anchored ``run:`` is
-therefore not *itself* counted as an execution form, but it is not a rescue
-either: the job is still reported for whichever of the three forms it does have.
-
-THE MERGE COMMIT. Under ``pull_request``, a checkout with no ``ref:`` stages the
-PR's merge commit. Most repos accept that, because a branch pusher can also edit
-the workflow. A later checkout of the default branch in the same job says the
-author does not trust that tree with what follows. So a workspace execution
-BEFORE that re-checkout is reported. A re-checkout undoes neither file above.
-
-The only real fix is to move the credential out of the job that touches the
-untrusted tree (a two-job split, as in a repair/land pair), or to stop executing
-workspace-resolved code there at all.
-
-An opt-out is a ``# untrusted-exec-ok: <reason>`` comment inside the offending
-JOB's block; the reason is REQUIRED (a bare marker states nothing and does not
-suppress). ``# trusted-base-ok`` deliberately does NOT suppress this lint.
+Move the credential to another job, or run no workspace code there. Opt out
+with ``# untrusted-exec-ok: <reason>`` inside the job's block.
 """
 
 import posixpath
@@ -86,10 +57,8 @@ ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
 ALLOW = "untrusted-exec-ok"
 _ALLOW_RE = annotation_re(ALLOW)
 
-# A checkout `ref:` that resolves to the pull-request head. `matrix.*head*` covers
-# a fan-out whose matrix entries were built from PR heads (`matrix.pr.head_ref`) —
-# deliberately keyed on the word "head" so an ordinary axis (`matrix.os`) never
-# matches.
+# A checkout `ref:` that resolves to the pull-request head, or a `matrix` value
+# with "head" in its name (`matrix.pr.head_ref`).
 PR_HEAD_REF = re.compile(
     r"github\.event\.pull_request\.head\.(?:sha|ref)"
     r"|github\.head_ref"
@@ -98,31 +67,24 @@ PR_HEAD_REF = re.compile(
 # The same head reached from a privileged follow-up workflow. Conditionally
 # untrusted: see _TRIGGER_PINNED.
 WORKFLOW_RUN_REF = re.compile(r"github\.event\.workflow_run\.head_(?:sha|branch)")
-# A job `if:` that pins WHICH upstream run may reach this job — to a push, or to a
-# branch literal. Such a run's head is a merged commit on a branch the repo
-# controls, not a pull-request head, so the checkout is trusted after all. Only
-# the workflow_run form can be rescued this way; a `pull_request.head` ref is
-# untrusted no matter what gates the job.
+# A job `if:` that pins the upstream run to a push or a branch literal. That
+# makes a workflow_run head trusted, but never a `pull_request.head` ref.
 _TRIGGER_PINNED = re.compile(r"workflow_run\.(?:head_branch|event)\s*==\s*['\"]")
 # The spellings of a `pull_request` run's own merge commit, which the PR author writes.
 _MERGE_REF = re.compile(
     r"github\.(?:sha|ref)\b|github\.event\.pull_request\.merge_commit_sha|^refs/pull/"
 )
 _SECRET_REF = re.compile(r"secrets\.(?P<name>\w+)")
-# The default GITHUB_TOKEN is only worth stealing when the job can write with it;
-# a read-scoped one in a job env is noise, not a finding.
+# The default GITHUB_TOKEN counts only when the job can write with it.
 _DEFAULT_TOKEN = "GITHUB_TOKEN"
 
 
 # Package managers whose subcommand runs a script body out of the workspace
-# manifest. `npx`/`pnpx`/`bunx` take a bin name directly (resolved from the
-# workspace's node_modules), so they have no subcommand layer.
+# manifest. `npx`/`pnpx`/`bunx` take a bin name directly.
 _SCRIPT_RUNNERS = frozenset({"npm", "pnpm", "yarn", "bun"})
 _BIN_RUNNERS = frozenset({"npx", "pnpx", "bunx"})
-# Subcommands that fetch/inspect dependencies rather than run a manifest script.
-# `install` DOES run the manifest's lifecycle scripts, but it is the single most
-# common step in any CI job — flagging it would report the idiom, not the defect
-# (see the module docstring's precision note); it is left uncovered on purpose.
+# Subcommands that fetch or inspect dependencies. `install` runs lifecycle
+# scripts, but it is in every CI job, so the check does not count it.
 _NON_SCRIPT_SUBCOMMANDS = frozenset(
     {
         "install",
@@ -225,16 +187,13 @@ _UV_RUN_VALUE_OPTIONS = frozenset(
         "--config-setting",
     }
 )
-# A filename that is executable content even without a directory component, so
-# `bash build.sh` counts as a workspace path the same way `bash ci/build.sh` does.
+# A filename that is a workspace path even without a directory (`bash build.sh`).
 _SCRIPT_SUFFIX = re.compile(r"\.(?:sh|bash|zsh|mjs|cjs|js|ts|py|rb|pl)$")
 
 
 def _words(command) -> list[str]:
-    """The literal source words of a tree-sitter ``command`` node, in order.
-
-    Redirections and variable assignments are dropped, so ``FOO=1 bash x.sh``
-    yields ``["bash", "x.sh"]`` — the caller always sees the real argv head."""
+    """The literal source words of a tree-sitter ``command`` node, in order,
+    without redirects and assignments."""
     out = []
     for child in command.children:
         if child.type in (
@@ -248,13 +207,8 @@ def _words(command) -> list[str]:
 
 
 def _is_workspace_path(word: str) -> bool:
-    """True when WORD is a path GitHub resolves inside ``$GITHUB_WORKSPACE``.
-
-    Anything anchored elsewhere is excluded: an absolute path, ``~``, and — the
-    case that matters here — any word opening with an expansion (``$RUNNER_TEMP``,
-    ``${{ steps.x.outputs.dir }}``), whose target this lint cannot know and must
-    not guess at. Such a step is not counted as an execution form; it is also not
-    a rescue, because a job reported for one of the other forms already owns it.
+    """True when WORD is a path GitHub resolves inside ``$GITHUB_WORKSPACE``. An
+    absolute path, ``~`` and a leading expansion do not count.
     """
     bare = unquote(word)
     if not bare or bare.startswith(("-", "/", "~", "$")):
@@ -269,11 +223,7 @@ def _first_operand(words: list[str]) -> str:
 
 def _script_execution(words: list[str]) -> tuple[str, str | None]:
     """The execution form WORDS is, as ``(label, path)``, or ``("", None)`` for none.
-
-    PATH is the workspace-relative file the command runs, or None when the command
-    resolves its code from the working directory (`make`, `pnpm build`, `pytest`).
-    Covers forms 2 and 3 of the module docstring; form 1 (`uses: ./…`) is a YAML
-    key, not a shell command, and is detected by the caller.
+    PATH is None when the code resolves from the working directory (`make`).
     """
     if not words:
         return "", None
@@ -341,19 +291,13 @@ def _module_operand(args: list[str]) -> str:
 
 
 def _is_workspace_module(module: str) -> bool:
-    """True when `python -m MODULE` imports a package or module from the checkout.
-
-    Python puts the working directory first on the import path, so a top-level
-    name that exists in the checkout shadows any installed one."""
+    """True when `python -m MODULE` imports a package or module from the checkout."""
     top = module.split(".", 1)[0]
     return (REPO_ROOT / top).is_dir() or (REPO_ROOT / f"{top}.py").is_file()
 
 
 def _uv_run_execution(args: list[str]) -> tuple[str, str | None]:
-    """The execution form of `uv run ARGS`, judged as the command uv starts.
-
-    `uv run` syncs and installs the checkout's own project first. This lint does
-    not count that, for the reason it does not count `pnpm install`."""
+    """The execution form of `uv run ARGS`, judged as the command uv starts."""
     args = [unquote(w) for w in args]
     while args and args[0].startswith("-"):
         flag = args.pop(0)
@@ -374,10 +318,7 @@ def _uv_run_execution(args: list[str]) -> tuple[str, str | None]:
 
 def run_execution_paths(script: str) -> list[tuple[str, str | None]]:
     """Every attacker-controlled execution in one ``run:`` body, as ``(label, path)``.
-
-    tree-sitter never raises on malformed shell (errors become ERROR nodes), so a
-    ``run:`` this cannot parse simply yields nothing. The one loud case is
-    ``PathologicalInputError``, which is re-raised rather than swallowed."""
+    ``PathologicalInputError`` propagates."""
     if not isinstance(script, str) or not script.strip():
         return []
     found = []
@@ -396,18 +337,14 @@ def run_executions(script: str) -> list[str]:
 def step_executions(step: dict) -> list[str]:
     """Every attacker-controlled execution form in one step, as labels."""
     uses = str(step.get("uses", "")).strip()
-    # GitHub resolves a `uses:` starting with `.` against $GITHUB_WORKSPACE — the
-    # checked-out tree — so the PR supplies the action's manifest and its steps.
+    # GitHub resolves a `uses:` starting with `.` against $GITHUB_WORKSPACE.
     if uses.startswith("./") or uses == ".":
         return [f"local composite action `uses: {uses}`"]
     return run_executions(step.get("run"))
 
 
 def _workspace_dir(value: object) -> str | None:
-    """VALUE as a normalised directory inside the workspace, or None when it is not.
-
-    An expression, a variable, an absolute path or one that climbs out names a
-    place this lint cannot resolve, so it declines rather than guesses."""
+    """VALUE as a normalised directory inside the workspace, or None."""
     text = str(value or ".").strip()
     if not text or text.startswith(("/", "~", "$")) or "${{" in text:
         return None
@@ -416,10 +353,8 @@ def _workspace_dir(value: object) -> str | None:
 
 
 def step_execution_dirs(step: dict) -> list[tuple[str, str]]:
-    """Every execution in one step as ``(label, workspace path it runs from)``.
-
-    A relative path resolves against the step's `working-directory`, and a step
-    whose directory lies outside the workspace runs nothing from a checkout."""
+    """Every execution in one step as ``(label, workspace path it runs from)``,
+    relative to the step's `working-directory`."""
     uses = str(step.get("uses", "")).strip()
     if uses.startswith("./") or uses == ".":
         return [(f"local composite action `uses: {uses}`", posixpath.normpath(uses))]
@@ -439,13 +374,8 @@ def _steps(cfg: dict) -> list[dict]:
 
 
 def job_checks_out_untrusted(cfg: dict) -> bool:
-    """True when a step in the job checks out attacker-controlled content — an
-    ``actions/checkout`` whose ``ref`` interpolates a pull-request head, or an
-    unpinned workflow_run head (see ``_TRIGGER_PINNED``).
-
-    Only a named head CONTEXT counts. An opaque ref (``steps.x.outputs.head_sha``,
-    ``needs.y.outputs.head``) is deliberately not guessed at: this lint trades
-    that recall for the precision that keeps it default-on."""
+    """True when an ``actions/checkout`` in the job names a pull-request head or
+    an unpinned workflow_run head. An opaque step output does not count."""
     pinned = bool(_TRIGGER_PINNED.search(str(cfg.get("if", ""))))
     for step in _steps(cfg):
         uses = step.get("uses")
@@ -461,11 +391,8 @@ def job_checks_out_untrusted(cfg: dict) -> bool:
 
 
 def _own_checkout(step: dict) -> tuple[str, str] | None:
-    """``(directory, ref)`` for an `actions/checkout` of THIS repository, else None.
-
-    A checkout of another repository stages that repository's tree, not the pull
-    request's. A `path:` this lint cannot resolve makes the step unknown, so it
-    declines rather than guesses."""
+    """``(directory, ref)`` for an `actions/checkout` of THIS repository with a
+    readable `path:`, else None."""
     uses = step.get("uses")
     if not is_checkout_uses(uses):
         return None
@@ -493,13 +420,6 @@ def _names_a_fixed_branch(ref: str) -> bool:
 def merge_ref_executions(doc: dict, cfg: dict) -> tuple[int | None, list[str]]:
     """The executions a `pull_request` job runs from the PR's merge commit before
     it re-checks out a fixed branch, with the first one's line.
-
-    Under `pull_request`, a checkout with no `ref:` stages the merge commit, which
-    the PR author writes. A same-repository PR gets the secrets. On most repos that
-    is accepted, because whoever pushes a branch can also edit the workflow. A later
-    checkout of the default branch is the job's own statement that the earlier tree
-    must not run with what follows. But code that already ran from that tree could
-    write $GITHUB_ENV or $GITHUB_PATH, and the re-checkout undoes neither.
     """
     if not has_trigger(doc, "pull_request"):
         return None, []
@@ -530,11 +450,7 @@ def merge_ref_executions(doc: dict, cfg: dict) -> tuple[int | None, list[str]]:
 
 
 def _secret_names(value: object) -> set[str]:
-    """Every ``secrets.NAME`` referenced anywhere inside VALUE (recursively).
-
-    Keys are scanned as well as values, so a mapping whose KEY carries the
-    expression is not missed. ``LINE_KEY`` is the LineLoader's own annotation,
-    not workflow content."""
+    """Every ``secrets.NAME`` in the keys and values of VALUE (recursively)."""
     if isinstance(value, dict):
         parts = [
             _secret_names(part)
@@ -550,13 +466,8 @@ def _secret_names(value: object) -> set[str]:
 
 
 def live_secrets(doc: dict, cfg: dict) -> set[str]:
-    """The secrets readable by code running in this job, by name.
-
-    Workflow-level ``env`` is inherited; the job's own ``env`` and every step's
-    ``env``/``with`` are in reach; ``secrets: inherit`` on a called workflow hands
-    over the lot. The default ``GITHUB_TOKEN`` counts when the job can write with
-    it, named or not: the runner receives it for every job. A read-scoped one is
-    not worth stealing. A job's own ``permissions:`` replaces the workflow's.
+    """The secrets readable by code running in this job, by name. A writable
+    ``GITHUB_TOKEN`` counts, named or not.
     """
     names = _secret_names(doc.get("env"))
     names |= _secret_names(cfg.get("env"))
@@ -575,14 +486,8 @@ def live_secrets(doc: dict, cfg: dict) -> set[str]:
 
 
 def _opted_out(block: str) -> bool:
-    """True when the job's own source block carries a reason-bearing opt-out.
-
-    Job-scoped, so an annotation on a sibling job can never suppress this one.
-    Read from `yaml_script_view`, which keeps a real YAML comment and a `run:`
-    value in any style — the two places a job may carry a marker. A `#` inside a
-    quoted scalar stays content, so `name: "# untrusted-exec-ok: x"` marks
-    nothing.
-    """
+    """True when the job's own block carries a reason-bearing opt-out in its
+    `yaml_script_view`."""
     return any(_ALLOW_RE.search(line) for line in yaml_script_view(block))
 
 
@@ -642,11 +547,8 @@ def _message(name: str, forms: list[str], secrets: list[str], source: str) -> st
 
 
 def check_file(path: Path) -> list[tuple[int | None, str]]:
-    """(line, message) for every violation in PATH.
-
-    An unparseable workflow is reported as a violation rather than passed clean:
-    this file IS the artifact under test, so "no findings" on it would be a
-    false green."""
+    """(line, message) for every violation in PATH. A file that PyYAML cannot
+    parse is a finding."""
     text = path.read_text(encoding="utf-8")
     try:
         doc = yaml.load(text, Loader=_LineLoader)

@@ -1,25 +1,16 @@
 #!/usr/bin/env python3
 """Verify the release version markers agree: git tag, changelog, AUR.
 
-A release pipeline leaves the version in several places — a `v*` git tag, the
-changelog's top dated heading, and (for a repo that ships to the Arch User
-Repository) a `PKGBUILD`'s `pkgver=` — and any pair can drift: a tag pushed
-before the changelog was promoted, a changelog roll that never got tagged, a
-PKGBUILD nobody bumped. This canary asserts they are EQUAL and prints exactly
-what disagrees when they aren't, so downstream repos run one `release-canary`
-step instead of each hand-rolling the comparison.
+A release leaves its version in a `v*` git tag, in the changelog's top dated
+heading, and maybe in a `PKGBUILD`'s `pkgver=`. Any pair can drift. This canary
+asserts that they are EQUAL, and it prints each marker that disagrees.
 
-Every marker is read locally — a git tag list, two file parses — so the tool
-makes no network request and needs no registry credentials. That is what lets it
-run in the same restricted job that cut the release.
+It reads every marker locally, so it needs no network and no credentials.
 
-AUR is OPTIONAL: an absent PKGBUILD, or a `pkgver` computed at build time by a
-`pkgver()` function / `$(…)` expansion that cannot be read statically, is
-skipped, never a failure. Tag and changelog are mandatory — a None among them is
-a `missing marker` failure, which is what a half-finished release looks like.
+The tag and the changelog are mandatory, so a missing one fails. The AUR marker
+is OPTIONAL: an absent PKGBUILD, or a `pkgver` computed at build time, is skipped.
 
-Not a pre-commit lint and not in any tier aggregate — like `sync-required-checks`,
-it is an apply-side console script::
+It is a console script, not a pre-commit lint::
 
     release-canary                     # tag + changelog in the current repo
     release-canary --changelog CHANGELOG.md --repo-dir .
@@ -32,10 +23,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-# X.Y.Z with optional pre-release/build suffix; the numeric triple orders the
-# comparison, a pre-release suffix ranks below its release (SemVer rule 11's
-# common case — full pre-release field-by-field ordering is out of scope and
-# release pipelines here never compare two pre-releases).
+# X.Y.Z with an optional pre-release or build suffix. A pre-release ranks below its
+# release, but two pre-releases do not compare field by field.
 _SEMVER = re.compile(
     r"^v?(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)(?P<pre>-[0-9A-Za-z.-]+)?"
     r"(?:\+[0-9A-Za-z.-]+)?$"
@@ -102,10 +91,8 @@ def pkgbuild_version(text: str) -> str | None:
     """The AUR package version from a PKGBUILD's `pkgver=`, normalized without a
     leading `v`, or None when no static release version can be read.
 
-    Returns None (skip AUR, never fail) when TEXT has a `pkgver()` function or a
-    `pkgver=` whose value is a `$(…)`/backtick/`$var` expansion — those compute
-    the version at build time and can't be resolved offline. The last static
-    `pkgver=` wins, matching bash's last-assignment-wins."""
+    A `pkgver()` function or an expanded `pkgver=` value computes the version at
+    build time, so the result is None. The last static `pkgver=` wins, as in bash."""
     if _PKGVER_FUNC.search(text):
         return None
     version = None
@@ -127,10 +114,8 @@ def compare(
 ) -> list[str]:
     """Human-readable report lines; empty means every present marker agrees.
 
-    tag/changelog are mandatory (a None among them is a `missing marker`
-    failure). AUR is optional: it is folded in only when AUR is not None, so an
-    absent PKGBUILD never fails the canary, but a PKGBUILD that disagrees
-    does."""
+    A None tag or changelog is a `missing marker` failure. A None AUR is skipped,
+    but an AUR version that disagrees fails."""
     labeled = [
         ("git tag (max v*)", tag),
         ("changelog (top dated heading)", changelog),

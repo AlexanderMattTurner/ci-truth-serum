@@ -44,13 +44,10 @@ has_marker_triple() {
 }
 
 # committed_marker_paths BASE_REF [REF] — paths whose content in REF (default HEAD) carries the
-# marker triple. It reads the COMMIT and never the worktree, so an edit a resolver left unpushed
-# cannot change the verdict about what a consumer would check out. A path whose BASE_REF copy
-# already carries markers is skipped, so a repository that keeps marker text on purpose — a test
-# fixture, a document about conflicts — is never withheld from itself.
-#
-# A failed scan returns git's own status, so the caller can tell "no markers" from "the scan never
-# ran". Read it: a caller that discards it reports a broken scan as a clean branch.
+# marker triple. It reads the COMMIT, not the worktree, so an unpushed resolver edit cannot
+# change the verdict. It skips a path whose BASE_REF copy already has markers, such as a test
+# fixture. A failed scan returns git's own status, so a caller can tell "no markers" from
+# "the scan never ran". A caller that discards it reports a broken scan as a clean branch.
 committed_marker_paths() {
   local base_ref="${1:?committed_marker_paths: BASE_REF required}" ref="${2:-HEAD}" listing f rc=0 rc_f=0
   listing="$(git grep -lE "$CONFLICT_MARKER_RE" "$ref" -- .)" || rc=$?

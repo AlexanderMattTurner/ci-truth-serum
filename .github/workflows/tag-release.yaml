@@ -1,11 +1,9 @@
 name: Tag release (post-merge)
 
-# After a push to the default branch, push a vX.Y.Z tag when this push advanced
-# package.json's version and the tag is missing, then publish the GitHub
-# Release with that version's CHANGELOG section as notes. The pre-merge bump
-# rides in via release-prep.yaml; this only adds the tag and release, neither
-# of which appears as the latest commit, so main's visible head stays the real
-# merge/squash commit.
+# After a push to the default branch, push a vX.Y.Z tag when package.json's version
+# advanced and the tag is missing. Then publish the GitHub Release with that version's
+# CHANGELOG section as notes. release-prep.yaml brings the pre-merge bump. A tag and a
+# release are not commits, so main's visible head stays the real merge commit.
 
 on:
   push:
@@ -30,10 +28,8 @@ jobs:
         with:
           # Need HEAD~1 to detect a version change in this push.
           fetch-depth: 2
-          # An org PAT lets the tag push clear any tag protection and, unlike a
-          # personal PAT, belongs to an account with write access to this repo
-          # (a user PAT for a different account pushes as its owner and 403s);
-          # falls back to GITHUB_TOKEN when the org PAT is unset.
+          # An org PAT can push past tag protection, and it belongs to an account with write
+          # access here. A user PAT for another account gets a 403. GITHUB_TOKEN is the fallback.
           token: ${{ secrets.TEMPLATE_SYNC_TOKEN_ORG || github.token }}
 
       - name: Set up Node.js
@@ -43,9 +39,8 @@ jobs:
 
       - name: Tag and publish the release if the version advanced
         env:
-          # gh needs a token for `release view`/`release create`; same org PAT
-          # fallback as the checkout so tag protection rules don't differ
-          # between the tag push and the release.
+          # gh needs a token for `release view` and `release create`. It takes the same org
+          # PAT fallback as the checkout, so the tag push and the release see the same rules.
           GH_TOKEN: ${{ secrets.TEMPLATE_SYNC_TOKEN_ORG || github.token }}
         run: bash .github/scripts/tag-release.sh
 
@@ -54,13 +49,9 @@ jobs:
         with:
           install-python: "true"
 
-      # The release verifier this package ships, run on the release path it
-      # describes. It sits AFTER tagging because it compares the markers a cut
-      # release leaves behind (the `v*` tag and the changelog's top dated
-      # heading), so before the tag exists there is nothing to agree. It lives
-      # in THIS job because this workflow's failures already reach a human:
-      # build-publish-notify.yaml watches "Tag release (post-merge)" by name and
-      # grades it priority 5. A canary in a workflow nobody watches is the
-      # defect that let this one sit unrun.
+      # The release verifier this package ships, on the release path it describes. It runs
+      # AFTER tagging, because it compares the `v*` tag with the top dated changelog heading.
+      # It lives in THIS job, because build-publish-notify.yaml watches this workflow by name
+      # and grades it priority 5. Nobody watched the canary's earlier workflow.
       - name: Verify the release version markers agree
         run: bash .github/scripts/release-canary.sh

@@ -339,11 +339,8 @@ def report_workflow_findings(
 ) -> int:
     """Print each finding as a GitHub `::error` annotation, and return the exit status.
 
-    FINDINGS_OF gives the (line, message) findings of one file. Line 0 means the
-    finding is about the whole file. An UNPARSEABLE error from one file is a
-    finding too, so the run fails loudly on it and goes on to the next file.
-    SUMMARY follows the count of findings. FOOTER, when given, follows the total
-    and says why the findings matter.
+    Line 0 means the finding is about the whole file. An UNPARSEABLE error is a
+    finding too, and the run goes on to the next file. FOOTER follows the total.
     """
     total = 0
     for path in files:

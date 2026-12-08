@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
 # Required-check reporter verdict: decide whether the reporting job passes.
 #
-# Exit 0 (green) when the gated work job was skipped (decide=false) or succeeded;
-# exit 1 (red) otherwise. A `cancelled` decide/work result is treated as benign
-# ONLY when this run's commit is no longer the branch tip — a newer push
-# superseded it, and the head SHA re-runs and is what branch protection
-# evaluates. On the current head, or when supersession cannot be determined, a
-# cancelled result stays RED: the honesty guarantee fails closed.
+# Exit 0 (green) when the gated work job was skipped (decide=false) or succeeded, else
+# exit 1 (red). A `cancelled` decide or work result is benign ONLY when a newer push
+# superseded this run's commit. Branch protection then judges the new head. On the current
+# head, or when supersession is unknown, a cancelled result stays RED.
 #
 # Env (injected from the composite action's inputs + the github context):
 #   RUN, RESULT, DECIDE_RESULT, SKIP_MESSAGE, TREAT_SKIPPED_AS_SUCCESS — inputs.
@@ -14,10 +12,9 @@
 #   PR_HEAD_REPO, GH_TOKEN — the run's commit/branch and a contents:read token.
 set -euo pipefail
 
-# Resolve the commit this run verified and the branch whose tip to compare it
-# against. For a pull_request the run's real subject is the PR head commit
-# (github.sha is the ephemeral merge commit, never a branch tip); for push and
-# every other event it is github.sha on github.ref_name.
+# The commit this run verified, and the branch whose tip to compare. For a pull_request this
+# is the PR head commit, because github.sha is the ephemeral merge commit. For other events it
+# is github.sha on github.ref_name.
 case "${EVENT_NAME:-}" in
 pull_request | pull_request_target)
   run_sha="${PR_HEAD_SHA:-}"
@@ -31,9 +28,8 @@ pull_request | pull_request_target)
   ;;
 esac
 
-# Current tip commit SHA of the branch under test on stdout; non-zero on ANY
-# failure (missing inputs, network, non-2xx, unparsable body) so the caller
-# fails closed rather than mistaking a lookup failure for supersession.
+# Print the tip commit SHA of the branch under test. Return non-zero on ANY failure, so the
+# caller fails closed and never reads a lookup failure as supersession.
 fetch_tip_sha() {
   [[ -n "$tip_repo" && -n "$tip_branch" && -n "${GH_TOKEN:-}" ]] || return 1
   local api_url body
@@ -46,9 +42,8 @@ fetch_tip_sha() {
   printf '%s' "$body" | jq -er '.sha'
 }
 
-# Adjudicate a `cancelled` result: exit 0 when this run's commit was superseded
-# (benign), else exit 1 — fail closed on the still-current head OR when the tip
-# cannot be determined.
+# Judge a `cancelled` result: exit 0 when a newer commit superseded this run's commit, else
+# exit 1. A still-current head, or an unknown tip, fails closed.
 resolve_cancelled() {
   local what="$1" tip
   if [[ -z "$run_sha" ]]; then
@@ -67,15 +62,10 @@ resolve_cancelled() {
   exit 1
 }
 
-# Decide-gate resolution. A crashed (failure) or cancelled decide job leaves
-# `run` empty, which the skip branch below would read as "no relevant changes"
-# and report GREEN — a required check going green while nothing was verified.
-# A cancelled decide is benign only under supersession (adjudicated before the
-# skip branch could misread the emptiness); any other non-clean decide is a
-# can't-verify and must be RED. Only a clean 'success' (decide ran and decided)
-# or 'skipped' (decide legitimately did not run, e.g. path-gated out) proceeds.
-# An empty value means a caller failed to wire needs.<decide>.result, itself a
-# misconfiguration to surface.
+# A crashed or cancelled decide job leaves `run` empty, and the skip branch below would read
+# that as GREEN. So judge a cancelled decide for supersession first. Only a clean 'success'
+# or 'skipped' decide goes on, and any other result is RED. An empty value means the caller
+# did not wire needs.<decide>.result.
 if [[ "${DECIDE_RESULT:-}" == "cancelled" ]]; then
   resolve_cancelled "decide gate"
 elif [[ "${DECIDE_RESULT:-}" != "success" && "${DECIDE_RESULT:-}" != "skipped" ]]; then

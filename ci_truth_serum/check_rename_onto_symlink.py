@@ -1,23 +1,14 @@
 #!/usr/bin/env python3
 """Ban the sibling-temp rename `mv "$f.tmp" "$f"` onto a path that may be a link.
 
-`rename(2)` replaces a destination symlink. It does not follow it. So the temp
-file becomes the destination, and the link to the real file is gone. The write
-succeeds and nothing warns. Every later read gets the new file, and the real file
-never changes. A dotfile manager and a persisted volume both keep config files as
-symlinks, so an atomic write of `~/.npmrc` this way detaches it.
+`rename(2)` replaces a destination symlink and does not follow it. So an atomic
+write of a `~/.npmrc` that a dotfile manager links detaches it, and the real
+file never changes. The check flags an `mv` whose source is its destination
+plus one dotted suffix, when the destination expands (`$f`, `$(cmd)`, `~`).
 
-The banned shape is an `mv` whose source is its destination plus one dotted
-suffix, where the destination expands at run time (`$f`, `${f}`, `$(cmd)`, `~`).
-A literal destination is a path the script names itself, so it passes.
-
-The fix resolves the link first and renames onto its target. Walk the chain with
-plain `readlink`, because stock macOS `readlink` has no `-f` flag.
-
-The decision reads the bash grammar (``_cts_bash_ast``), so quoting decides what
-expands, and a `mv` inside a message or a heredoc body is not a command. Opt out
-with `# allow-rename-onto-symlink: <reason>` on a line the command spans, or in the
-comment block directly above it. The reason is REQUIRED.
+Resolve the link first, with plain `readlink`, because stock macOS `readlink`
+has no `-f`. Opt out with `# allow-rename-onto-symlink: <reason>` on a line the
+command spans, or in the comment block above it.
 """
 
 import re
@@ -50,16 +41,14 @@ MESSAGE = (
     f"flag). Or annotate `# {OPT_OUT}: <reason>`."
 )
 
-# A bare `$(cmd)` is a whole operand too. Leaving it out would shift which two
-# words are read as the source and the destination.
+# A bare `$(cmd)` is a whole operand too.
 _OPERAND_TYPES = ARGUMENT_TYPES | {"command_substitution"}
 
 # The node types whose value only the shell knows. A `raw_string` holds none of
 # them, so `'$f'` names a file whose name holds a dollar sign.
 _EXPANSIONS = ("simple_expansion", "expansion", "command_substitution")
 
-# One dotted suffix with no slash: `.tmp`, `.part`, `.seed-tmp`. A slash would put
-# the source in a different directory, which is not this idiom.
+# One dotted suffix with no slash: `.tmp`, `.part`, `.seed-tmp`.
 _SUFFIX = re.compile(r"\.[^./]+$")
 
 
@@ -112,10 +101,8 @@ def _operands(words: list[Node]) -> list[Node]:
 
 
 def _names_target_directory(words: list[Node]) -> bool:
-    """True when an option before `--` makes the last operand a DIRECTORY.
-
-    `mv -t DIR SRC…` moves each source INTO DIR, so no source replaces DIR. The
-    short option may sit in a cluster (`-vt`) or carry its value (`-tDIR`).
+    """True when `-t`/`--target-directory` before `--` makes the last operand a
+    DIRECTORY, so no source replaces it.
     """
     for word in words:
         text = node_text(word)
@@ -130,9 +117,7 @@ def _names_target_directory(words: list[Node]) -> bool:
 
 def _renames_onto_its_stem(command: Node) -> bool:
     """True when COMMAND runs `mv <dest><suffix> <dest>` and `<dest>` expands.
-
-    `mv` counts anywhere in the words, so a wrapper (`sudo mv`) cannot hide it.
-    A lookup (`command -v mv`) and a printed message (`echo mv …`) run no `mv`.
+    `mv` counts anywhere in the words, so `sudo mv` counts.
     """
     words = _words(command)
     texts = [node_text(word) for word in words]
@@ -152,10 +137,7 @@ def _renames_onto_its_stem(command: Node) -> bool:
 
 
 def violations(text: str, root: Node | None = None) -> list[int]:
-    """1-based line numbers in TEXT that rename a sibling temp onto its stem.
-
-    A line is reported once, however many such renames it holds.
-    """
+    """1-based line numbers in TEXT that rename a sibling temp onto its stem."""
     root = parse(text) if root is None else root
     lines = source_lines(text)
     said = shell_comments(text)
@@ -175,7 +157,7 @@ def violations(text: str, root: Node | None = None) -> list[int]:
 
 
 def main(argv: list[str]) -> int:
-    """Run the detector over ARGV, refusing by name a file it cannot read."""
+    """Run the detector over ARGV."""
     return run_line_checks(argv, violations, MESSAGE)
 
 

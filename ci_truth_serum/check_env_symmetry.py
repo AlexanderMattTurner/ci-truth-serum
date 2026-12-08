@@ -3,31 +3,18 @@
 Catch a half-finished environment-variable rename: a prefixed env var that is
 WRITTEN somewhere but never READ, or READ somewhere but never WRITTEN.
 
-When a variable is renamed in the code that *sets* it but not in the code that
-*reads* it (or vice-versa), nothing fails loudly: the reader just sees an unset
-value and silently takes its default/empty branch. The two halves drift apart and
-the feature quietly stops working. Scanning the whole tree for every var matching
-a project prefix (e.g. ``GLOVEBOX_``) and asserting each has BOTH a write site and
-a read site turns that silent drift into a pre-commit failure.
+A reader of a renamed variable sees an unset value and takes its default branch
+in silence. The check asks that each var under ``--prefix`` (required), such as
+``GLOVEBOX_``, has both a write site and a read site:
 
-Parameterised by ``--prefix`` (required): only variables named ``<PREFIX>…`` (the
-suffix all-uppercase) are considered, so the scan never touches unrelated env
-vars. Detection is deliberately conservative to keep false positives near zero:
+  WRITE  ``export X=…`` or ``X=… cmd``; a YAML ``X: …`` key; ``os.environ["X"] =``.
+  READ   ``$X`` or ``${X…``; ``os.environ``, ``os.getenv``; ``process.env.X``.
 
-  WRITE  ``export X=…`` / ``X=… cmd`` (shell assignment, not ``==`` comparison);
-         a YAML ``X: …`` scalar (an ``env:`` mapping entry); ``os.environ["X"] =``.
-  READ   ``$X`` / ``${X…`` (shell); ``os.environ["X"]`` / ``os.environ.get("X"`` /
-         ``os.getenv("X"`` (Python); ``process.env.X`` (JS/TS).
-
-A dynamically-composed name (``${prefix}${suffix}``) is never matched — it is not a
-literal token — so those are silently skipped. A var that is genuinely written or
-read out of band (supplied by the CI environment, consumed by a templating layer
-this scan can't see) opts out with a ``# env-symmetry-ok: <VARNAME> <reason>``
-comment anywhere in the tree — the reason is REQUIRED.
-
-Whole-tree by design: a write in one file and a read in another must be paired, so
-the hook self-discovers the tracked files (``git ls-files``) and ignores the file
-list pre-commit passes. Register it standalone with ``args: [--prefix, GLOVEBOX_]``.
+A composed name such as ``${prefix}${suffix}`` is never matched. A var that the
+CI environment supplies or a templating layer reads opts out with
+``# env-symmetry-ok: <VARNAME> <reason>`` anywhere in the tree. The reason is
+required. The check reads every file that ``git ls-files`` lists and ignores the
+file list from pre-commit.
 """
 
 import argparse
@@ -44,25 +31,20 @@ from _cts_yaml_views import yaml_script_view  # noqa: E402,I001  # pylint: disab
 
 REPO_ROOT = Path.cwd()
 
-# A `# env-symmetry-ok: NAME <reason>` opt-out — NAME plus a non-empty reason.
+# A `# env-symmetry-ok: NAME <reason>` opt-out with a non-empty reason.
 _OPT_OUT = re.compile(r"#\s*env-symmetry-ok:\s*(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s+\S")
 
 
 def _name_pattern(prefix: str) -> str:
-    """A regex fragment matching a full ``<PREFIX><UPPER…>`` variable token: the
-    prefix, at least one trailing uppercase/digit/underscore char, and NOT
-    continued by a lowercase letter (so ``GLOVEBOX_Foo`` is not mis-split)."""
+    """A regex fragment that matches a whole ``<PREFIX><UPPER…>`` variable token."""
     return rf"{re.escape(prefix)}[A-Z0-9_]+(?![a-z])"
 
 
 def find_writes(text: str, prefix: str, is_yaml: bool) -> set[str]:
-    """Var names WRITTEN in TEXT: shell assignment, ``os.environ[...] =``, and —
-    only for YAML — an ``env:``-style scalar key."""
+    """Var names WRITTEN in TEXT, with a scalar key counted only for YAML."""
     name = _name_pattern(prefix)
     writes: set[str] = set()
-    # Shell assignment `X=…` / `export X=…` / `X=v cmd`: the name must not be
-    # preceded by an identifier char or `$`/`{` (that would be a read/expansion),
-    # and the `=` must not be `==` (a comparison).
+    # Shell assignment. A `$` or `{` before the name is a read, and `==` compares.
     for m in re.finditer(rf"(?<![A-Za-z0-9_${{}}])(?P<n>{name})=(?!=)", text):
         writes.add(m.group("n"))
     # Python `os.environ["X"] = …` (subscript assignment).
@@ -71,16 +53,14 @@ def find_writes(text: str, prefix: str, is_yaml: bool) -> set[str]:
     ):
         writes.add(m.group("n"))
     if is_yaml:
-        # A YAML scalar assignment `X: value` — an env-map entry. Anchored to a
-        # line so a `${{ env.X }}` reference elsewhere on the line is not caught.
+        # A YAML `X: value` entry, anchored to the line start.
         for m in re.finditer(rf"(?m)^\s*(?P<n>{name}):\s*\S", text):
             writes.add(m.group("n"))
     return writes
 
 
 def find_reads(text: str, prefix: str) -> set[str]:
-    """Var names READ in TEXT: shell ``$X``/``${X}``, Python ``os.environ``/
-    ``os.getenv``, and JS ``process.env.X``."""
+    """Var names READ in TEXT."""
     name = _name_pattern(prefix)
     reads: set[str] = set()
     # Shell expansion `$X` or `${X…}` (the `{` form may carry `:-default` etc.).
@@ -102,27 +82,17 @@ def find_reads(text: str, prefix: str) -> set[str]:
 def collect_optouts(text: str, path: str) -> set[str]:
     """Var names opted out via a reason-bearing ``# env-symmetry-ok: NAME …``.
 
-    PATH picks the dialect, the same way ``comment_lines(text, path)`` does. It
-    is the PATH and never a flag, because a flag needs a default, and the only
-    default available here is "not YAML" — which reads the file as written and
-    honours a `#` anywhere in it. That is the fail-open direction, so the
-    parameter that decides it must be one a caller cannot forget.
-
-    A shell script or a Python file is read as written: every `#` in it opens a
-    real comment. A workflow is read through ``yaml_script_view``, which keeps a
-    real YAML comment and a `run:` value. A `#` inside any other scalar is a
-    value the workflow's own author writes, and one marker exempts a name across
-    the WHOLE tree, so honouring `name: "# env-symmetry-ok: X"` would let that
-    author hide a half-finished rename anywhere in the repository.
+    PATH picks the dialect. A workflow is read through ``yaml_script_view``, so a
+    `#` inside a quoted scalar opts nothing out. One marker exempts a name across
+    the whole tree.
     """
     scanned = "\n".join(yaml_script_view(text)) if is_yaml_source(path) else text
     return {m.group("name") for m in _OPT_OUT.finditer(scanned)}
 
 
 class Imbalance(NamedTuple):
-    """One prefixed env var missing a half: its name, which half is missing
-    (``"write-only"`` or ``"read-only"``), and the files carrying the present
-    half."""
+    """One prefixed env var missing a half: its name, its kind, and the files that
+    hold the present half."""
 
     name: str
     kind: str
@@ -133,9 +103,7 @@ def analyze(sources: dict[str, str], prefix: str) -> list[Imbalance]:
     """Given a map of path→text, return (name, kind, files) for each prefixed var
     that is write-only or read-only.
 
-    ``kind`` is ``"write-only"`` (written, never read → the reader half is missing)
-    or ``"read-only"`` (read, never written → the writer half is missing); ``files``
-    are the paths carrying the present half, sorted.
+    ``kind`` is ``"write-only"`` or ``"read-only"``, and ``files`` is sorted.
     """
     writes: dict[str, set[str]] = {}
     reads: dict[str, set[str]] = {}
@@ -160,8 +128,7 @@ def analyze(sources: dict[str, str], prefix: str) -> list[Imbalance]:
 
 
 def _tracked_sources(root: Path) -> dict[str, str]:
-    """Every tracked file's text, keyed by repo-relative path; unreadable/binary
-    files (decode failure) are skipped."""
+    """Every tracked text file, keyed by repo-relative path."""
     listing = subprocess.run(
         ["git", "ls-files", "-z"],
         cwd=root,

@@ -6,9 +6,9 @@ comes back as a `LocatedDict` and each string value as a `LocatedStr`. Both carr
 the offset where the value starts. The values are the ones `json.loads` returns,
 so a duplicate key resolves the same way it does for Claude Code.
 
-`run` is the command-line driver both settings checks share. With no file
-argument it reads the project settings files Claude Code loads from the current
-directory, and it says so on stderr when none exists.
+`run` is the command-line driver of both settings checks. With no file argument,
+it reads the project settings files that Claude Code loads from the current
+directory. It says so on stderr when none exists.
 """
 
 import argparse

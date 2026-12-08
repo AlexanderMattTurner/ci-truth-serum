@@ -1,22 +1,17 @@
 #!/usr/bin/env python3
 """Make every `run:` step in a `container:` job name the shell that runs it.
 
-GitHub runs a step with no `shell:` as `bash -e {0}` on the runner. In a job with
-`container:`, it runs the same step as `sh -e {0}` inside the image. On a Debian
-or Ubuntu image that is dash, and on Alpine it is BusyBox ash. actionlint and
-shellcheck still read the step as bash, so a bash array passes every lint and
-then fails on the runner. `if [[ … ]]` is worse: dash reports `[[: not found`,
-the `if` takes its `else` branch, and the step exits 0.
+GitHub runs a step with no `shell:` as `bash -e {0}` on the runner. In a
+`container:` job, it runs the step as `sh -e {0}` in the image: dash on Debian,
+BusyBox ash on Alpine. The lints still read bash, so a bash array passes them and
+fails at runtime. Under dash, `if [[ … ]]` takes its `else` branch and exits 0.
 
-Declare the shell on the step, on the job's `defaults.run`, or on the
-workflow's `defaults.run`. `shell: sh` changes nothing at runtime and gives the
-other lints the correct dialect. `shell: bash` is also accepted.
+Declare `shell: sh` or `shell: bash` on the step, the job's `defaults.run`, or
+the workflow's `defaults.run`.
 
 Opt a job out with `# shell-default-ok: <reason>` on its key line or in the
-comment block directly above it. The reason is required.
-
-Globs every workflow; the passed file list is ignored. A composite action cannot
-declare `container:`, and its `run:` steps must already name a shell.
+comment block directly above it. The reason is required. The check globs every
+workflow and ignores the passed file list.
 """
 
 import sys
@@ -76,8 +71,7 @@ def _undeclared_run_lines(job: yaml.Node) -> list[int]:
 def violations(text: str) -> list[tuple[int, str]]:
     """(1-based line, message) for each undeclared `run:` step in a container job.
 
-    A file PyYAML cannot parse is itself a finding. A clean result on a file
-    nobody read would be a false pass.
+    A file that PyYAML cannot parse is a finding.
     """
     try:
         root = compose(text)

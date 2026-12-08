@@ -116,25 +116,17 @@ def _case_arm_re(subcommands: frozenset[str]) -> "re.Pattern[str]":
 
 # A `case "$1" in` whose arms sit on later lines, closed by `esac`.
 _CASE_ON_POSITIONAL = re.compile(r"""case\s+"\$[1-9]"\s+in""")
-# The WORD `esac`, so a longer identifier that merely contains it does not
-# close the window early and hide the arms below.
+# The WORD `esac`, so a longer identifier does not close the window early.
 _CASE_END = re.compile(r"\besac\b")
 
-# The prefix + opening quote(s) of a Python string literal, once the
-# tokenizer has already said exactly where the token starts on its line — so
-# this only has to name how many characters the literal's own decoration
-# takes, never guess whether a quote earlier on the line belongs to it.
+# The prefix and opening quote(s) of a string literal, at the tokenizer's start column.
 _QUOTE_OPENER = re.compile(r"^[a-zA-Z]{0,2}(?:'''|\"\"\"|'|\")")
 
 
 def _string_starts(text: str) -> dict[int, int]:
-    """1-based physical line -> the column where a STRING token BEGINS on
-    that line, from Python's own tokenizer — one entry per token's first
-    line, so a line that opens no string literal of its own has no entry.
-
-    Empty on source the tokenizer cannot read: the caller then treats every
-    line as plain text, which is the same fallback the shared comment reader
-    takes for the same reason.
+    """1-based physical line -> the column where a STRING token BEGINS on that
+    line. Empty when the tokenizer cannot read the source, so every line is
+    then plain text.
     """
     starts: dict[int, int] = {}
     try:
@@ -147,9 +139,8 @@ def _string_starts(text: str) -> dict[int, int]:
 
 
 def _shell_text(line: str, start_col: int | None) -> str:
-    """The shell-fragment content of LINE, with its Python string literal's
-    own prefix and opening quote stripped — or LINE itself, stripped of
-    leading whitespace, when no string token starts on it."""
+    """LINE without its string literal's prefix and opening quote, or LINE
+    stripped when no string token starts on it."""
     if start_col is None:
         return line.strip()
     opener = _QUOTE_OPENER.match(line[start_col:])
@@ -158,10 +149,7 @@ def _shell_text(line: str, start_col: int | None) -> str:
 
 
 def _code_view(physical: list[str], comments: dict[int, str]) -> list[str]:
-    """PHYSICAL with each line's trailing comment blanked, so a line that
-    carries CODE and a trailing comment is still scanned for a violation in
-    its code — a python comment always runs to end of line, so the comment
-    text is exactly that line's own tail."""
+    """PHYSICAL with each line's trailing comment cut off."""
     return [
         line[: len(line) - len(comments[i])] if i in comments else line
         for i, line in enumerate(physical, 1)

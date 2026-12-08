@@ -1,52 +1,24 @@
 #!/usr/bin/env python3
-"""Render a markdown report of every hand-authored merge-resolution delta in a
-PR's commit range, for supervision review.
+"""Render a markdown report of each hand-authored merge-resolution delta in a PR's range.
 
-A merge commit's tree is authored freely — nothing forces it to equal the
-mechanical 3-way merge of its parents, so a conflict resolution can smuggle in
-a change present in NEITHER parent (an "evil merge") that a normal one-parent
-diff never shows. `git show --remerge-diff` reconstructs the mechanical merge
-and diffs the recorded tree against it, isolating exactly what the resolver
-typed. This script runs that over every merge commit in BASE_SHA..HEAD_SHA and
-prints one markdown section per merge whose resolution still needs a human;
-prints nothing when there is nothing hand-authored left to review.
+A merge commit's tree can hold a change that NEITHER parent has (an "evil merge"), and a
+one-parent diff never shows it. `git show --remerge-diff` diffs the recorded tree against
+the mechanical 3-way merge, so it isolates what the resolver typed. The script prints one
+section per merge in BASE_SHA..HEAD_SHA that still needs a human, and prints nothing when
+no merge does. Three filters retire a file or a hunk:
 
-"Still needs a human" is the whole job, because the raw delta over-reports
-badly. Three filters retire a file or a hunk, each answering a question the
-downstream reviewer cannot answer for itself:
+  * SUPERSEDED: the file at head equals the mechanical merge or a parent, byte for byte.
+  * TRACED: each block that the hunk touches is one parent's own edit since the merge-base.
+  * UNDONE: a later commit removed every trace of the hunk.
 
-  * SUPERSEDED — the file's bytes at head now equal the mechanical merge's or a
-    parent's, so a later commit replaced the resolution's delta with reference
-    bytes and nothing hand-authored ships.
-  * TRACED — every block the hunk touches is already one parent's own edit
-    against the parents' merge-base. That is the ordinary conflict resolution.
-  * UNDONE — every trace of the hunk is gone from the file at head, so a
-    follow-up commit corrected it.
+Each file also gets a PROVENANCE block, because the reviewer has no shell to read the
+parents. Without it, a line that a branch removed and a line that the resolver dropped
+look the same.
 
-What survives is a delta no parent's intent explains and no later commit undid.
-The report also carries a per-file PROVENANCE block, because the downstream
-reviewer has no shell and cannot read the parents itself: without it, a line a
-branch removed deliberately and a line the resolver dropped look identical as a
-`-`.
-
-Env: BASE_SHA, HEAD_SHA (required). REMERGE_REPORT_MAX_BYTES caps the body;
-UNSET MEANS NO CAP. Only the PR-comment renderer sets it, because only GitHub
-imposes a size limit — the readers that actually audit have none, and a merge
-dropped from what they read is a merge nobody looks at, on the one channel an
-evil merge can hide in.
-
-`--commit SHA` reports that one merge, uncapped, and reads no environment: it
-serves a caller judging a resolution it just built. Head is that same commit
-there, so nothing is superseded and no hunk is undone — the only correct answer
-for a resolution that has not been pushed yet.
-
-`--shas-out FILE` writes the merge SHAs the report covered, one per line, so a
-consumer can key state on which merges a review actually read rather than
-re-parsing the markdown.
-
-Fails loud (SystemExit) on a merge with more than two parents: --remerge-diff
-cannot reconstruct an octopus merge, and silently skipping one would report
-"nothing to review" about exactly the kind of commit that needs review.
+Env: BASE_SHA and HEAD_SHA. REMERGE_REPORT_MAX_BYTES caps the body; UNSET MEANS NO CAP.
+`--commit SHA` reports one merge, uncapped, as its own head. `--shas-out FILE` writes the
+covered merge SHAs, one per line. A merge with more than two parents fails loud, because
+--remerge-diff cannot rebuild an octopus merge.
 """
 
 import argparse
@@ -77,9 +49,9 @@ _INTRO = (
 )
 
 
-# Every git call names its repository. Without it the argv acts on whatever
-# directory the process sits in, so an in-process caller reaches the developer's
-# own checkout — and `merge-tree --write-tree` below writes objects into it.
+# Every git call names its repository. Without it, the argv acts on the current
+# directory. An in-process caller then reaches the developer's own checkout, and
+# `merge-tree --write-tree` below writes objects into it.
 REPO_ROOT = subprocess.run(
     ["git", "rev-parse", "--show-toplevel"],
     capture_output=True,
@@ -89,13 +61,13 @@ REPO_ROOT = subprocess.run(
 
 
 def _git(*args: str) -> str:
-    # cwd-git-ok: explicitly names the process's own working directory (the
-    # repo this script is invoked against, in CI or in a test's scratch repo)
-    # instead of leaving it implicit, so an in-process caller elsewhere can
-    # never silently inherit a stale one.
+    # cwd-git-ok: names the process's own working directory explicitly.
+    # So an in-process caller elsewhere never inherits a stale one.
+    # stderr is inherited, not captured: a failed call then prints git's own
+    # reason in the log, where CalledProcessError alone shows only the argv.
     return subprocess.run(
         ["git", "-C", REPO_ROOT, *args],
-        capture_output=True,
+        stdout=subprocess.PIPE,
         text=True,
         check=True,
         cwd=os.getcwd(),
@@ -110,15 +82,11 @@ def _fence(text: str) -> str:
 
 
 def _side_log(mb: str, tip: str, path: str) -> str:
-    """The commits that touched `path` on one side since the parents' merge-base,
-    capped with an explicit marker when more exist.
+    """The commits on one side that touched `path` since the merge-base, capped with a marker.
 
-    The marker is what keeps this list from lying by omission: the reviewer reads
-    "no commit on either side explains this hunk" as the evil-merge signal, so a
-    silently truncated list MANUFACTURES that signal for a file with an ordinary
-    busy history. `:(literal)` because a path is a path here, not a pattern —
-    glob metacharacters in a filename would otherwise match something else, or
-    nothing."""
+    The reviewer reads "no commit on either side explains this hunk" as the evil-merge
+    signal, so a silent cut would fake that signal. `:(literal)` keeps glob characters in
+    a filename from matching another path."""
     pathspec = f":(literal){path}"
     log = _git(
         "log",
@@ -139,14 +107,10 @@ def _side_log(mb: str, tip: str, path: str) -> str:
 
 
 def _provenance(p1: str, p2: str, files: list[str]) -> str:
-    """Which side of the merge changed each file the resolution touched.
+    """Which side of the merge changed each file that the resolution touched.
 
-    A reviewer reading only the delta cannot distinguish a resolution that took
-    a side's DELIBERATE change from one that invented content, because neither
-    parent is in front of it: a line the branch removed on purpose and a line
-    the resolver dropped look identical as a `-`. These two logs are what
-    separate them. A file only one side touched, resolved to that side, is the
-    ordinary case; a hunk no side's commits explain is the evil-merge signal."""
+    Without the parents, a line that a branch removed on purpose and a line that the
+    resolver dropped look the same as a `-`. These two logs tell them apart."""
     mb = _git("merge-base", p1, p2).strip()
     rows = []
     for path in sorted(files):
@@ -169,14 +133,11 @@ def _provenance(p1: str, p2: str, files: list[str]) -> str:
 
 
 def _tree_entry(rev: str, path: str) -> str | None:
-    """The `ls-tree` entry — mode, type and oid — for `path` at `rev`, or None
-    when the path is absent there.
+    """The `ls-tree` entry (mode, type and oid) for `path` at `rev`, or None when absent.
 
-    The mode is part of the identity: a resolution that only flips a file's
-    executable bit ships a real delta that comparing blob oids alone would call
-    superseded. Routed through `_git` so an unexpected git failure raises instead
-    of reading as "absent", which would compare equal to another failure and
-    grant supersession."""
+    The mode is part of the identity, so an executable-bit flip is a real delta. A git
+    failure raises through `_git`, because two failures that read as "absent" would
+    compare equal and grant supersession."""
     return _git("ls-tree", rev, "--", f":(literal){path}").strip() or None
 
 
@@ -191,10 +152,9 @@ def _mechanical_tree(parent1: str, parent2: str) -> str:
         cwd=os.getcwd(),
     )
     tree = res.stdout.split("\n", 1)[0]
-    # Exit 1 is git's conflicted-but-written verdict. Anything else — or no tree
-    # on stdout — must fail loud: _tree_entry reads "absent in both" as equal, so
-    # a garbage tree here would mark every delta superseded and silence the
-    # reviewer on exactly the merge under review.
+    # Exit 1 is git's conflicted-but-written verdict. Any other exit, or no tree on
+    # stdout, fails loud. _tree_entry reads "absent in both" as equal, so a garbage
+    # tree would mark every delta superseded on the merge under review.
     if res.returncode not in (0, 1) or not tree:
         raise SystemExit(
             f"git merge-tree --write-tree {parent1} {parent2} failed: "
@@ -206,16 +166,11 @@ def _mechanical_tree(parent1: str, parent2: str) -> str:
 def _superseded_paths(
     parents: list[str], head: str, paths: list[str]
 ) -> dict[str, str]:
-    """The `paths` whose bytes at `head` equal a trusted reference — the
-    mechanical merge's, or either parent's — mapped to which one.
+    """The `paths` whose bytes at `head` equal a trusted reference, mapped to which one.
 
-    Later commits replaced the resolution's delta with reference bytes, so
-    nothing hand-authored ships. Equality to a parent is sound for the same
-    reason the mechanical case is: this reviewer guards the neither-parent
-    channel, and bytes identical to a parent contain no neither-parent content by
-    definition. A conflicted file can never match the mechanical blob — it embeds
-    conflict markers — so the parent comparison is what makes a corrected
-    conflict resolution supersedable at all."""
+    Bytes equal to a parent hold no neither-parent content. A conflicted file never
+    matches the mechanical blob, because it embeds conflict markers. So only the parent
+    compare can supersede a corrected conflict resolution."""
     mech = _mechanical_tree(parents[0], parents[1])
     parent_refs = [
         (parents[0], f"its first parent's ({parents[0][:12]}) exact bytes"),
@@ -224,18 +179,14 @@ def _superseded_paths(
     out: dict[str, str] = {}
     for p in paths:
         at_head = _tree_entry(head, p)
-        # Absence matches only the MECHANICAL reference: a path missing at head
-        # and missing from the mechanical merge means head agrees with the
-        # mechanical result, so nothing hand-authored ships either way.
+        # Absence matches only the MECHANICAL reference. A path absent at head and
+        # absent from the mechanical merge agrees with the mechanical result.
         if at_head == _tree_entry(mech, p):
             out[p] = "the mechanical merge's exact bytes"
             continue
-        # Against a PARENT both entries must be PRESENT. _tree_entry returns None
-        # for an absent path and None == None, so without this refusal a
-        # resolution that DELETED a file one parent carried — a guardrail dropped
-        # through a conflict resolution — would read as superseded by the parent
-        # that never had it and vanish from the report, which is precisely the
-        # delta that must stay visible.
+        # Against a PARENT, both entries must be PRESENT, because None == None.
+        # Otherwise a resolution that DELETED a file of one parent would read as
+        # superseded by the other parent, and drop out of the report.
         if at_head is None:
             continue
         for rev, source in parent_refs:
@@ -246,11 +197,11 @@ def _superseded_paths(
 
 
 def _blob(rev: str, path: str) -> str:
-    """The file's text at `rev` — empty when the path is absent there, which
-    reads as "none of this delta's removals came back", so a resolution that
-    deleted something and left it deleted stays under review. Decoding replaces
-    undecodable bytes rather than raising: a replaced character can only fail a
-    block match, which keeps the hunk in the report."""
+    """The file's text at `rev`, or empty when the path is absent there.
+
+    Empty reads as "no removal came back", so a deletion that stays deleted stays
+    under review. Decoding replaces undecodable bytes, and a replaced character
+    can only fail a block match, which keeps the hunk in the report."""
     res = subprocess.run(
         ["git", "-C", REPO_ROOT, "show", f"{rev}:{path}"],
         capture_output=True,
@@ -262,18 +213,11 @@ def _blob(rev: str, path: str) -> str:
 
 
 def _line_runs(hunk: str, sign: str) -> list[str]:
-    """The hunk's maximal runs of consecutive `sign`-prefixed lines, each joined
-    back into the multi-line block it was, with the sign stripped.
+    """The hunk's maximal runs of consecutive `sign` lines, each joined back into its block.
 
-    Runs, not single lines, because a block of several lines is what makes "is
-    this still in the file" a meaningful question — one short line can match
-    anywhere.
-
-    A conflict marker BREAKS a run and is never part of one. The mechanical merge
-    of a conflicted file embeds `<<<<<<<`/`=======`/`>>>>>>>`, so they arrive
-    here as `-` lines sitting between the two sides' text; joining across one
-    would build a block that exists in no file anywhere and could therefore never
-    be matched against a real blob."""
+    A run of several lines makes "is this still in the file" a real question. A conflict
+    marker ends a run and is never part of one, because a block joined across a marker
+    exists in no file."""
     lines = hunk.split("\n")[1:]  # [1:] drops the @@ header itself
     runs: list[str] = []
     current: list[str] = []
@@ -292,11 +236,8 @@ def _line_runs(hunk: str, sign: str) -> list[str]:
 def _count_block(text: str, block: str) -> int:
     """How many times `block` occurs in `text` as whole consecutive lines.
 
-    A COUNT, not a membership test, and that is the load-bearing part: a file
-    holding two identical lines would answer "still there" to a membership
-    question after the resolution deleted one of them, retiring a deletion that
-    ships. Counting also makes the comparison a no-op when the two texts are the
-    same blob, which is what `--commit` mode passes."""
+    A COUNT, because a membership test says "still there" after a resolution deletes
+    one of two equal lines. For two equal texts, as `--commit` mode passes, nothing moves."""
     lines = text.split("\n")
     needle = block.split("\n")
     return sum(
@@ -316,28 +257,11 @@ class ParentBlobs(NamedTuple):
 
 
 def _hunk_traced_to_the_parents(hunk: str, blobs: ParentBlobs) -> bool:
-    """Is every block this hunk touches already one parent's own edit against the
-    parents' merge-base — each removed block deleted by a parent (it occurs
-    strictly fewer times there than in the base), each added block added by one
-    (strictly more times)?
+    """Is each block this hunk touches one parent's own edit since the parents' merge-base?
 
-    This is the question the reviewer is asked — "does one side's intent explain
-    this hunk?" — answered from the three blobs instead of inferred from a list
-    of commit subjects, which is all the reviewer gets: it has no shell and
-    cannot read the parents' files at all. Answering it here is what lets an
-    ordinary conflict resolution clear with no human reading it.
-
-    The comparison is directional, and that direction is the whole safety
-    argument: a guard one parent ADDED and the resolution DELETED has a base
-    count of ZERO, so `0 > 0` fails and the hunk stays under review. Only
-    agreement with a deletion the base can witness, or with an addition a parent
-    can be shown to have made, is retired.
-
-    Blocks are attributed independently — a hunk may follow one side's deletion
-    and the other's addition, which is the obvious semantic merge and introduces
-    nothing either way. A hunk whose every signed line is a conflict marker
-    yields no blocks at all and passes vacuously, which is correct: a marker is
-    never valid file content, so removing one can smuggle nothing."""
+    A removed block must occur fewer times in a parent than in the base, and an added
+    block more times. So a guard that one parent ADDED and the resolution DELETED has a
+    base count of zero, and stays under review. A hunk of only conflict markers passes."""
     return all(
         _count_block(blobs.base, b)
         > min(_count_block(blobs.parent1, b), _count_block(blobs.parent2, b))
@@ -350,27 +274,11 @@ def _hunk_traced_to_the_parents(hunk: str, blobs: ParentBlobs) -> bool:
 
 
 def _hunk_undone_at_head(hunk: str, head_text: str, merge_text: str) -> bool:
-    """Is every trace of this hunk's resolution gone from the file at `head` —
-    each added block occurring FEWER times than in the merge's own blob, and each
-    removed block MORE times?
+    """Is every trace of this hunk gone at `head`, so that a follow-up commit corrected it?
 
-    Whole-file byte equality to a reference (`_superseded_paths`) catches a
-    correcting commit only when the branch stops developing the file afterwards.
-    Judging the delta's own content instead gives that correction somewhere to
-    land on a branch that keeps moving: the fixer restores what the resolution
-    dropped, and this hunk drops out of the review. That matters because a pushed
-    merge's remerge-diff never changes — a follow-up commit is the only
-    correction available.
-
-    Counts are compared against `merge_text` — the file as the resolution left
-    it — never against presence alone, so a block with a twin elsewhere in the
-    file cannot answer for the occurrence the resolution touched. When head IS
-    the merge (the `--commit` caller), every count is equal and no hunk is ever
-    undone, which is the only correct answer there.
-
-    Both halves are required, so a partly-undone hunk stays in the report. The
-    unmatched direction is the safe one: content still present at head keeps its
-    hunk under review."""
+    Each added block must occur FEWER times than in `merge_text`, the file as the
+    resolution left it, and each removed block MORE times. A partly undone hunk stays in
+    the report. When head IS the merge, under `--commit`, no hunk is undone."""
     added = _line_runs(hunk, "+")
     removed = _line_runs(hunk, "-")
     if not added and not removed:
@@ -383,10 +291,9 @@ def _hunk_undone_at_head(hunk: str, head_text: str, merge_text: str) -> bool:
 def _drop_hunks(file_diff: str, retire: Callable[[str], bool]) -> tuple[str, int]:
     """`file_diff` with every hunk `retire` accepts removed, and how many went.
 
-    The file header survives its hunks whenever it carries a MODE change: a
-    content read cannot judge an executable-bit flip, so dropping the header
-    would hide an un-executabled guard. A diff with no hunks at all (a mode-only
-    delta) is returned untouched for the same reason."""
+    A MODE change keeps the file header with no hunks, because a content read
+    cannot judge an executable-bit flip. A diff with no hunks at all, a mode-only
+    delta, comes back untouched for the same reason."""
     starts = [m.start() for m in re.finditer(r"(?m)^@@ .*$", file_diff)]
     if not starts:
         return file_diff, 0
@@ -402,11 +309,8 @@ def _drop_hunks(file_diff: str, retire: Callable[[str], bool]) -> tuple[str, int
 def _split_by_file(diff: str) -> list[tuple[str, str]]:
     """`(path, that file's diff)` for each `diff --git` section.
 
-    The path comes from the `+++ b/` line rather than the `diff --git` header:
-    the header repeats a possibly-quoted path twice, while `+++` carries it once.
-    A pure deletion has no `+++ b/`, so it falls back to `--- a/`; a section with
-    neither is yielded under an empty path so its content is still reported
-    rather than silently dropped."""
+    The path comes from `+++ b/`, which carries it once, else from `--- a/` for a
+    deletion. A section with neither gets an empty path and stays in the report."""
     starts = [m.start() for m in re.finditer(r"(?m)^diff --git ", diff)]
     if not starts:
         return []
@@ -516,9 +420,9 @@ def main() -> None:
         base, head = os.environ["BASE_SHA"], os.environ["HEAD_SHA"]
         merges = list(reversed(_git("rev-list", "--merges", f"{base}..{head}").split()))
         cap = os.environ.get("REMERGE_REPORT_MAX_BYTES")
-        # UNSET MEANS NO CAP. Only the PR-comment renderer sets one, because only
-        # GitHub imposes a size limit; the readers that audit have none, and a
-        # merge dropped from what they read is a merge nobody looks at.
+        # UNSET MEANS NO CAP. Only the PR-comment renderer sets one, for GitHub's size
+        # limit. The readers that audit have no limit, and nobody looks at a merge
+        # that their report drops.
         max_bytes = int(cap) if cap else None
 
     sections = [(sha, _section(sha, head)) for sha in merges]

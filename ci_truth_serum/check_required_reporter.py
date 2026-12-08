@@ -1,96 +1,26 @@
 #!/usr/bin/env python3
-"""
-Force every always() reporter on a gated workflow to declare whether it is a
+"""Force every always() reporter on a gated workflow to declare whether it is a
 required status check.
 
-`check-always-reporter` guarantees a gated workflow carries one of two shapes
-that fail closed when the gate itself fails: an `if: always()` reporter, or a
-fail-closed twin. But the workflow YAML (which produces the check) and branch
-protection (which decides whether the check blocks merges) drift independently:
-a freshly added, green reporter silently escapes the required-status-check set,
-and nothing in the repo records that it was meant to. This lint closes that gap.
+Branch protection and the workflow drift apart, so a new green reporter can gate
+nothing. The sync reads these markers to build the required set. The check
+enforces five rules:
 
-For every workflow with a pull_request / pull_request_target trigger, each
-`if: always()` reporter job — and each fail-closed twin
-(`if: always() && needs.<gate>.result != 'success'`), which is the check run
-branch protection reads when a gate fails — must carry an explicit
-classification comment inside its job block:
+1. On a pull_request(_target) workflow, each `if: always()` reporter and each
+   fail-closed twin carries a marker on its key line or in its body. The marker
+   is `# required-check: true` or `# required-check: false  # <reason>`. With a
+   twin only, each gated WORK job needs it too. Opt out with
+   `# not-required-check` on the trigger line.
+2. A `uses:` job never carries `true`. GitHub names its check run
+   `<caller job> / <called job>`, so the required context never reports.
+3. A marked matrix job that can skip needs an `if: always()` sibling with the
+   same `name:` and matrix. Its contexts would otherwise stay "Expected" forever.
+   Opt out with `# matrix-context-ok: <reason>` on the job's key or child line.
+4. A marked `name:` holds no `${{ }}` but `${{ matrix.* }}`, and no matrix value
+   is an expression. The sync registers such text verbatim, and no run reports it.
+5. A marked `name:` references no matrix key that the matrix never defines.
 
-    # required-check: true               -> must be a required status check
-    # required-check: false  # <reason>  -> deliberately advisory (reason MANDATORY)
-
-The comment must be trailing on the job's key line, or on its own line within
-the job body. An unclassified reporter — or a `false` with no reason — fails.
-
-A workflow whose only fail-closed shape is a twin needs the same comment on
-each gated WORK job. The twin is SKIPPED on a healthy run, so the check runs
-branch protection reads there are the work jobs' own. Leave one unclassified
-and the ruleset requires nothing that a real failure can turn red.
-
-This lint is the local, deterministic half of a pair: a consumer's apply
-workflow derives the required-set from these `required-check: true` annotations
-and syncs the branch-protection ruleset. It is opinionated — it assumes the
-decide-job + always() reporter architecture. Any `if: always()` job (even a
-cleanup job) demands a classification; mark such jobs `false` with a reason.
-
-Opt the whole workflow out with "# not-required-check" on its pull_request:
-trigger line (the same marker check-always-reporter honors).
-
-A second, unrelated rule shares this file because both police the same
-annotation: a job with a `uses:` key (a reusable-workflow call) may never
-itself carry `# required-check: true`. GitHub reports that job's check run as
-`<caller job name> / <called job name>`, never the job's own `name:` — the
-name the apply workflow registers — so the ruleset would require a context
-nothing reports and every PR would hang. The marker belongs on a thin
-caller-local reporter job that `needs:` the call instead. Unlike the
-reporter-classification rule above, this one applies to every workflow file:
-the apply workflow reads `# required-check: true` from any job, on any
-trigger, with no opt-out, so this check has the same unconditional scope.
-
-A third rule polices the same annotation on a MATRIX job. A job whose `name:`
-carries a `${{ matrix.X }}` reference registers one required context per
-combination — `Test (3.11)`, `Test (3.12)`. GitHub posts those check runs only
-when the job runs. Two things skip the job: its own `if:` closes, or a job it
-`needs:` skips. Each one of those contexts then stays "Expected — Waiting for
-status to be reported". The branch blocks forever, no check turns red, and no
-log exists to read.
-
-So a marked matrix job that can skip needs a sibling job. That sibling runs on
-`if: always()` and carries the same `name:` template, and it covers the same
-matrix, so it posts the same contexts on every run. A `uses:` job is no such
-sibling, for the reason rule 2 gives. This rule reads the marker on every
-workflow file, on any trigger, as rule 2 does.
-
-"Can skip" reads a job's `if:` through `check_required_event_closure`'s
-three-valued evaluator. A condition that is provably true on every event the
-workflow declares — `if: github.event_name == 'pull_request'` on a workflow
-that fires on nothing else — gates no run, so the job does not count as
-skippable.
-
-The rest is an over-approximation, because the evaluator binds the event facts
-alone. A guard that never closes on the branch that matters —
-`if: github.repository == '<owner>/<repo>'` — is skippable here and is not a
-defect there. Answer such a case with `# matrix-context-ok: <reason>` on the
-job's key line, or on one of its direct-child lines. The reason is mandatory,
-and a bare marker suppresses nothing.
-
-A fourth rule polices the other expressions a marked `name:` can hold. The
-sync substitutes only `${{ matrix.* }}` when it builds a context. It registers
-any other `${{ }}` — `${{ github.ref_name }}`, `${{ inputs.x }}` — as literal
-text. GitHub evaluates every expression before it posts a check run. So no run
-reports the registered context, on a skip or on a green run alike, and the
-branch blocks with nothing red to read. A matrix value that is itself an
-expression fails the same way: the sync substitutes the value as written, so
-the expression moves into the registered context. This rule reads the marker
-on every workflow file, as rules 2 and 3 do. It has no opt-out: the mismatch
-is exact, not an over-approximation.
-
-A fifth rule polices the mirror defect. A name that references a matrix key
-the job's `strategy.matrix` never defines expands to zero contexts. The sync
-then requires nothing for the job, so the marker silently stops gating merges
-instead of blocking them. An axis with a dynamic value — `${{ fromJSON(...) }}`
-— counts as defined, because only the run can expand it. Same scope as rules
-2 through 4, and no opt-out.
+Rules 2 to 5 apply on every trigger, with no opt-out but the one in rule 3.
 """
 
 import re
@@ -139,18 +69,14 @@ REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
 
-# `# required-check: true|false` anywhere in a job block; group(rest) is the
-# remainder of that source line, where a `false` must carry its `# <reason>`.
+# `# required-check: true|false` in a job block. A `false` carries `# <reason>` in `rest`.
 _CLASSIFY = re.compile(rf"#\s*{MARKER}\s*:\s*(true|false)\b(?P<rest>.*)")
 # A non-empty trailing comment justifying an advisory classification.
 _REASON = re.compile(r"#\s*\S")
 
 
 def _reporter_names(jobs: dict) -> list[str]:
-    """Names of jobs that report for a gate: an always() reporter (bare or
-    ${{ }}-wrapped) or a fail-closed twin. Both produce the check run that
-    branch protection reads on a run whose gate failed, so both demand a
-    classification."""
+    """Names of the always() reporters and the fail-closed twins."""
     return [
         name
         for name, cfg in jobs.items()
@@ -163,11 +89,8 @@ def _reporter_names(jobs: dict) -> list[str]:
 
 
 def check_file(path: Path) -> list[tuple[int | None, str]]:
-    """Return (line, message) for every unclassified/under-justified reporter.
-
-    A file that cannot be parsed as YAML is itself reported as a violation
-    (line ``None``) rather than silently passed as clean — matching the sibling
-    workflow lints (check_workflow_pipefail &c.)."""
+    """Return (line, message) for every violation of the five rules. A file that
+    PyYAML cannot parse is a finding at line ``None``."""
     text = path.read_text(encoding="utf-8")
     try:
         doc = safe_load(text)
@@ -191,47 +114,33 @@ def check_file(path: Path) -> list[tuple[int | None, str]]:
     blocks = _job_blocks(text)
     violations: list[tuple[int, str]] = []
 
-    # One scan of the markers, read by three rules: the two below and the
-    # twin-only branch further down.
     marked = _marked_jobs(blocks, jobs)
 
-    # A marked job whose name: carries a matrix reference registers one context
-    # per combination, and a skipped job posts none of them.
+    # Rule 3.
     events = declared_events(doc)
     for name, template in _unreportable_matrix_jobs(jobs, marked, blocks, events):
         line, _block = blocks.get(name, (1, ""))
         violations.append((line, _skippable_matrix_job(str(name), template)))
 
-    # The marker rules below apply to every workflow file, regardless of trigger
-    # or of the not-required-check opt-out further down: sync-required-checks
-    # reads `# required-check: true` from every job in every workflow
-    # (`_marked_jobs`, unfiltered by trigger), so a job carrying it poisons the
-    # ruleset even off a pull_request trigger.
+    # The sync reads the marker from every job on any trigger, so rules 2-5 ignore
+    # the trigger and the not-required-check opt-out.
     for name in marked:
         cfg = jobs[name]
         line, _block = blocks.get(name, (1, ""))
         if "uses" in cfg:
-            # Rule 4's static-name remedy cannot work on a uses: job — GitHub
-            # names its check run '<caller> / <called>' whatever name: says —
-            # so rule 2 owns the whole case.
+            # Rule 2 owns a uses: job, whose name: never reaches its check run.
             violations.append((line, _uses_job_required(name)))
             continue
 
-        # The sync substitutes only ${{ matrix.* }} into a marked name, and
-        # GitHub evaluates every expression before it posts a check run — any
-        # other ${{ }} registers a context no run reports, green or skipped.
-        # Both probes are needed: the template one catches a name whose dynamic
-        # matrix expands to nothing, and the expanded one catches a matrix
-        # VALUE that is itself an expression, which substitution moves into
-        # the registered context.
+        # Rule 4. The template probe catches a non-matrix `${{ }}`, and the
+        # expanded probe catches a matrix VALUE that is an expression.
         template = _name_template(str(name), cfg)
         stuck = [c for c in expand_name(template, _job_matrix(cfg)) if "${{" in c]
         if stuck or "${{" in MATRIX_REF.sub("", template):
             offending = stuck[0] if stuck else template
             violations.append((line, _unexpandable_name(str(name), offending)))
 
-        # The mirror defect: a reference to an axis the matrix never defines
-        # expands to ZERO contexts, so the sync requires nothing at all.
+        # Rule 5: an undefined axis expands to ZERO contexts.
         missing = _missing_axes(cfg, template)
         if missing:
             violations.append((line, _no_axis_for_ref(str(name), template, missing)))
@@ -260,14 +169,8 @@ def check_file(path: Path) -> list[tuple[int | None, str]]:
         elif defect == "no-reason":
             violations.append((line, _no_reason(name)))
 
-    # A twin-only workflow reports through its WORK jobs on every healthy run,
-    # because the twin is skipped there. Each work job therefore owes the same
-    # classification the reporter owes.
-    #
-    # `has_always_reporter` is a SHAPE question, so an advisory `always()` job —
-    # a cleanup, a notifier — answers it yes while aggregating nothing. Only a
-    # reporter carrying `# required-check: true` is the aggregate that exempts
-    # the work jobs; anything else leaves the hole this branch closes.
+    # A healthy run skips the twin, so the WORK jobs report. Only a marked
+    # always() reporter aggregates them, so an advisory cleanup job exempts nothing.
     gate_names = decide_gate_names(jobs)
     aggregate = [
         name
@@ -288,33 +191,23 @@ def check_file(path: Path) -> list[tuple[int | None, str]]:
 
 
 def _name_template(name: str, cfg: dict) -> str:
-    """The check-run name GitHub posts for a job, before matrix substitution —
-    the job's `name:`, or its key when it declares none. The same fallback
-    `required_check_contexts` registers, so the two read one name."""
+    """The job's `name:`, or its key when it declares none, before matrix
+    substitution. `required_check_contexts` uses the same fallback."""
     return str(cfg.get("name", name))
 
 
 def _never_closes(condition: str, events: frozenset[str]) -> bool:
     """True when CONDITION is provably true on every event the workflow declares.
 
-    `if: github.event_name == 'pull_request'` on a workflow that fires on nothing
-    else is such a condition: it gates no run, so the job it guards cannot skip
-    on its own account. Anything the evaluator cannot prove — a `needs:` output,
-    a `github.repository` guard, a status function — stays a skip, which is the
-    conservative answer for a rule about a context that never reports.
-
-    The three-valued evaluator is `check_required_event_closure`'s, which asks
-    the mirror-image question (on which gating event is this condition provably
-    FALSE). One evaluator answers both, so the package holds one notion of what
-    a job condition means.
+    It uses `check_required_event_closure`'s three-valued evaluator. Anything
+    that evaluator cannot prove, such as a `github.repository` guard, can skip.
     """
     if not events:
         return False
     try:
         tree = _Parser(condition).parse()
     except ExpressionError:
-        # An expression this parser does not recognize proves nothing, so the
-        # job keeps its skip. The specific recovery a bare crash would deny.
+        # An expression this parser does not recognize proves nothing.
         return False
     return all(truth_of(tree, event_env(event)) is True for event in events)
 
@@ -322,25 +215,15 @@ def _never_closes(condition: str, events: frozenset[str]) -> bool:
 def _skippable_jobs(jobs: dict, events: frozenset[str]) -> set[str]:
     """Every job GitHub can leave unrun on a run of this workflow.
 
-    Two ways in. A job's own `if:` closes, or a job it `needs:` skipped — GitHub
-    skips a dependent job by default. `if: always()` closes both ways, which is
-    what makes an always() reporter a stable required check.
-
-    A FAILED dependency also skips the dependent, and that case is deliberately
-    not counted: the run is red, so the merge waits on a failure somebody can
-    read and fix. The skips counted here strand a required check on an all-green
-    run, which is the defect this rule is about.
-
-    The propagation is a fixpoint rather than a walk of the `needs:` graph: a
-    workflow with a `needs:` cycle is one GitHub rejects, but this lint reads the
-    file that has it, so it must answer instead of recurse.
+    A job skips when its own `if:` closes, or when a job it `needs:` skipped.
+    `if: always()` closes both ways. A FAILED dependency is not counted, because
+    that run is red. A fixpoint survives a `needs:` cycle.
     """
     configs = {str(name): cfg for name, cfg in jobs.items() if isinstance(cfg, dict)}
     always = {
         name for name, cfg in configs.items() if is_always_reporter(cfg.get("if", ""))
     }
-    # `.lower()` because YAML resolves the bareword `if: true` to the boolean
-    # True, which stringifies as "True" — the same unconditional job.
+    # YAML reads a bare `if: true` as the boolean, which stringifies as "True".
     conditions = {
         name: unwrap_expression(cfg.get("if", "")) for name, cfg in configs.items()
     }
@@ -373,15 +256,8 @@ def _job_matrix(cfg: dict) -> dict:
 def _covering_sibling(jobs: dict, cfg: dict, template: str) -> bool:
     """True when another job posts TEMPLATE's contexts on every run.
 
-    Such a sibling must satisfy three things. It runs on `if: always()`, so no
-    run leaves it out. It carries the same `name:` template. And it covers the
-    same matrix, which this reads two ways: the two `strategy.matrix` values are
-    equal, or the sibling's expanded names include every one of CFG's.
-
-    A `uses:` job never qualifies. GitHub reports a reusable-workflow call as
-    `<caller job name> / <called job name>`, which is why `_uses_job_required`
-    rejects the marker on such a job — a sibling of that shape would post
-    different contexts and wave the marked job through.
+    The sibling runs on `if: always()`, has the same `name:` template, and has an
+    equal matrix or expands to every name of CFG's. A `uses:` job never qualifies.
     """
     wanted = set(expand_name(template, _job_matrix(cfg)))
     for name, sibling in jobs.items():
@@ -420,11 +296,8 @@ def _unreportable_matrix_jobs(
 
 
 def _allowed(block: str) -> bool:
-    """True when the job's own lines carry `# matrix-context-ok: <reason>`.
-
-    Same scope as the marker this annotation answers: the job's key line or one
-    of its direct-child lines, never a step body.
-    """
+    """True when the job's key line or a direct-child line carries
+    `# matrix-context-ok: <reason>`."""
     return any(
         annotated(line, ALLOW) for line in _classification_text(block).split("\n")
     )
@@ -483,13 +356,8 @@ def _uses_job_required(name: str) -> str:
 def _missing_axes(cfg: dict, template: str) -> set[str]:
     """The matrix keys TEMPLATE references that CFG's matrix can never bind.
 
-    A key counts as defined when it is an axis of the job's `strategy.matrix`
-    (whatever its value shape — a dynamic `${{ fromJSON(...) }}` axis is
-    defined, only the run can expand it) or a key of an `include` entry. A
-    dynamic `include:` binds keys only the run can know, so it too defines
-    every reference. A whole-matrix expression (`matrix: ${{ ... }}`) can bind
-    any key, so nothing is missing there. With no matrix at all, every
-    reference is.
+    An axis of any value shape and an `include` key are defined. A dynamic
+    `include:` or a whole-matrix expression can bind any key.
     """
     refs = set(MATRIX_REF.findall(template))
     if not refs:
@@ -499,8 +367,6 @@ def _missing_axes(cfg: dict, template: str) -> set[str]:
     if isinstance(raw, dict):
         include = raw.get("include") or []
         if not isinstance(include, list):
-            # A dynamic `include:` binds keys only the run can know, exactly as
-            # a dynamic axis does, so nothing here is provably missing.
             return set()
         defined = {k for k in raw if k not in ("include", "exclude")}
         for inc in include:

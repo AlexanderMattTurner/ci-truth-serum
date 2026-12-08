@@ -1,51 +1,22 @@
 #!/usr/bin/env python3
 """Require a caller to grant every permission its reusable workflow asks for.
 
-A job that runs `uses: ./.github/workflows/x.yaml` hands its own `GITHUB_TOKEN`
-to the called workflow. The called workflow can lower that grant, but it can
-never raise it. A job inside the callee can declare a scope the caller does not
-hold. GitHub then refuses to start the call, and the whole run fails at once.
-The message reads "The workflow is requesting 'pull-requests: read', but is only
-allowed 'pull-requests: none'". It names the callee, which is correct as written,
-so it points away from the file that must change.
+A job that runs `uses: ./.github/workflows/x.yaml` hands its `GITHUB_TOKEN` to
+the callee, which can lower the grant but never raise it. When a callee job
+declares a scope the caller does not hold, GitHub refuses to start the call.
 
-The class is a permission added to a SHARED workflow while its callers stay as
-they were. The callee change is correct on its own, and every caller breaks at
-the same moment. This repository hit it once, and the merge pipeline stayed down
-for more than an hour, because every gated workflow calls the same path filter.
+  - The requirement is the union of the callee's scopes: each job's own
+    `permissions:` block, or the workflow-level block it inherits. A `uses:` job
+    with neither is followed into ITS callee.
+  - The grant is the calling job's block, or the caller's workflow-level block.
+    A block grants only the scopes it lists. A caller with no block at all holds
+    the repository default, which this file does not state, so it fails.
 
-Both sides are static YAML, so the check reads them:
-
-  * the requirement is the union of the callee's declared scopes — each job's
-    own `permissions:` block, or the workflow-level block the job inherits.
-    A `uses:` job that declares neither is followed into ITS callee, so a
-    requirement two hops down still reaches the top caller. A cycle stops the
-    walk;
-  * the grant is the calling job's `permissions:` block, or the caller's
-    workflow-level block when the job declares none. A block lists every scope
-    it grants: an absent scope is `none`, not "unchanged".
-
-A caller that declares NO block at all is reported the same way, because the
-token then carries the repository's default permissions. That default is a
-repository setting, not a fact this file states, and an administrator can change
-it without touching the workflow.
-
-`read-all` and `write-all` are handled as the baseline for unlisted scopes. A
-value this check cannot read counts as the strictest reading of its side: the
-caller grants nothing, and the callee needs write. A typo therefore fails
-closed. (`actionlint` owns the spelling of a permission value; this lint owns
-the comparison between the two sides.)
-
-Suppress one calling job with a `# reusable-permissions-ok: <reason>` comment.
-The reason is mandatory. The comment goes on the job's key line, or on one of
-its direct-child lines, so the same text inside a `run:` body stays content.
-
-Only a LOCAL `./` callee is read. A `uses:` that names another repository is
-skipped, because its permissions block is not in this tree. A `./` path with no
-file on disk is its own hard error: that call cannot start either.
-
-Globs every workflow like the other workflow lints; the passed file list is
-ignored.
+`read-all` and `write-all` set the baseline for unlisted scopes. An unreadable
+value fails closed: the caller grants nothing and the callee needs write. Only a
+LOCAL `./` callee is read, and a missing one is a finding. Opt out one calling
+job with `# reusable-permissions-ok: <reason>` on its key line or a direct-child
+line. The check ignores the passed file list.
 """
 
 import re
@@ -66,27 +37,19 @@ from _cts_workflow import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
     report_workflow_findings,
 )
 
-# The workflow lints anchor discovery at the repo being scanned. pre-commit runs
-# the hook from the consumer repo root, so cwd is that root; tests override these.
+# pre-commit runs the hook from the consumer repo root. Tests override these.
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 
 OPT_OUT = "reusable-permissions-ok"
-# `# reusable-permissions-ok: <reason>` — per-job suppression; reason mandatory.
-# An annotation READER (it extracts the reason so a placeholder can be rejected),
-# not a boolean opt-out predicate. The lead mirrors `_cts_annotations.annotation_re`:
-# the token may follow the `#` directly, or after same-line comment text whose
-# last character cannot belong to a token, so a longer slug never satisfies it.
-# Read against `_classification_text`, which returns COMMENTS. The `#` this
-# pattern anchors on must be a real YAML comment, so a `#` inside a quoted
-# scalar stays content and suppresses nothing.
+# Reads the marker's reason, so a placeholder can fail. As in
+# `_cts_annotations.annotation_re`, a longer slug does not match.
 _OPT_OUT = re.compile(rf"#(?:[^\r\n]*[^\w\r\n-])?{OPT_OUT}\s*:\s*(?P<reason>[^\r\n]*)$")
 
 # The three levels a permission scope can hold, ordered by what they allow.
 LEVELS = {"none": 0, "read": 1, "write": 2}
 LEVEL_NAMES = {level: name for name, level in LEVELS.items()}
-# An unreadable entry takes the strictest reading of its own side, so a value
-# neither side can parse fails closed rather than passing the comparison.
+# An unreadable entry takes the strictest reading of its own side.
 CALLER_UNKNOWN = LEVELS["none"]
 CALLEE_UNKNOWN = LEVELS["write"]
 
@@ -98,12 +61,8 @@ NOTHING: Grant = (0, {})
 def grant(permissions: object, unknown: int) -> Grant | None:
     """The grant a `permissions:` value states, or None when it states nothing.
 
-    None means the key is absent, and the holder inherits. A mapping grants only
-    the scopes it lists, so its baseline is `none`; `read-all` and `write-all`
-    set the baseline instead. UNKNOWN is the level an unreadable entry takes, so
-    a value neither side can read still fails closed on its own side: a whole
-    value becomes UNKNOWN on every scope, and one bad level becomes UNKNOWN on
-    that scope.
+    None means the key is absent, and the holder inherits. A mapping's baseline
+    is `none`. UNKNOWN is the level that an unreadable value or entry takes.
     """
     if permissions is None:
         return None
@@ -142,12 +101,7 @@ def union(first: Grant, second: Grant) -> Grant:
 
 
 def _load(path: Path) -> object:
-    """A workflow's parsed document, or None when it cannot be read or parsed.
-
-    A callee this returns None for states no requirement here. That is not a
-    silent pass: a local callee is a workflow file too, so `main` scans it as
-    well and reports the parse failure on its own line.
-    """
+    """A workflow's parsed document, or None when it cannot be read or parsed."""
     try:
         return yaml.load(path.read_text(encoding="utf-8"), Loader=_LineLoader)
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
@@ -157,11 +111,7 @@ def _load(path: Path) -> object:
 def requirements(path: Path, seen: set[str] | None = None) -> Grant:
     """Every permission the workflow at PATH needs from the token of its caller.
 
-    Each job contributes its own `permissions:` block, or the workflow-level
-    block it inherits. A `uses: ./…` job that declares neither passes its
-    caller's token straight down, so the callee's own requirement is followed
-    and added here. SEEN carries the paths already walked, so a call cycle ends
-    the walk instead of recursing forever.
+    SEEN carries the paths already walked, so a call cycle ends the walk.
     """
     seen = set() if seen is None else seen
     resolved = str(path.resolve())
@@ -190,18 +140,13 @@ def requirements(path: Path, seen: set[str] | None = None) -> Grant:
             continue
         nested = requirements(REPO_ROOT / callee, seen)
         needed, contributed = union(needed, nested), True
-    # A workflow whose jobs all inherit still states its workflow-level block.
+    # A workflow whose jobs all inherit states its workflow-level block.
     return needed if contributed else (workflow_grant or NOTHING)
 
 
 def suppression(block: str) -> tuple[str | None, str | None]:
     """(reason, error) for the `# reusable-permissions-ok:` comment on a job BLOCK.
-
-    Both are None when the job carries no marker. A marker that states no real
-    reason yields an error instead of a reason, so it suppresses nothing. The
-    marker is read from the COMMENTS on the job's key line and its direct-child
-    lines only (`_classification_text`), so the same text inside a `run:` body,
-    inside a quoted value, or on a deeper line is content, not a suppression.
+    A placeholder reason yields an error.
     """
     details = []
     for line in _classification_text(block).splitlines():
@@ -228,9 +173,7 @@ def _render(scope: str, held: int) -> str:
 def shortfalls(needed: Grant, held: Grant | None) -> list[str]:
     """Every scope HELD grants below what NEEDED asks, rendered for a message.
 
-    HELD is None for a caller that declares no block at all; every needed scope
-    is then a shortfall, because the level comes from a repository setting this
-    check cannot read.
+    HELD is None for a caller with no block, so every needed scope falls short.
     """
     missing = []
     for scope, want in sorted(needed[1].items()):
@@ -299,11 +242,8 @@ def analyze(doc: object, text: str) -> list[tuple[int | None, str]]:
 
 
 def check_file(path: Path) -> list[tuple[int | None, str]]:
-    """(line, message) for every violation in PATH. A file this lint cannot parse
-    as YAML is itself reported as a violation (line ``None``) rather than
-    silently passed as clean: "no findings" on unparseable input would be exactly
-    the fail-open this lint exists to catch. (YAML *syntax* is actionlint's job —
-    this only fires when PyYAML can't build a document.)"""
+    """(line, message) for every violation in PATH. A file that PyYAML cannot
+    parse is a finding at line ``None``."""
     text = path.read_text(encoding="utf-8")
     try:
         doc = yaml.load(text, Loader=_LineLoader)

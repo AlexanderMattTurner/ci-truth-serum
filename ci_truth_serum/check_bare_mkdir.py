@@ -1,43 +1,17 @@
 #!/usr/bin/env python3
-"""Flag a bare `mkdir -p` in shell code — its exit status alone proves nothing.
+"""Flag a bare `mkdir -p` in shell code, because its exit status alone proves nothing.
 
-On macOS/BSD, `mkdir -p "$X"` exits 0 even when `$X` is an existing DANGLING
-symlink, so trusting its exit status lets a later write into `$X` die
-cryptically instead of failing where the real problem is. A caller that needs
-`$X` to exist afterward must verify the post-condition (`[[ -d "$X" ]]`), not
-just check `mkdir`'s exit code.
+On macOS/BSD, `mkdir -p "$X"` exits 0 when `$X` is a dangling symlink, so a
+later write fails far from the cause. Verify `[[ -d "$X" ]]` instead.
 
-A VIOLATION is a `command` word `mkdir` carrying a `-p`-carrying flag word
-among its arguments (`-p`, `-pm`, `-m 700 -p`, `--parents`). Plain `mkdir`
-without `-p` is not flagged — only `-p`'s dangling-symlink lie needs the
-post-condition check. `mkdir` need not be the command's own program name: a
-wrapper (`sudo mkdir -p x`, `as_root mkdir -p x`) still counts, since bash
-parses the wrapped call as one `command` node whose word list still carries
-both `mkdir` and `-p`.
+A violation is a `mkdir` command with a flag word that carries `p` (`-p`, `-pm`,
+`--parents`), also under a wrapper such as `sudo`. A `-d` test of the same operand
+in the same statement or the next one clears it.
 
-The command is found with tree-sitter-bash (the shared `_cts_bash_ast` grammar),
-so `mkdir -p` written in a comment, or as part of a string a command prints
-(`gb_warn "use mkdir -p here"`), never becomes a `command` node and is never
-flagged.
+The check misses a `mkdir -p` inside a string for a nested shell
+(`bash -c "mkdir -p x"`).
 
-A `mkdir -p` is not flagged when the SAME directory operand is checked with
-`[[ -d "$X" ]]`, `[ -d "$X" ]`, or `test -d "$X"` in its own statement or the
-next one — the post-condition the docstring above tells authors to write. The
-window is exactly one statement past the create's own, because every real
-instance in this repo puts the check on the very next line; a wider window
-would risk crediting an unrelated later check of the same path (guarding a
-DIFFERENT later use) as if it covered this create. A check on a different
-path, or one further than one statement away, still leaves the create flagged.
-
-Opt out with `# bare-mkdir-ok: <reason>` trailing the `mkdir` line (or on the
-line above) for a create that is never verified and is not meant to be.
-
-Known blind spot: a `mkdir -p` embedded in a string handed to a nested shell
-(`bash -c "mkdir -p \"$x\""`, `sudo -n bash -c '...'`) is not parsed as a
-second bash program, so it is not seen — this check reads one grammar's worth
-of commands, not the text a command's argument happens to spell.
-
-Invoked by pre-commit with the staged shell files as arguments.
+Opt out with `# bare-mkdir-ok: <reason>` on the `mkdir` line or the line above.
 """
 
 import re
@@ -59,22 +33,16 @@ from _cts_comments import shell_comments  # noqa: E402,I001  # pylint: disable=w
 
 OPT_OUT = "bare-mkdir-ok"
 
-# A flag word carrying `p` (`-p`, `-pm`, `-mp`, `--parents`) on its own, as a
-# whole argument word — never a substring of a longer word.
+# A whole flag word that carries `p`: `-p`, `-pm`, `--parents`.
 _P_FLAG_RE = re.compile(r"^(?:-[A-Za-z]*p[A-Za-z]*|--parents)$")
 
-# `mkdir`'s only flag that consumes the next word as a value (`-m 700`,
-# `--mode 700`), so that word is not misread as a second directory operand.
+# The `mkdir` flags that take the next word as a value (`-m 700`).
 _MKDIR_VALUE_FLAGS = frozenset({"-m", "--mode"})
 
-# Block-like nodes whose direct children are the statement sequence a
-# "next statement" window counts over — a function body and a subshell each
-# scope their own sequence, so a create inside one is windowed against its own
-# siblings, not the top-level statements around the function/subshell itself.
+# The nodes whose children are a statement sequence.
 _BLOCK_TYPES = frozenset({"program", "compound_statement", "subshell", "do_group"})
 
-# Statements after the create's own to search for its post-condition test. See
-# the module docstring for why this is exactly one.
+# Statements past the create's own to search. A wider window credits a check that guards another use.
 _LOOKAHEAD = 1
 
 MESSAGE = (
@@ -85,10 +53,7 @@ MESSAGE = (
 
 
 def _is_bare_mkdir_p(command_node) -> bool:
-    """True when COMMAND_NODE's word list carries `mkdir` followed later by a
-    `-p`-carrying flag word. Command boundaries (`;`, `|`, `&&`) are already
-    separate `command` nodes in the grammar, so no separator handling is
-    needed here — a flag after the boundary is a different node entirely."""
+    """True when COMMAND_NODE's words carry `mkdir` and then a flag that carries `p`."""
     words = [unquote(word) for word in command_words(command_node)]
     try:
         start = words.index("mkdir")
@@ -98,9 +63,7 @@ def _is_bare_mkdir_p(command_node) -> bool:
 
 
 def _mkdir_targets(command_node) -> list[str]:
-    """The directory operands COMMAND_NODE's `mkdir` creates: every positional
-    word after `mkdir` itself, with flags — and an `-m`/`--mode` flag's value —
-    skipped."""
+    """The directory operands of COMMAND_NODE's `mkdir`, with flags and their values skipped."""
     words = [unquote(word) for word in command_words(command_node)]
     try:
         start = words.index("mkdir")
@@ -122,10 +85,9 @@ def _mkdir_targets(command_node) -> list[str]:
 
 
 def _dir_test_targets(node) -> list[str]:
-    """The directory operand NODE checks with `-d` — a `[[ -d "$X" ]]` / `[ -d
-    "$X" ]` `test_command`'s `unary_expression`, or a `test -d "$X"` `command`
-    — else empty. A negated test (`[[ ! -d "$X" ]]`) does not match: its
-    `unary_expression`'s first child is `!`, not `-d`."""
+    """The directory operand that NODE tests with `-d`, in `[[ ]]`, `[ ]`, or `test`.
+
+    A negated test (`[[ ! -d "$X" ]]`) does not match."""
     if node.type == "test_command":
         for child in node.children:
             if (
@@ -144,19 +106,14 @@ def _dir_test_targets(node) -> list[str]:
 
 
 def _statement(node):
-    """The direct-child statement of the nearest enclosing block NODE belongs
-    to — a `command` glued into `a && b` climbs to the whole `list`, but stops
-    climbing at a function body, subshell, or loop body (`_BLOCK_TYPES`), so a
-    create's window is the statements sharing ITS scope, not the ones around
-    the function/subshell that contains it."""
+    """The statement that holds NODE, as a direct child of its nearest `_BLOCK_TYPES` node."""
     while node.parent is not None and node.parent.type not in _BLOCK_TYPES:
         node = node.parent
     return node
 
 
 def _window(create):
-    """CREATE's own statement and the next `_LOOKAHEAD`, within the block that
-    directly encloses it."""
+    """CREATE's own statement and the next `_LOOKAHEAD` in its block."""
     statement = _statement(create)
     block = statement.parent
     if block is None:
@@ -169,9 +126,7 @@ def _window(create):
 
 
 def _verified_nearby(create, targets: set[str]) -> bool:
-    """True when a `-d` test on one of CREATE's TARGETS follows CREATE within
-    its window (see `_window`) — the post-condition check that makes this
-    `mkdir -p` safe against the dangling-symlink lie."""
+    """True when a `-d` test on one of CREATE's TARGETS follows CREATE in its window."""
     return any(
         node.start_byte > create.start_byte and set(_dir_test_targets(node)) & targets
         for statement in _window(create)
@@ -180,9 +135,7 @@ def _verified_nearby(create, targets: set[str]) -> bool:
 
 
 def violations(text: str) -> list[int]:
-    """1-based line numbers of unexempted bare `mkdir -p` invocations —
-    a `mkdir -p` whose directory is verified nearby (`_verified_nearby`) is not
-    one."""
+    """1-based line numbers of each bare `mkdir -p` that no test or opt-out clears."""
     physical = source_lines(text)
     said = shell_comments(text)
     hits: set[int] = set()
@@ -201,7 +154,7 @@ def violations(text: str) -> list[int]:
 
 
 def main(argv: list[str]) -> int:
-    """Run the detector over ARGV, refusing by name a file it cannot read."""
+    """Run the detector over ARGV."""
     return run_line_checks(argv, violations, MESSAGE)
 
 

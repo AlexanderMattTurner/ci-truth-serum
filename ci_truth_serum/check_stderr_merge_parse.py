@@ -1,51 +1,23 @@
 #!/usr/bin/env python3
 """Flag `2>&1`-merged output that is then PARSED — stderr noise becomes data.
 
-Merging stderr into a captured stream is fine for diagnostics ("show me
-everything the command said"). It is a bug the moment the merged stream is fed
-to a parser: any warning the tool prints becomes part of "the value". Real
-incident: an npm stderr warning merged via `2>&1` became "the version", and
-every release aborted on the nonsense comparison that followed.
+A `2>&1` capture is fine for diagnostics. When a parser reads the merged stream,
+a warning becomes part of the value. An npm warning merged this way became "the
+version", and every release aborted. The check reads the bash grammar and flags:
 
-Flagged (precision over recall — plain diagnostic captures must never fire):
+  (a) a substitution that merges (`2>&1` or `|&`), then pipes into a parser:
+      `v=$(cmd 2>&1 | tail -1)`;
+  (b) `var=$(cmd 2>&1)` when, within 10 lines, `$var` goes into a parser or a
+      `[[ … ]]` comparison or `(( … ))` arithmetic.
 
-  (a) a command substitution whose value is produced by merging (`2>&1`, or the
-      `|&` pipe bash defines as `2>&1 |`) and then piping the merged stream into
-      a parsing command (`v=$(cmd 2>&1 | tail -1)`, `v=$(cmd |& tail -1)`);
-  (b) `var=$(cmd 2>&1)` where, within the next 10 lines, `$var` is piped into
-      a parsing command or read in a `[[ … ]]` comparison / `(( … ))`
-      arithmetic.
+The parsers are head, tail, grep, awk, cut, sed, jq, sort and wc. Redirects
+apply left to right, so `cmd 2>&1 >/dev/null | tail` sends stderr alone. The
+check skips a capture that the script branches on (`if ! v=$(cmd 2>&1)`), and
+a `$(…)` spliced into a message string.
 
-A merge means BOTH streams reach the captured stream once the command's
-redirects apply, left to right. `cmd 2>&1 >/dev/null | tail` points stderr at
-the pipe and then sends stdout away, so the pipe carries stderr alone and is
-not flagged.
-
-Parsing commands: head, tail, grep, awk, cut, sed, jq, sort, wc. NOT flagged:
-`var=$(cmd 2>&1)` followed only by echo/printf/logging — capture-for-
-diagnostics is the dominant legitimate use — and a capture the script branches
-on (`if ! var=$(cmd 2>&1); then …`), where the merge feeds the failure path and
-the stream the later read sees is the success path's. Opt out with a
-`# stderr-merge-ok: <reason>` comment on any physical line of the flagged
-command, the line above it, or (for rule b) the capturing assignment.
-
-Every question this lint asks is about shell STRUCTURE, so it asks the real bash
-grammar (``_cts_bash_ast``) rather than the text: `2>&1` is a ``file_redirect``
-(never a `2>&1` inside an argument's text), "piped into a parser" is a later
-``pipeline`` stage whose ``command_name`` is one of the parsers, "captured" is a
-``variable_assignment`` whose value is a ``command_substitution``, and
-"compared" is a ``binary_expression`` under a ``test_command`` or an
-``arithmetic_expansion``. That is also what keeps the lint off text that merely
-DEPICTS the idiom: a single-quoted string and a quoted-delimiter heredoc body
-hold no substitution nodes at all, and a `$(…)` spliced between literal
-``string_content`` runs — `gb_warn "v=$(cmd 2>&1 | tail -1) parses noise"` — is
-being interpolated into a message rather than becoming a value, so only a
-substitution that IS the whole value at its position (an assignment's
-right-hand side, or the entire string/argument) is judged.
-
-Invoked by pre-commit with the staged shell files as arguments; a
-`.github/{workflows,actions}` YAML path among them has each inline `run:`
-block scanned instead (reported at the step's line).
+Opt out with `# stderr-merge-ok: <reason>` on the command's lines, the line
+above, or (for rule b) the capture. A workflow path has each `run:` block
+scanned.
 """
 
 import sys
@@ -67,20 +39,15 @@ from _cts_comments import shell_comments  # noqa: E402,I001  # pylint: disable=w
 
 OPT_OUT = "stderr-merge-ok"
 
-# Commands that read a stream as structured data. A merged stream reaching one of
-# these is the defect; `tee`, `cat`, a logger or a shell function are not.
+# Commands that read a stream as structured data.
 _PARSERS = frozenset({"head", "tail", "grep", "awk", "cut", "sed", "jq", "sort", "wc"})
-# `cmd |& parser` is defined by bash as `cmd 2>&1 | parser`, so it merges the same
-# two streams into the same parser. It is a pipe OPERATOR rather than a redirect,
-# which is why `_stage_pairs` names it separately from the stage's redirects.
+# Bash defines `cmd |& parser` as `cmd 2>&1 | parser`. It is a pipe operator.
 _MERGE_PIPE = "|&"
-# Operators inside `[[ … ]]` that rank/match the value as data. `-z`/`-n`
-# (emptiness) and `-f`-style file tests are diagnostics, so they are unary
-# expressions here and never reach this set.
+# Operators inside `[[ … ]]` that rank or match the value as data.
 _COMPARE_OPS = frozenset(
     {"-eq", "-ne", "-lt", "-le", "-gt", "-ge", "=~", "==", "!=", "<", ">"}
 )
-# How far after the capture a use still refers to the merged value in practice.
+# How many lines after the capture a read still counts.
 _WINDOW = 10
 
 MESSAGE_INLINE = (
@@ -95,12 +62,8 @@ MESSAGE_LATER = (
     f"diagnostics), or annotate `# {OPT_OUT}: <reason>`."
 )
 
-# Node types that OPEN a new block of statements. Climbing out of a node stops
-# below one of these, which is what turns a flagged node into the physical line
-# range of the single command carrying it — the lines a reader would put the
-# `# stderr-merge-ok:` annotation on. Without the stop, a substitution inside an
-# `if` would claim the whole `if … fi` block's lines and an annotation anywhere
-# in the body would suppress the finding.
+# Node types that OPEN a block of statements. The climb to a finding's own
+# command stops below one, so an `if` body cannot hold its opt-out.
 _BLOCKS = frozenset(
     {
         "program",
@@ -119,8 +82,7 @@ _BLOCKS = frozenset(
         "heredoc_body",
     }
 )
-# The pipe operators between a `pipeline`'s stages, so stage enumeration can skip
-# them without positional indexing.
+# The pipe operators between a `pipeline`'s stages.
 _PIPE_TOKENS = frozenset({"|", "|&"})
 
 
@@ -133,12 +95,8 @@ def _statement_rows(node) -> tuple[int, int]:
 
 
 def _is_whole_value(node) -> bool:
-    """True when NODE's output IS the value at its position, rather than being
-    spliced into surrounding literal text.
-
-    `v=$(…)` and `echo "$(…)"` pass; `gb_warn "v=$(…) parses noise"` does not —
-    there the substitution has ``string_content`` siblings, so its output is
-    interpolated into a message the command prints, not used as a value."""
+    """True when NODE's output IS the value at its position, not text spliced
+    into a string (`gb_warn "v=$(…) parses noise"`)."""
     parent = node.parent
     if parent is None:
         return True
@@ -151,9 +109,7 @@ def _is_whole_value(node) -> bool:
 
 
 def _owns(container, node) -> bool:
-    """True when NODE sits inside CONTAINER with no nested command substitution in
-    between — so an inner `$(…)`'s pipeline is judged as its own value, not as
-    part of the enclosing substitution's."""
+    """True when NODE sits inside CONTAINER with no nested substitution between."""
     parent = node.parent
     while parent is not None and parent.id != container.id:
         if parent.type == "command_substitution":
@@ -164,16 +120,13 @@ def _owns(container, node) -> bool:
 
 def _stage_pairs(pipeline) -> list:
     """(stage, merges) for a `pipeline`'s stages in order, nested pipelines
-    flattened. MERGES is true when the stage's stderr joins its stdout on the
-    stream the NEXT stage reads — by its own redirects, or by the `|&` after it,
-    which bash defines as a `2>&1` applied after those redirects."""
+    flattened. MERGES is true when the next stage reads both streams."""
     pairs: list = []
     for child in pipeline.children:
         if child.type == "comment":
             continue
         if child.type in _PIPE_TOKENS:
-            # `|&` merges the stage to its LEFT, which after flattening a nested
-            # pipeline is the last stage recorded so far.
+            # `|&` merges the stage to its LEFT, the last one recorded.
             if child.type == _MERGE_PIPE and pairs:
                 stage = pairs[-1][0]
                 pairs[-1] = (stage, _stage_merges(stage, pipe_merges=True))
@@ -191,10 +144,8 @@ def _stages(pipeline):
 
 
 def _redirects(stage) -> list:
-    """STAGE's own `file_redirect`s in the order bash applies them: those before
-    the command name (children of the `command`) and those after it (children of
-    the wrapping `redirected_statement`). A redirect deeper inside — a nested
-    substitution, a compound body — belongs to another command."""
+    """STAGE's own `file_redirect`s, before and after the command name, in the
+    order bash applies them."""
     owners = [stage]
     command = _stage_command(stage)
     if command is not None and command is not stage:
@@ -209,15 +160,13 @@ def _redirects(stage) -> list:
 
 
 def _fd_key(digits: str) -> str:
-    """The table key for a numeric descriptor. Kept a string, so `007` and a
-    descriptor too long for `int()` both work."""
+    """The table key for a numeric descriptor, kept a string."""
     return digits.lstrip("0") or "0"
 
 
 def _apply(fds: dict, redirect) -> None:
-    """Point FDS's entries where REDIRECT sends them. A target the grammar
-    cannot name statically (`2>&$fd`, a file) becomes a fresh object, which is
-    never the captured stream."""
+    """Point FDS's entries where REDIRECT sends them. An unknown target becomes
+    a fresh object."""
     descriptor, op, target = redirect_parts(redirect)
     if not op:
         return
@@ -256,11 +205,7 @@ def _apply(fds: dict, redirect) -> None:
 
 def _stage_fds(stage, pipe_merges: bool = False) -> tuple[dict, object]:
     """Where each of STAGE's descriptors points once its redirects apply, and
-    the stream STAGE writes to.
-
-    Bash applies redirects left to right, each one copying or replacing one file
-    descriptor, so this replays them over a table. PIPE_MERGES appends the
-    `2>&1` that a `|&` after the stage implies."""
+    the stream STAGE writes to. PIPE_MERGES adds the `2>&1` of a `|&`."""
     stream = object()
     fds = {"1": stream, "2": object()}
     for redirect in _redirects(stage):
@@ -274,16 +219,13 @@ def _stage_fds(stage, pipe_merges: bool = False) -> tuple[dict, object]:
 
 
 def _stage_merges(stage, pipe_merges: bool = False) -> bool:
-    """True when STAGE's stdout and stderr BOTH reach the stream it writes to.
-    `cmd 2>&1 >/dev/null` points stderr at the stream, then sends stdout away:
-    the stream carries stderr ALONE, a value rather than a merge."""
+    """True when STAGE's stdout and stderr BOTH reach the stream it writes to."""
     fds, stream = _stage_fds(stage, pipe_merges)
     return fds.get("1") is stream and fds.get("2") is stream
 
 
 def _passes_stdout(stage) -> bool:
-    """True when STAGE's stdout still reaches the stream it writes to, so what
-    it read can flow on to the captured value."""
+    """True when STAGE's stdout still reaches the stream it writes to."""
     fds, stream = _stage_fds(stage)
     return fds.get("1") is stream
 
@@ -305,8 +247,7 @@ def _parses(stage) -> bool:
 
 
 def _merged_then_parsed(subst) -> bool:
-    """True when SUBST's own value is produced by merging stderr and then piping
-    the merged stream into a parsing command."""
+    """True when SUBST merges stderr, then pipes the stream into a parser."""
     for pipeline in iter_nodes(subst, "pipeline"):
         if not _owns(subst, pipeline):
             continue
@@ -319,14 +260,12 @@ def _merged_then_parsed(subst) -> bool:
 
 
 def _merges(subst) -> bool:
-    """True when some command inside SUBST sends both its stdout and its stderr
-    into the stream it writes — by its redirects, or by a `|&` pipe after it —
-    and every later pipeline stage passes that stream on."""
+    """True when a command inside SUBST merges both streams, and every later
+    pipeline stage passes the stream on."""
     for pipeline in iter_nodes(subst, "pipeline"):
         pairs = _stage_pairs(pipeline)
         later = [stage for stage, _merges in pairs]
-        # The grammar hangs a redirect after the last stage on the whole
-        # pipeline, so that wrapper is the last thing the stream passes through.
+        # A redirect after the last stage belongs to the whole pipeline.
         if (
             pipeline.parent is not None
             and pipeline.parent.type == "redirected_statement"
@@ -335,9 +274,7 @@ def _merges(subst) -> bool:
         for index, (_stage, merges) in enumerate(pairs):
             if merges and all(_passes_stdout(node) for node in later[index + 1 :]):
                 return True
-    # A pipeline stage was judged above. A `command` under a `redirected_statement`
-    # holds only the redirects before its name; the statement replays those
-    # together with the ones after it.
+    # A `redirected_statement` replays its command's redirects with its own.
     return any(
         _stage_merges(node)
         for kind in ("redirected_statement", "command")
@@ -348,9 +285,7 @@ def _merges(subst) -> bool:
 
 
 def _captured_substitution(assign):
-    """The command substitution an assignment's value IS, or None when the value
-    is something else (a literal, a concatenation, a message with a `$(…)` in
-    it — none of which is a captured stream)."""
+    """The command substitution an assignment's value IS, or None."""
     value = assign.child_by_field_name("value")
     if value is None:
         return None
@@ -364,14 +299,8 @@ def _captured_substitution(assign):
 
 
 def _exit_status_tested(assign) -> bool:
-    """True when the script branches on the CAPTURE's exit status — the
-    assignment is an `if`/`elif`/`while` condition, is negated with `!`, or is an
-    `&&`/`||` operand.
-
-    There the merge exists to keep the command's error text for the failure path
-    (`if ! out=$(cmd 2>&1); then echo "$out" >&2; fi`), which is diagnostics: the
-    stream is empty on the success path the later read runs on, so the read is
-    not the defect this lint names."""
+    """True when the script branches on the CAPTURE's exit status, so the merge
+    keeps error text for the failure path."""
     node = assign
     while node.parent is not None:
         parent = node.parent
@@ -388,8 +317,7 @@ def _exit_status_tested(assign) -> bool:
 
 
 def _arithmetic_nodes(root):
-    """Every arithmetic context under ROOT: a `$(( … ))` expansion and a bare
-    `(( … ))` command (which the grammar spells as a `compound_statement`)."""
+    """Every `$(( … ))` and `(( … ))` arithmetic context under ROOT."""
     yield from iter_nodes(root, "arithmetic_expansion")
     for node in iter_nodes(root, "compound_statement"):
         if node.children and node.children[0].type == "((":
@@ -397,8 +325,7 @@ def _arithmetic_nodes(root):
 
 
 def _reads(node):
-    """Every variable READ inside NODE, as (node, name). An assignment's target
-    is a write, so `FOO=1 cmd | grep x` reads nothing."""
+    """Every variable READ inside NODE, as (node, name)."""
     for name in iter_nodes(node, "variable_name"):
         if name.parent is not None and name.parent.type == "variable_assignment":
             continue
@@ -406,9 +333,7 @@ def _reads(node):
 
 
 def _data_reads(root):
-    """Every place a variable's value is treated as DATA rather than printed, as
-    (node, name): piped into a parser, compared inside `[[ … ]]`, or read in
-    arithmetic."""
+    """Every place a variable's value is read as DATA, as (node, name)."""
     for pipeline in iter_nodes(root, "pipeline"):
         stages = list(_stages(pipeline))
         for index, stage in enumerate(stages):
@@ -423,12 +348,8 @@ def _data_reads(root):
 
 
 def _governing_assignment(assignments: list, read):
-    """The assignment whose value READ actually sees: the last one (document
-    order) that begins before it and does not CONTAIN it.
-
-    Containment is what keeps `out=$(echo "$out" | grep x)` reading the previous
-    value rather than its own, and "begins before" rather than "on an earlier
-    line" is what keeps `out=$(cmd 2>&1); echo "$out" | grep x` in scope."""
+    """The assignment whose value READ sees: the last one that begins before it
+    and does not CONTAIN it."""
     governing = None
     for assign in assignments:
         if assign.start_byte >= read.start_byte:
@@ -464,15 +385,12 @@ def violations(text: str) -> list[tuple[int, str]]:
             continue
         flagged.add(subst.id)
         row = subst.start_point[0]
-        # One finding per line: two such substitutions can open on the same row,
-        # and reporting the row twice is a duplicate, not a second defect.
+        # One finding per line.
         inline[row] = inline.get(row, False) or not _opted_out(
             physical, said, _statement_rows(subst)
         )
 
-    # Rule (b): a merged capture whose value is later read as data. Each variable
-    # keeps its assignment history in document order, so a later assignment
-    # supersedes an earlier one exactly as the shell does.
+    # Rule (b): a merged capture whose value is later read as data.
     captures: dict[str, list] = {}
     merged_capture: set[int] = set()
     for assign in iter_nodes(root, "variable_assignment"):
@@ -480,8 +398,7 @@ def violations(text: str) -> list[tuple[int, str]]:
         if target is None:
             continue
         subst = _captured_substitution(assign)
-        # A substitution rule (a) already flagged is reported at its own line;
-        # re-reporting every downstream read of it would be noise.
+        # Rule (a) already reports its own substitutions.
         if (
             subst is not None
             and _merges(subst)

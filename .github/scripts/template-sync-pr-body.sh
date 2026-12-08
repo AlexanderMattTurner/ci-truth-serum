@@ -25,13 +25,11 @@ set -euo pipefail
 : "${TEMPLATE_SHA_SHORT:?TEMPLATE_SHA_SHORT required}"
 : "${PR_BODY_PATH:?PR_BODY_PATH required — the file to write the body to}"
 
-# Every step output is a space-joined list. `read -ra` splits one into an array,
-# the same way template-sync-automerge.sh reads CHANGED_PATHS — `for x in $list`
-# would be auto-quoted by shellharden, killing the split. No `mapfile`, so this
-# still runs under the bash 3.2 a macOS contributor has.
+# Every step output is a space-joined list, which `read -ra` splits into an array, as in
+# template-sync-automerge.sh. shellharden would quote `for x in $list` and kill the split,
+# and `mapfile` is missing from the bash 3.2 on macOS.
 
-# One bullet per entry. The old body pasted these lists inline, where forty
-# paths on one line read as noise.
+# One bullet per entry, so a long path list stays readable.
 bullets() {
   local list="${1:-}" note=""
   # cap_body_field puts its truncation note after a blank line, and `read -ra` below consumes only

@@ -2,20 +2,13 @@
 """
 Enforce explicit cancel-in-progress on every GitHub Actions concurrency group.
 
-A `concurrency:` block without `cancel-in-progress:` silently defaults to false —
-queued runs pile up and new pushes don't cancel old ones. The default was safe
-when GitHub only allowed one concurrent run, but with the `group:` key queuing
-multiple runs per PR it is rarely the right choice and is never obvious from the
-YAML.
+A `concurrency:` block without `cancel-in-progress:` defaults to false, so queued
+runs pile up and a new push does not cancel an old run. The YAML does not show
+that choice. Set the key to `true`, `false`, or an expression to fix it.
 
-This script rejects any workflow whose `concurrency:` block omits the key
-entirely. Setting it explicitly — to `true`, `false`, or an expression like
-`${{ github.event_name == 'pull_request' }}` — is always an acceptable fix.
-
-Reusable workflows and composite actions without a `concurrency:` block are
-exempt: they inherit cancellation from their caller. This lint is opinionated
-(Tier 2): some teams deliberately want queue-don't-cancel, which is exactly why
-making the choice explicit — rather than dictating a value — is the rule.
+A reusable workflow or composite action without a `concurrency:` block is exempt,
+because it inherits cancellation from its caller. This lint is opinionated
+(Tier 2): it asks for an explicit value and does not choose one.
 """
 
 import sys
@@ -43,12 +36,10 @@ _MESSAGE = (
 
 
 def check_file(path: Path) -> list[tuple[int | None, str]]:
-    """Return (line, message) for every concurrency block — workflow-level OR
-    job-level — that omits cancel-in-progress.
+    """Return (line, message) for every workflow or job concurrency block that
+    omits cancel-in-progress.
 
-    A file that cannot be parsed as YAML is itself reported as a violation
-    (line ``None``) rather than silently passed as clean — matching the sibling
-    workflow lints (check_workflow_pipefail &c.)."""
+    A file that is not valid YAML is a violation with line ``None``."""
     text = path.read_text(encoding="utf-8")
     try:
         doc = safe_load(text)

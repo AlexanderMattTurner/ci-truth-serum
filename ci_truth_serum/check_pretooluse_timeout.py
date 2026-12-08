@@ -1,22 +1,11 @@
 #!/usr/bin/env python3
-"""
-Require an explicit positive numeric `timeout` on every Claude Code PreToolUse hook entry.
+"""Require an explicit positive numeric `timeout` on every Claude Code PreToolUse hook entry.
 
-A PreToolUse hook is the only hook that can block a tool call before it runs.
-Claude Code cancels a hook that reaches its timeout and discards its output. The
-hooks reference says a timed-out `command`, `http` or `mcp_tool` hook does not
-block the tool call: the call continues through the normal permission flow.
-Source: https://code.claude.com/docs/en/hooks, sections "Timeouts" and "Common
-fields". So a gate that runs past its bound fails OPEN.
-
-An entry with no `timeout` gets a default that depends on the hook type and the
-event, and the author never chose it. This check makes the bound a value that
-somebody wrote and a reviewer can see. It checks every entry under
-`hooks.PreToolUse[].hooks[]`, whatever its `type`. It skips an `async: true`
-entry, because Claude Code does not enforce a timeout on one.
-
-There is no opt-out. A settings file is JSON, which has no comments, and every
-entry can state a timeout.
+Claude Code cancels a hook at its timeout, and a timed-out `command`, `http` or
+`mcp_tool` hook does not block the tool call (https://code.claude.com/docs/en/hooks,
+"Timeouts"). So a gate that runs too long fails OPEN, at a default nobody chose.
+The check skips an `async: true` entry, which has no enforced timeout. JSON has
+no comments, so there is no opt-out.
 """
 
 import sys
@@ -46,10 +35,7 @@ def _label(entry: dict) -> str:
 
 
 def _has_timeout(entry: dict) -> bool:
-    """True when ENTRY states a POSITIVE numeric `timeout`.
-
-    A JSON boolean is not a number, and a non-positive bound is no bound.
-    """
+    """True when ENTRY states a POSITIVE numeric `timeout`. A boolean is not one."""
     timeout = entry.get("timeout")
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
         return False
@@ -59,10 +45,8 @@ def _has_timeout(entry: dict) -> bool:
 def findings(doc: dict, text: str) -> list[Finding]:
     """Every PreToolUse hook entry in settings DOC with no positive numeric `timeout`.
 
-    DOC comes from `_cts_claude_settings.decode(TEXT)`, so each entry carries the
-    offset that gives its line. A shape that is not a list or an object holds no
-    hook entry, so it is skipped. Indices count those skipped elements too, so a
-    locator names the entry as it appears in the file.
+    DOC comes from `_cts_claude_settings.decode(TEXT)`. Indices count skipped
+    elements too, so a locator matches the file.
     """
     hooks = doc.get("hooks")
     groups = hooks.get(EVENT) if isinstance(hooks, dict) else None

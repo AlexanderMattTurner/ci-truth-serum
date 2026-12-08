@@ -17,9 +17,7 @@ set -euo pipefail
 GITLEAKS_VERSION="${GITLEAKS_VERSION:-8.30.1}"
 DEST="${GITLEAKS_DEST:-.}"
 
-# Pinned SHA-256 of gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz. Taken from the
-# release's published `gitleaks_${GITLEAKS_VERSION}_checksums.txt`. Bumping
-# GITLEAKS_VERSION REQUIRES refreshing this digest in the same change:
+# SHA-256 of the linux_x64 tarball, from the release's checksums.txt. A version bump refreshes it:
 #   curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_checksums.txt" \
 #     | grep "linux_x64.tar.gz"
 declare -A GITLEAKS_SHA256=(
