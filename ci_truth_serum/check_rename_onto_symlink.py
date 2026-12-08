@@ -44,7 +44,7 @@ MESSAGE = (
 # A bare `$(cmd)` is a whole operand too.
 _OPERAND_TYPES = ARGUMENT_TYPES | {"command_substitution"}
 
-# The node types whose value only the shell knows. A `raw_string` holds none of
+# Node types whose value only the shell knows. A `raw_string` holds none of
 # them, so `'$f'` names a file whose name holds a dollar sign.
 _EXPANSIONS = ("simple_expansion", "expansion", "command_substitution")
 
@@ -53,7 +53,7 @@ _SUFFIX = re.compile(r"\.[^./]+$")
 
 
 def _words(command: Node) -> list[Node]:
-    """COMMAND's name and argument nodes, in order, redirects left out."""
+    """COMMAND's name and argument nodes in order, without redirects."""
     words: list[Node] = []
     for child in command.children:
         if child.type == "command_name":
@@ -117,7 +117,7 @@ def _names_target_directory(words: list[Node]) -> bool:
 
 def _renames_onto_its_stem(command: Node) -> bool:
     """True when COMMAND runs `mv <dest><suffix> <dest>` and `<dest>` expands.
-    `mv` counts anywhere in the words, so `sudo mv` counts.
+    `sudo mv` counts too.
     """
     words = _words(command)
     texts = [node_text(word) for word in words]
@@ -137,7 +137,7 @@ def _renames_onto_its_stem(command: Node) -> bool:
 
 
 def violations(text: str, root: Node | None = None) -> list[int]:
-    """1-based line numbers in TEXT that rename a sibling temp onto its stem."""
+    """1-based lines in TEXT that rename a sibling temp onto its stem."""
     root = parse(text) if root is None else root
     lines = source_lines(text)
     said = shell_comments(text)

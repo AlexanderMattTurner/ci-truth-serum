@@ -43,8 +43,7 @@ TOOL = "sync-merge-queue"
 # Under HEADGREEN, an entry merges on another entry's build.
 REQUIRED_GROUPING = "ALLGREEN"
 
-# At zero, every group builds, goes green, and waits. The repair writes 1 and
-# leaves a positive value alone.
+# At zero, every group builds, goes green, and waits.
 #   max_entries_to_merge   how many entries one merge may take
 #   max_entries_to_build   how many groups GitHub builds at once
 MUST_BE_POSITIVE = ("max_entries_to_merge", "max_entries_to_build")
@@ -58,7 +57,7 @@ ENABLING_SETTING = {
 }
 
 # The queue pushes the merged commit outside a pull request, so it needs a bypass
-# entry for every push. The run reads the app id from the slug.
+# entry for every push.
 MERGE_QUEUE_APP_SLUG = "github-merge-queue"
 APP_ACTOR_TYPE = "Integration"
 ALWAYS_BYPASS = "always"
@@ -73,18 +72,16 @@ def queue_rule(ruleset: dict) -> dict | None:
 
 
 def queue_parameters(ruleset: dict) -> dict:
-    """The parameters of the ruleset's merge_queue rule. A ruleset with no such
-    rule answers with an empty mapping, which every parameter then repairs."""
+    """The parameters of the ruleset's merge_queue rule, or {} when it has none."""
     rule = queue_rule(ruleset)
     return (rule.get("parameters") or {}) if rule else {}
 
 
 def repairs_for(ruleset: dict, *, grouping: str | None = REQUIRED_GROUPING) -> dict:
-    """The parameters this run would write, mapped to the value it would write.
+    """{parameter: value} for each write this run would make.
 
-    The grouping draws a write when GROUPING is set and the live value differs.
-    Each MUST_BE_POSITIVE key draws a write when it is zero or absent. A positive
-    size is a human's tuning and stays as it is."""
+    A set GROUPING replaces a different live value. A MUST_BE_POSITIVE key that
+    is zero or absent gets REPAIR_VALUE. A positive size is human tuning and stays."""
     live = queue_parameters(ruleset)
     repairs = {}
     if grouping is not None and live.get("grouping_strategy") != grouping:
@@ -98,7 +95,7 @@ def repairs_for(ruleset: dict, *, grouping: str | None = REQUIRED_GROUPING) -> d
 def last_edit(repo: str, ruleset_id: int, token: str) -> str:
     """Who last wrote this ruleset, and when, from GitHub's ruleset history.
 
-    A failure goes into the returned text. A raise here would stop the repair."""
+    A failed read returns text, so it cannot stop the repair."""
     path = f"{API_ROOT}/repos/{repo}/rulesets/{ruleset_id}/history?per_page=1"
     try:
         versions = github_request("GET", path, token)
@@ -114,8 +111,8 @@ def last_edit(repo: str, ruleset_id: int, token: str) -> str:
 
 
 def describe(repo: str, ruleset: dict, token: str) -> None:
-    """Print the whole queue rule and the last editor of the ruleset. This run
-    log is the only record of a state that changes outside the tree."""
+    """Print the queue rule and the ruleset's last editor. The run log is the
+    only record of this state."""
     ruleset_id = ruleset["id"]
     print(
         f"ruleset {ruleset_id}: enforcement={ruleset.get('enforcement')} "
@@ -128,8 +125,7 @@ def describe(repo: str, ruleset: dict, token: str) -> None:
 def merge_method_problem(repo: str, ruleset: dict, settings: dict) -> str | None:
     """The reason the repo forbids the method this queue merges with, or None.
 
-    Each group then goes green and none merges. Only a human can allow the
-    method, so this reports and repairs nothing."""
+    Then every group goes green and none merges. Only a human can allow it."""
     method = queue_parameters(ruleset).get("merge_method")
     enabling = ENABLING_SETTING.get(method) if isinstance(method, str) else None
     if enabling and settings.get(enabling):
@@ -233,14 +229,12 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     describe(args.repo, ruleset, token)
-    # Every problem is collected and reported at the end. A run that exited on
-    # the first one would hide the rest of the queue's state, which is the state
-    # nothing else records.
+    # Report every problem at the end. An exit on the first would hide the rest
+    # of a state that nothing else records.
     problems = []
 
-    # A ruleset that is not enforced gates nothing: the queue and every required
-    # check are off, with no git trace. The rules write cannot change
-    # enforcement, so this reports it.
+    # A ruleset that is not enforced gates nothing. The rules write cannot
+    # change enforcement, so this reports it.
     if ruleset.get("enforcement") != "active":
         problems.append(
             f"ruleset {ruleset_id} has enforcement="
