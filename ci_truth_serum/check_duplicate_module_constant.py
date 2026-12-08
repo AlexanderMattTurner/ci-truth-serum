@@ -1,28 +1,12 @@
 #!/usr/bin/env python3
 """Flag a module-level name assigned more than once at the top level of one file.
 
-A constant defined twice at module scope silently SHADOWS its first copy —
-the second binding wins, and an edit to the first is discarded with no
-error.
+The second binding wins, so an edit to the first is lost. Only statements
+directly in the module body count. A bare annotation, an `x += …`, an attribute
+target, and a rebinding that reads the name (``x = x + 1``) never count.
 
-The rule, kept precise so it stays dogfood-clean:
-
-- Consider ONLY statements directly in the module body. A name (re)bound on
-  a conditional branch is a deliberate alternative definition, not a shadow.
-- A binding is an ``ast.Assign`` or an ``ast.AnnAssign`` that carries a
-  value; a bare annotation is a declaration. ``ast.AugAssign`` (``x += …``)
-  is never counted.
-- Assignment targets contribute a name only for plain ``Name`` targets,
-  recursing through tuple/list unpacking and ``Starred``; Attribute/Subscript
-  targets mutate an object, not a name.
-- A re-binding whose value reads the name it binds (``x = x + 1``) is an
-  intentional accumulation, never flagged.
-
-Reported line numbers are the second and each later binding; the first
-stays. Opt out with ``# allow-duplicate-constant: <reason>`` on any line the
-OFFENDING statement itself spans — never on the line above, since a
-duplicate is usually the very NEXT statement and a reason meant for the
-first binding must not silently reach the second.
+Opt out with ``# allow-duplicate-constant: <reason>`` on a line of the second
+statement itself. The line above usually holds the first binding.
 """
 
 import ast
@@ -39,9 +23,7 @@ OPT_OUT = "allow-duplicate-constant"
 
 
 def _target_names(target: ast.expr) -> list[str]:
-    """The plain ``Name`` ids a single target binds, recursing through
-    tuple/list unpacking and ``Starred``. Attribute/Subscript targets
-    contribute nothing."""
+    """The plain ``Name`` ids that a single target binds, through unpacking and ``Starred``."""
     if isinstance(target, ast.Name):
         return [target.id]
     if isinstance(target, ast.Starred):
@@ -55,9 +37,7 @@ def _target_names(target: ast.expr) -> list[str]:
 
 
 def _bound_names(stmt: ast.stmt) -> list[str]:
-    """The module-level names a top-level statement BINDS with a value: every
-    ``Name`` target of an ``Assign``, or the single target of a
-    value-carrying ``AnnAssign``."""
+    """The module-level names that a top-level statement BINDS with a value."""
     if isinstance(stmt, ast.Assign):
         names: list[str] = []
         for target in stmt.targets:
@@ -69,9 +49,7 @@ def _bound_names(stmt: ast.stmt) -> list[str]:
 
 
 def _value_reads_name(stmt: ast.stmt, name: str) -> bool:
-    """True when the statement's value expression references NAME — an
-    accumulation/rebuild (``x = x + 1``, ``__all__ = __all__ + more``) that
-    reads the prior binding, so it is intentional, not a shadow."""
+    """True when the statement's value reads NAME, as in ``x = x + 1``."""
     value = getattr(stmt, "value", None)
     if value is None:
         return False
@@ -79,21 +57,15 @@ def _value_reads_name(stmt: ast.stmt, name: str) -> bool:
 
 
 def _suppressed(stmt: ast.stmt, said: dict[int, str]) -> bool:
-    """True when OPT_OUT annotates a real comment on a line the offending
-    STATEMENT ITSELF spans — never the line above, which would usually be the
-    unrelated FIRST binding this duplicate shadows."""
+    """True when OPT_OUT annotates a real comment on a line that STATEMENT spans."""
     end = stmt.end_lineno or stmt.lineno
     return any(annotated(said.get(n, ""), OPT_OUT) for n in range(stmt.lineno, end + 1))
 
 
 def violations(text: str) -> list[int]:
-    """1-based line numbers of module-level re-bindings that shadow an
-    earlier binding of the same name (the second and each later one).
+    """1-based line numbers of module-level rebindings that shadow an earlier binding.
 
-    Parsed through ``_cts_py_ast.trees``: a file that does not parse as a whole
-    still gets a per-line best-effort scan rather than reporting "no
-    findings" — the false green this pack refuses to produce for source it
-    was actually handed.
+    A file that does not parse as a whole still gets a scan per line.
     """
     said = py_comments(text)
     seen: set[str] = set()
@@ -104,8 +76,6 @@ def violations(text: str) -> list[int]:
                 if name not in seen:
                     seen.add(name)
                     continue
-                # A re-binding: shadow unless it reads the prior value
-                # (accumulation) or carries an explicit opt-out.
                 if _value_reads_name(stmt, name) or _suppressed(stmt, said):
                     continue
                 hits.add(stmt.lineno)

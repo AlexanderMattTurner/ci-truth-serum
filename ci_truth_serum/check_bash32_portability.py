@@ -156,9 +156,8 @@ class _GnuRow(NamedTuple):
     fix: str
 
 
-# The short options of tail, head and sort take numeric values or none, so a `z`
-# or a `V` anywhere in a cluster is the GNU flag. `cut -dz` takes a letter as data,
-# which is why cut is not a row.
+# The short options of tail, head and sort take numeric values or none. So a `z` or
+# a `V` anywhere in a cluster is the GNU flag. `cut -dz` takes a letter as data.
 GNU_ROWS = (
     _GnuRow(
         "`tail`/`head` -z (--zero-terminated)",

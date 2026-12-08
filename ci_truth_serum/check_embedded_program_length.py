@@ -1,22 +1,18 @@
 #!/usr/bin/env python3
 """Cap the length of a program written as a shell string.
 
-A python, node, perl or ruby program passed as `-c`/`-e` text, or fed to the
-interpreter's stdin from a heredoc, is a STRING to ruff, pyright, eslint and
-coverage. No linter reads it, so it ships unchecked. The bash grammar
-(``_cts_bash_ast``) finds three shapes:
+No linter reads a python, node, perl or ruby program that the shell passes as a
+string, so it ships unchecked. The check finds three shapes:
 
-  * ``python3 -c '<program>'``: the program is a literal argument.
-  * ``python3 - <<'PY' … PY``: a heredoc feeds stdin. With ``-m`` or a FILE
-    operand, the heredoc is input data, not a program.
-  * ``read -r -d '' VAR <<'PY'`` or ``VAR='…'``, then ``python3 -c "$VAR"``.
+  - ``python3 -c '<program>'``;
+  - ``python3 - <<'PY' … PY``, unless ``-m`` or a FILE operand makes it input data;
+  - ``read -r -d '' VAR <<'PY'`` or ``VAR='…'``, then ``python3 -c "$VAR"``.
 
-A quoted heredoc body that starts with a shebang is a generated shell script,
-and the check reads it one level deep. A shell file passes as its own path. A
-workflow or composite action passes as its YAML path, and each `run:` value is
-read. A `run:` value that `check-inline-run-length` already reports is left to
-that check, so one span gets one finding. Tune `--max-lines` and `--max-chars`.
-Opt out with `# allow-inline-program: <reason>` on the call or above it.
+It reads a quoted heredoc that starts with a shebang one level deep. A workflow
+or composite action passes as its YAML path, and the check reads each `run:`
+value that `check-inline-run-length` does not already report. Tune `--max-lines`
+and `--max-chars`. Opt out with `# allow-inline-program: <reason>` on the call
+or above it.
 """
 
 import argparse
@@ -59,8 +55,7 @@ DEFAULT_MAX_CHARS = 200
 # Interpreters whose language has a linter, type checker or coverage tool.
 INTERPRETERS = frozenset({"python", "python3", "node", "perl", "ruby", "deno", "bun"})
 
-# Options whose VALUE is the program: `-c` (python, ruby), `-e`/`--eval` (node,
-# perl, ruby), and perl's implicit-loop spellings `-ne`/`-pe`.
+# Options whose VALUE is the program.
 PROGRAM_OPTIONS = frozenset({"-c", "-e", "--eval", "-ne", "-pe"})
 
 # An option that NAMES the program file, so a heredoc beside it is input.
@@ -74,9 +69,7 @@ TRANSPARENT_PREFIXES = frozenset(
     {"env", "sudo", "exec", "command", "time", "nohup", "builtin"}
 )
 
-# The options of a wrapper that take their value as the NEXT word, so the scan
-# steps over both (`env -u NAME`, `sudo -u root`). A wrapper not listed here
-# has none, and an attached value (`-uroot`, `--user=root`) is one word anyway.
+# The options of a wrapper that take their value as the NEXT word (`sudo -u root`).
 WRAPPER_VALUE_OPTIONS = {
     "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
     "sudo": frozenset(
@@ -105,8 +98,7 @@ class Limits(NamedTuple):
 
 
 def significant_lines(program: str) -> int:
-    """Lines of PROGRAM that carry code. Blank lines and `#`/`//` comment lines
-    do not count."""
+    """Lines of PROGRAM that carry code, without blank lines or comment lines."""
     return sum(
         1
         for line in (raw.strip() for raw in program.splitlines())
@@ -115,17 +107,15 @@ def significant_lines(program: str) -> int:
 
 
 def _is_long(program: str, limits: Limits) -> bool:
-    """True when PROGRAM is past either threshold. Every site uses this one
-    test, so a binding and its use agree on what is long."""
+    """True when PROGRAM is past either threshold."""
     return significant_lines(program) > limits.lines or len(program) > limits.chars
 
 
 def _arguments(command: Node, limits: Limits) -> list[Node] | None:
     """COMMAND's argument nodes when it runs an interpreter, else None.
 
-    A transparent wrapper (`env -i PATH=… python3`) is stepped over with its own
-    options, their separate values (`env -u NAME`) and `NAME=value` words. Leading options are stripped only after a
-    wrapper, so a real command keeps its arguments.
+    The scan steps over a transparent wrapper (`env -i PATH=… python3`) with its
+    options and `NAME=value` words.
     """
     words = [
         child
@@ -150,11 +140,7 @@ def _arguments(command: Node, limits: Limits) -> list[Node] | None:
 
 
 def _heredoc_body(command: Node) -> Node | None:
-    """The heredoc body COMMAND reads, when it reads one.
-
-    The grammar hangs the heredoc on the enclosing `redirected_statement`, a
-    sibling of the command, and only that statement's first child reads it.
-    """
+    """The heredoc body COMMAND reads, from its enclosing `redirected_statement`."""
     parent = command.parent
     if parent is None or parent.type != "redirected_statement":
         return None
@@ -172,8 +158,7 @@ def _heredoc_body(command: Node) -> Node | None:
 def _reads_stdin_program(args: list[str]) -> bool:
     """True when the interpreter reads its PROGRAM from stdin, not a file or `-m`.
 
-    A bare `-` names stdin, and the words after it are the program's argv. The
-    grammar keeps that `-` only when a word follows it, so no `-` also means stdin.
+    A bare `-` names stdin. The grammar drops a trailing `-`, so no `-` also means stdin.
     """
     skip = False
     for word in args:
@@ -191,8 +176,7 @@ def _reads_stdin_program(args: list[str]) -> bool:
 
 
 def _referenced_names(node: Node) -> set[str]:
-    """The variable names NODE expands. A `raw_string` and a quoted heredoc hold
-    no expansion nodes, so their `$NAME` text is not a reference."""
+    """The variable names NODE expands."""
     return {
         node_text(name)
         for expansion in iter_nodes(node, "simple_expansion", "expansion")
@@ -237,10 +221,7 @@ def _program(args: list[Node], command: Node) -> Node | None:
 
 
 def _sites(script: str, limits: Limits, depth: int) -> Iterator[tuple[int, int]]:
-    """(first line, last line) of each call in SCRIPT that runs a long program.
-
-    One entry per PROGRAM, so a line with two programs appears twice.
-    """
+    """(first line, last line) for each long program in SCRIPT."""
     root = parse(script)
     bound = _long_bindings(root, limits)
     for command in iter_nodes(root, "command"):
@@ -265,8 +246,7 @@ def _sites(script: str, limits: Limits, depth: int) -> Iterator[tuple[int, int]]
 def _violations(text: str, limits: Limits, depth: int) -> list[int]:
     """1-based lines of TEXT that run a long program with no opt-out.
 
-    The opt-out is read from real shell comments only, so a program that
-    quotes the marker in its own text cannot exempt itself.
+    Only a real shell comment opts out.
     """
     lines = source_lines(text)
     view = shell_comments(text)
@@ -285,13 +265,10 @@ def violations(text: str, limits: Limits = Limits()) -> list[int]:
 def workflow_violations(text: str, limits: Limits = Limits()) -> list[int]:
     """1-based lines of workflow TEXT whose `run:` values run a long program.
 
-    The opt-out sits in a real YAML comment or a real shell comment. A `run:`
-    value that `check-inline-run-length` reports is skipped: extracting it to a
-    shell file moves its programs under this check.
+    A `run:` value that `check-inline-run-length` reports is skipped.
     """
     lines = source_lines(text)
-    # Every `run:` value, whatever its shell, and the markers from the SAME
-    # scripts, so each step this can flag is a step that can carry its opt-out.
+    # Every `run:` value, and the markers read from the same scripts.
     scalars = yaml_run_scalars(text)
     view = yaml_marker_comments(text, scalars)
     hits: list[int] = []
@@ -307,8 +284,7 @@ def workflow_violations(text: str, limits: Limits = Limits()) -> list[int]:
 
 
 def main(argv: list[str]) -> int:
-    """Check each path in ARGV. A file the grammar or the YAML parser cannot
-    read fails loudly with its path, and the other paths are still checked."""
+    """Check each path in ARGV. An unparseable file fails loudly, and the rest still run."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--max-lines", type=int, default=DEFAULT_MAX_LINES)
     parser.add_argument("--max-chars", type=int, default=DEFAULT_MAX_CHARS)

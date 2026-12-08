@@ -1,34 +1,20 @@
 #!/usr/bin/env python3
 """Refuse a full-history checkout that downloads every file version it never reads.
 
-An `actions/checkout` step with `fetch-depth: 0` gives the job every commit. A
-job needs that for a merge base, a walk over the commits, or a tag. With no
-`filter:` input, the step also downloads every version of every file, which is
-most of the bytes in a clone. A slow git cache can make that transfer outlast
-the job's deadline. `filter: blob:none` keeps the commits and the trees. Git
-then fetches the content of a file only when a step reads it.
-
-Any `filter:` input passes. `--require-filter=<value>` demands one exact value.
-A private repository refuses the anonymous fetch that a blobless clone uses to
-get a missing file, so a repository that has private copies can demand an
-expression that gives an empty filter there.
+An `actions/checkout` step with `fetch-depth: 0` and no `filter:` input downloads
+every version of every file. A slow git cache can make that outlast the job.
+`filter: blob:none` keeps the commits and trees, and git fetches a file only when a
+step reads it. Any `filter:` passes, and `--require-filter=<value>` demands one value.
+A private repository refuses the lazy fetch, so it can need an empty filter.
 
 Opt a job out with `# full-blobs-ok: <reason>` on its key line or in the comment
-block directly above it. The reason is required. Two kinds of job need it:
+block above it. The reason is required. Two kinds of job need it:
 
-- a job that reads file content across a long history, such as a secret scan
-  of every commit. Git then fetches the missing files in many small requests,
-  which costs more than one full download;
-- a job that lets another repository fetch from this checkout. A plain
-  repository cannot fetch from a blobless clone: `upload-pack` runs with lazy
-  fetching off and stops at the first missing file.
+- a job that reads file content across a long history, such as a secret scan;
+- a job that lets another repository fetch from this checkout. `upload-pack`
+  stops at the first missing file.
 
-Most other history work runs on a blobless clone. A push to the remote that the
-clone came from works, because that remote already holds the old files. A diff,
-a `git range-diff` or a merge over a few commits works too, because git fetches
-the files it needs on demand.
-
-Globs every workflow; the passed file list is ignored.
+The check reads every workflow and ignores the file list from pre-commit.
 """
 
 import argparse
@@ -66,12 +52,7 @@ def _scalar(node: yaml.Node | None) -> str | None:
 
 
 def _filter_text(node: yaml.Node | None) -> str | None:
-    """The `filter:` value NODE holds, or None when it sets no filter.
-
-    `actions/checkout` reads an empty string or a YAML null as no filter, so
-    the step still downloads every blob. Null is a tag, not a spelling: `~`,
-    `null` and a bare `filter:` all carry it.
-    """
+    """The `filter:` value NODE holds, or None for an empty string or a YAML null."""
     if node is None or node.tag.endswith(":null"):
         return None
     return _scalar(node) or None
@@ -100,8 +81,7 @@ def _unfiltered_full_checkouts(job: yaml.Node, required: str | None) -> list[int
 def violations(text: str, required: str | None = None) -> list[tuple[int, str]]:
     """(1-based line, message) for each refused full-history checkout in TEXT.
 
-    A file PyYAML cannot parse is itself a finding. A clean result on a file
-    nobody read would be a false pass.
+    A file that PyYAML cannot parse is itself a finding.
     """
     try:
         root = compose(text)

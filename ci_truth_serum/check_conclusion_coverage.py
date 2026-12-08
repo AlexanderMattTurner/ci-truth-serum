@@ -2,84 +2,28 @@
 """Fail a consumer that classifies a workflow run as red on a subset of the
 conclusions GitHub actually returns.
 
-A completed workflow run carries a `conclusion`. Most repositories write the
-word `failure` and stop, because that is the conclusion they have seen. GitHub
-returns four that mean the run went red:
+GitHub returns four conclusions that mean the run went red:
+- `failure`: a job failed;
+- `timed_out`: the run passed its time limit;
+- `startup_failure`: the loader rejected the workflow file, so no job ran;
+- `action_required`: the run stopped and waits for a human.
 
-  * `failure` — a job failed;
-  * `timed_out` — the run passed its time limit;
-  * `startup_failure` — the loader rejected the workflow file, so no job ran;
-  * `action_required` — the run stopped and waits for a human.
+A consumer that matches only `failure` sends a `timed_out` run to nobody.
+`cancelled`, `stale` and `skipped` are recognized but never required, because a
+superseded run ends `cancelled` in normal operation.
 
-The measured defect came from ONE repository with three answers to that
-question. A `workflow_run` listener matched `conclusion == 'failure'`. A shell
-router kept `failure` and dropped every other live conclusion. A Python
-main-branch scanner counted `failure` as breakage. Their authors wrote them
-months apart, and all three read as complete. A run that ended `timed_out` or
-`startup_failure` reached nobody through any of them. Nothing went red, because
-the code that decides what red means is the code that skipped it.
+The check judges only a site that recognizes `failure` itself. A test for one
+specific cause, for `success`, or a negation such as `!= 'success'` passes.
+It reads workflows with `yaml.compose`, shell with `_cts_bash_ast`, and Python
+with `_cts_py_ast`. An `if`/`elif` chain or a `case` counts as one decision.
 
-`cancelled` stays OUT of the required set. A run that a newer push supersedes
-ends `cancelled` in normal operation, and so does a run a `concurrency:` group
-cancels. A repository that pages on it pages on every rebase. A consumer may
-still name `cancelled`; this check neither asks for it nor objects to it.
-`stale` and `skipped` get the same treatment: recognized, never required.
-
-WHAT COUNTS AS A CONSUMER. This check judges a site only when the site
-recognizes `failure` itself. `failure` is the conclusion that means red with no
-further cause, so a comparison against it asks the red question. A site that
-names one SPECIFIC cause asks a different question, and this check leaves it
-alone — `conclusion == 'startup_failure'` in a scan for runs that hold no jobs.
-A test for `success` alone, or for `cancelled` alone, passes for the same
-reason. So does a negation such as `!= 'success'`, which already recognizes
-every conclusion there is.
-
-THREE SURFACES, THREE PARSERS:
-
-  * GitHub Actions workflows — `yaml.compose`. A finding then lands on the
-    scalar the parser found, not on a line a text scan guessed at. Every scalar
-    goes through the same reader, so an `if:` gate, a job-level `uses:` input
-    and an `env:` value all count. A GitHub expression is not YAML, so a regex
-    reads the comparison INSIDE the scalar. `check_multi_cron_gating` treats an
-    `if:` the same way, and for the same reason: GitHub ships no grammar for it.
-  * Shell — `_cts_bash_ast`. Is this a test, or a string a command prints? Does this
-    `elif` continue the same decision? Is this word a case pattern, or the body
-    behind it? Each question is about shell STRUCTURE, and a text scan gets its
-    own subset of them wrong (see `.claude/rules/shell-lint-parsing.md`).
-  * Python — `_cts_py_ast`. An `if`/`elif` chain is ONE decision, so this check
-    judges the chain whole. It also resolves a set of conclusions bound to a
-    constant, so `conclusion in FAILING` is read against what `FAILING` holds.
-    That resolution follows Python's own scoping: two functions may each bind
-    their own `RED`, and one function's value never answers for the other's.
-
-THE REPOSITORY OVERRIDE. A repository that treats more conclusions as red
-declares them once, in `.github/conclusion-coverage.yml`::
-
-    extra: [stale]
-
-Every consumer in the tree then owes that widened set. The file is optional, and
-it is the ONE place that can widen the set. No consumer can narrow it, which is
-the property this check holds. A malformed file, or a name that is not a
-conclusion GitHub returns, is a hard error rather than an ignored line.
-
-A commit that widens the set changes no consumer, so a changed-file run would
-scan none of them and report a clean pass. This check therefore re-verifies
-every tracked consumer whenever the override file is among the paths it gets.
+A repository widens the set once, with `extra: [stale]` in
+`.github/conclusion-coverage.yml`. No consumer can narrow it. When that file is
+among the paths, the check re-verifies every tracked consumer.
 
 Opt out with `# allow-conclusion-subset: <reason>` on the finding's line or the
-comment block above it. The reason is required.
-
-Fails closed on the artifact under test, in both directions. A workflow this
-cannot parse is a finding, because "no findings" would be a false green on the
-file under test. A shell file the bash grammar cannot read gets the same answer
-through `unparseable_shell_reason`. An unreadable path in pre-commit's own file
-list is skipped, because that path was already classified as text and a read
-failure means it vanished.
-
-KNOWN GAP: a conclusion test written in bash INSIDE a workflow's `run:` block is
-read only for `${{ }}` expressions, not as shell. `check-inline-run-length`
-pushes a block that large into `.github/scripts/`, where this check reads it
-with the bash grammar.
+comment block above it. The reason is required. A workflow or shell file that
+does not parse is a finding. The check reads a `run:` block only for `${{ }}` expressions.
 """
 
 import argparse
@@ -124,7 +68,6 @@ OPT_OUT = "allow-conclusion-subset"
 TERMINAL_RED = frozenset({"failure", "timed_out", "startup_failure", "action_required"})
 
 # The conclusion whose presence says a site is answering "did this run go red?".
-# See the module docstring: the other three name a specific cause.
 TRIGGER = "failure"
 
 # The rest of GitHub's conclusion vocabulary. Recognized so an override naming
@@ -137,29 +80,23 @@ VOCABULARY = TERMINAL_RED | OPTIONAL
 CONFIG_PATH = Path(".github") / "conclusion-coverage.yml"
 CONFIG_KEY = "extra"
 
-# A name, key or expression path that holds a run conclusion. Matched against the
-# last component only (`run_conclusion`, `CONCLUSION`,
-# `github.event.workflow_run.conclusion`), so a `needs.build.result` — whose
-# vocabulary is a different, smaller one — is never read as a conclusion.
+# The last component of a name, key or path that holds a run conclusion. A
+# `needs.build.result` has a different vocabulary, so it never matches.
 _CONCLUSION = re.compile(r"conclusion", re.IGNORECASE)
 
 # The workflow and composite-action files whose scalars carry GitHub expressions.
 
 
 class ConfigError(ValueError):
-    """Raised when `.github/conclusion-coverage.yml` cannot be read as a
-    declaration. Loud on purpose: a silently ignored override would hold every
-    consumer to the default set while the file says otherwise."""
+    """Raised when `.github/conclusion-coverage.yml` is not a valid declaration."""
 
 
 @dataclass(frozen=True)
 class Group:
     """One decision about a run conclusion, and where a reader fixes it.
 
-    A decision is not a comparison: an `if`/`elif` chain, a `case`, and a
-    `[[ a || b ]]` test each spread one classification over several comparisons,
-    and judging a comparison alone would report a complete classifier as a
-    partial one. `line` is where the first recognized conclusion is written.
+    An `if`/`elif` chain, a `case`, or a `[[ a || b ]]` test spreads one decision
+    over several comparisons. `line` holds the first recognized conclusion.
     """
 
     line: int
@@ -171,9 +108,8 @@ def load_extra(config_path: Path) -> frozenset[str]:
     """The conclusions CONFIG_PATH adds to the declared set; empty when the file
     is absent.
 
-    Every failure here raises. A repository that wrote the file meant to widen
-    the set, and a typo that widened nothing would leave the tree passing a check
-    it believes is stricter than it is.
+    Every failure here raises, because a typo would leave the set narrower than
+    the file says.
     """
     if not config_path.is_file():
         return frozenset()
@@ -300,10 +236,8 @@ def _haystack_literals(haystack: str) -> set[str]:
 def expression_facts(expression: str) -> list[tuple[str, str]]:
     """(conclusion name, `==` or `!=`) for every conclusion test in EXPRESSION.
 
-    Matched as text, because a GitHub expression is not YAML and GitHub ships no
-    grammar for it — the same decision `check_multi_cron_gating` records for
-    `if:`. What keeps it narrow is that one side must be a path whose last
-    component names a conclusion, so a bare `'failure'` in prose matches nothing.
+    Matched as text, because GitHub ships no grammar for an expression. One side
+    must be a conclusion path, so a bare `'failure'` in prose matches nothing.
     """
     facts: list[tuple[str, str]] = []
     for match in _COMPARISON.finditer(expression):
@@ -339,9 +273,7 @@ def _scalar_nodes(text: str):
 def _scalar_line(physical: list[str], node: yaml.ScalarNode, needle: str) -> int:
     """The 1-based line inside NODE's span where NEEDLE is written.
 
-    A folded or literal block scalar spans many lines and PyYAML reports only
-    where the block starts, so a finding anchored on the mark can land on the
-    `if: >-` line rather than on the comparison a reader has to change.
+    PyYAML marks only where a block scalar starts, which is the `if: >-` line.
     """
     start, end = node.start_mark.line, node.end_mark.line
     for index in range(start, min(end + 1, len(physical))):
@@ -385,8 +317,7 @@ _FIXED = frozenset({"word", "extglob_pattern", "raw_string", "number"})
 def _shell_literal(node) -> "str | None":
     """The fixed string NODE spells, or None when the shell computes it.
 
-    A `"$c"` is not a literal, and neither is `"pre$suffix"`: reading either as
-    one would put a value this check cannot see into a consumer's recognized set.
+    Neither `"$c"` nor `"pre$suffix"` is a literal.
     """
     if node.type in _FIXED:
         return unquote(node_text(node))
@@ -439,15 +370,11 @@ def _condition_facts(node) -> list[Fact]:
 
 
 def _if_conditions(statement) -> list:
-    """The nodes an `if`/`elif` chain decides on — its conditions, never its
-    bodies. One chain is one decision, so a classifier split across `elif`
-    branches is judged whole rather than branch by branch."""
+    """The conditions of an `if`/`elif` chain, never its bodies."""
     conditions = []
     for clause in [statement, *iter_nodes(statement, "elif_clause")]:
-        # `.id`, never Python's `id()`: tree-sitter builds a NEW wrapper object
-        # per access, so two reads of the same node are different Python objects
-        # at addresses the allocator may even reuse. `.id` is the node's own
-        # identity in the tree.
+        # `.id`, never Python's `id()`: tree-sitter builds a new wrapper object
+        # on each access, so only `.id` is the node's identity.
         if clause.id != statement.id and clause.parent.id != statement.id:
             continue
         collecting = False
@@ -548,9 +475,7 @@ def _is_conclusion_key(node: ast.AST) -> bool:
     )
 
 
-# The nodes that open a new Python scope. A name bound inside one is invisible
-# outside it, so a binding walk that crosses these boundaries answers a question
-# Python never asks.
+# The nodes that open a new Python scope.
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
 
 
@@ -569,20 +494,11 @@ def _own_nodes(scope: ast.AST):
 
 
 def _constant_bindings(own_nodes: list[ast.AST]) -> dict[str, set[str]]:
-    """The names a scope itself binds to a fixed collection of strings, read off
-    OWN_NODES — the scope's `_own_nodes`, which its caller walks once for both
-    this and the comparisons it judges.
+    """The names that a scope binds to a fixed collection of strings, from OWN_NODES.
 
-    Without this, `conclusion in FAILING_CONCLUSIONS` shows the checker a bare
-    name and no conclusions at all. That is the exact shape of the defective
-    scanner in the originating repository.
-
-    Scoped, not flattened over the module: two functions may each bind their own
-    `RED`, and reading the second one's value at the first one's comparison would
-    call a partial classifier complete. Both the plain and the annotated
-    spellings count — a `RED: frozenset[str] = frozenset({"failure"})` is an
-    `ast.AnnAssign`, and skipping it would hide exactly the subset this check
-    rejects.
+    This lets `conclusion in FAILING` read what `FAILING` holds. Two functions may
+    each bind their own `RED`, so the names are per scope. An annotated assignment
+    counts too.
     """
     constants: dict[str, set[str]] = {}
     for node in own_nodes:
@@ -715,12 +631,8 @@ def is_config_path(path: str, config_path: Path) -> bool:
 def tracked_consumers() -> list[str]:
     """Every tracked file this check can read: workflow, shell, or Python.
 
-    Read from `git ls-files`, because the commit that WIDENS the declared set
-    changes no consumer, and a changed-file run would then report a clean pass
-    while every existing consumer still recognizes the old, narrower set. That
-    pass is the false green this pack refuses, so widening the set re-verifies
-    the whole tree. An unreadable path is skipped: the index can name a file a
-    rename race just removed.
+    A commit that widens the set changes no consumer, so the check reads them from
+    `git ls-files`. An unreadable path is skipped, because a rename can remove it.
     """
     tracked = subprocess.run(
         ["git", "ls-files", "-z"], capture_output=True, text=True, check=True
@@ -768,8 +680,7 @@ def violations(
         return []
 
     physical = source_lines(text, path)
-    # A marker sits in a real comment of the file's language: a `#` inside a
-    # quoted scalar or a string literal is a value the program handles.
+    # A marker sits in a real comment, so a `#` inside a string does not count.
     said = marker_comments(text, path)
     found = []
     for group in groups:

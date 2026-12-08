@@ -1,49 +1,12 @@
 #!/usr/bin/env python3
 """Require an explicit status on a `return` or `exit` that a `&&` or `||` guards.
 
-A bare `return` gives back the status of the last command that ran. The operator
-in front of it decides which command that was, so the operator also decides the
-value:
+A bare `return` gives back the last command's status. `A && return` always
+returns 0, and `[[ … ]] || return` always returns 1, so the check flags both.
+After `||` and any other command, a bare `return` forwards a real code, such as
+127. The check skips that case, and a nested list of tests.
 
-  * `A && return` runs the return only after A SUCCEEDED. The status is always 0.
-  * `A || return` runs the return only after A FAILED. The status is A's own code.
-
-Both spellings look the same, and they return opposite values. Real incident: a
-session-start hook held three `[[ … ]] && return` guards. Somebody added a fourth
-guard in the opposite polarity, `[[ … ]] || return`. That guard returned 1, the
-function was the last statement of the script, and the hook failed on every
-session. It turned the hook smoke tests and 9 test shards red.
-
-The check flags a bare `return` or `exit` whose forwarded status is a CONSTANT,
-because there the author gains nothing from the bare spelling and loses the
-reader's ability to see the value:
-
-  * after `&&`, whatever the left side is — the status is always 0.
-  * after `||`, when the left side can only fail with status 1. That means a
-    `[[ … ]]` or `[ … ]` test, a `test` or `[` command, an arithmetic `(( … ))`
-    command, or a negated command (`! cmd`).
-
-The check does NOT flag `||` after any other command. There the bare `return`
-forwards a real code — 127 for a missing program, 2 for a `grep` error — and
-`return 1` would destroy it. This carve-out is the reason the check is precise.
-The grammar spells `(( … ))` and `{ …; }` with the same node type, so the check
-reads the opening token to tell them apart: a brace group fails with the status
-of the last command in it, which is not a constant.
-
-Two misses are deliberate. A nested list of tests (`[[ a ]] && [[ b ]] || return`)
-does fail with a constant 1, but the check does not follow constancy through
-nesting. A bare `return` in an `if` body or a `case` arm has an implicit status
-too, but no operator states the intent, and this pack keeps no baseline to hold
-the noise.
-
-The block is found with tree-sitter-bash (the shared ``_cts_bash_ast`` grammar), so a
-continued list, a nested list, and a `return` quoted inside a string or a heredoc
-are all read the way bash reads them.
-
-Opt out with `# allow-bare-return: <reason>` on the guard line, or on the line
-above it, when the forwarded status really is the one you want.
-
-Invoked by pre-commit with the staged shell files as arguments.
+Opt out with `# allow-bare-return: <reason>` on the guard line or the line above.
 """
 
 import sys
@@ -64,16 +27,13 @@ from _cts_bash_ast import is_arithmetic_command  # noqa: E402,I001  # pylint: di
 
 OPT_OUT = "allow-bare-return"
 
-# The builtins that hand a status back to a caller. Both read the last command's
-# status when they carry no argument of their own.
+# The builtins that hand a status back to a caller.
 _STATUS_BUILTINS = frozenset({"return", "exit"})
 
-# The commands that ARE a test, written as a command rather than as `[[ … ]]`.
+# The commands that ARE a test.
 _TEST_BUILTINS = frozenset({"test", "["})
 
-# Node types that can only ever fail with status 1. `test_command` covers `[[ … ]]`
-# and `[ … ]`; `negated_command` covers `! cmd`, which fails only when cmd
-# succeeded.
+# Node types that can only fail with status 1: `[[ … ]]`, `[ … ]`, and `! cmd`.
 _CONSTANT_FAILURE_TYPES = frozenset({"test_command", "negated_command"})
 
 MESSAGE = (
@@ -86,12 +46,7 @@ MESSAGE = (
 
 
 def _fails_with_constant_status(node) -> bool:
-    """True when NODE can only fail with status 1.
-
-    This refusal is what keeps `cmd || return` unflagged: a real command fails with
-    its own code (127, 42), and demanding an explicit status there would ask the
-    author to destroy that code.
-    """
+    """True when NODE can only fail with status 1."""
     if node.type in _CONSTANT_FAILURE_TYPES:
         return True
     if is_arithmetic_command(node):
@@ -102,10 +57,7 @@ def _fails_with_constant_status(node) -> bool:
 def _is_bare_status_builtin(node) -> bool:
     """True for a `return` or `exit` that carries no status argument.
 
-    Read through `command_words`, which is the command's name followed by its
-    argument words, so a bare builtin is exactly one word. `command_arguments`
-    would be the wrong question here: it yields the NAME's children too, so a bare
-    `return` looks like it takes an argument.
+    `command_arguments` would also count the name's children as arguments.
     """
     if node.type != "command":
         return False
@@ -126,8 +78,7 @@ def _operator(list_node) -> str | None:
 
 
 def violations(text: str) -> list[int]:
-    """1-based line numbers of `&&`/`||` guards whose bare `return`/`exit` forwards
-    a constant status (and that carry no opt-out annotation)."""
+    """1-based lines of `&&`/`||` guards whose bare `return`/`exit` forwards a constant."""
     physical = source_lines(text)
     said = shell_comments(text)
     hits: list[int] = []
@@ -141,9 +92,7 @@ def violations(text: str) -> list[int]:
         if operator == "||" and not _fails_with_constant_status(left):
             continue
         lineno = list_node.start_point[0] + 1
-        # A list continues across lines on a trailing `&&` or a backslash, so the
-        # annotation window has to cover the whole construct — otherwise the
-        # opt-out cannot be written on the line the `return` is on.
+        # A list can span lines, so the annotation window covers the whole list.
         if annotated_near(
             physical,
             lineno,
@@ -157,7 +106,7 @@ def violations(text: str) -> list[int]:
 
 
 def main(argv: list[str]) -> int:
-    """Run the detector over ARGV, refusing by name a file it cannot read."""
+    """Run the detector over ARGV."""
     return run_line_checks(argv, violations, MESSAGE)
 
 

@@ -16,11 +16,10 @@ Only a download with `merge-multiple: true` merges. Without it each artifact
 gets its own directory, so the check stays silent.
 
 The check expands a local composite action at the call site. Each
-`${{ inputs.X }}` takes the caller's `with: X` or the input's default. Known
-blind spots, all false negatives: a pattern or a `merge-multiple:` that holds an
-expression, a download
-from another run (`run-id:`), a remote wrapper action, uploads in a called
-reusable workflow, and `{a,b}` braces.
+`${{ inputs.X }}` takes the caller's `with: X` or the input's default. The check
+misses a pattern or `merge-multiple:` that holds an expression. It also misses a
+download from another run, a remote wrapper action, a called reusable workflow,
+and `{a,b}` braces.
 Opt out with `# artifact-pattern-ok: <reason>` in the download step.
 """
 

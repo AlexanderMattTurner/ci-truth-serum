@@ -1,22 +1,12 @@
 #!/usr/bin/env python3
 """Flag oversized inline `run:` blocks in GitHub Actions workflows and composite actions.
 
-Substantial shell inlined in a `run:` block is invisible to the repo's shell
-linters: shellcheck, shfmt, and shellharden only see standalone `.sh` files, so a
-long inline script ships unchecked (unquoted expansions, missing `set -o
-pipefail`, portability traps). Extracting it to `.github/scripts/<name>.sh` and
-invoking it with `run: bash .github/scripts/<name>.sh` brings it under those
-hooks — and makes it unit-testable.
-
-This lint fails any `run:` block whose body exceeds MAX_LINES significant lines
-(non-blank, not a pure `#` comment). Blank lines and comments don't count, so a
-well-documented short block is never penalised. A block that legitimately must
-stay inline (e.g. it is externalized by another in-flight PR, or it is a one-off
-that genuinely cannot move) opts out with a `# allow-long-run: <reason>` comment
-in the body.
-
-Globs every workflow + composite action like check_workflow_pipefail; argv is
-ignored.
+The shell linters read only standalone `.sh` files, so a long inline script ships
+unchecked. Move it to `.github/scripts/<name>.sh` and run it from the step, which
+also makes it testable. The check fails a `run:` block with more than MAX_LINES
+lines of code. Blank lines and comments do not count. A block that must stay inline
+opts out with `# allow-long-run: <reason>` in its body. The check reads every
+workflow and composite action, and ignores argv.
 """
 
 import sys
@@ -38,10 +28,7 @@ MAX_LINES = 15
 
 
 def _significant_lines(script: str) -> int:
-    """Count executable lines: non-blank lines that aren't a pure `#` comment.
-
-    A trailing comment on a code line still counts (the line is code); a line that
-    is only a comment, or only whitespace, does not."""
+    """Count the lines that are not blank and not only a `#` comment."""
     return sum(
         1
         for line in script.splitlines()
@@ -50,8 +37,7 @@ def _significant_lines(script: str) -> int:
 
 
 def _check_script(script: str, location: str) -> list[str]:
-    """Return a one-element message list when SCRIPT is over the line limit and
-    does not opt out; else empty."""
+    """One message when SCRIPT is over the limit without an opt-out, else none."""
     if not isinstance(script, str) or _ALLOW_RE.search(script):
         return []
     count = _significant_lines(script)
@@ -66,8 +52,7 @@ def _check_script(script: str, location: str) -> list[str]:
 
 
 def _iter_run_steps(steps: object) -> list[tuple[int | None, str]]:
-    """Every (line, `run:` script) in STEPS. LINE is the step's 1-based source
-    line (None when the doc was parsed without line tags, e.g. a unit-test dict)."""
+    """Every (line, `run:` script) in STEPS. LINE is None without line tags."""
     if not isinstance(steps, list):
         return []
     return [
@@ -104,11 +89,9 @@ def analyze(doc: object) -> list[tuple[int | None, str]]:
 
 
 def check_file(path: Path) -> list[tuple[int | None, str]]:
-    """(line, message) for every violation in PATH. A file this lint cannot parse
-    as YAML is itself reported as a violation (line ``None``) rather than
-    silently passed as clean: "no violations" on unparseable input would be a
-    silent false-green, not a real result. (YAML *syntax* is actionlint's job —
-    this only fires when PyYAML can't build a document to analyze at all.)"""
+    """(line, message) for every violation in PATH.
+
+    A file that PyYAML cannot load is itself a violation, with line ``None``."""
     try:
         doc = yaml.load(path.read_text(encoding="utf-8"), Loader=_LineLoader)
     except yaml.YAMLError as err:

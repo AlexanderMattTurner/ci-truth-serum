@@ -2,17 +2,13 @@
 """
 Enforce an explicit model on every anthropics/claude-code-action step.
 
-When a `claude-code-action` step omits `--model` (in `claude_args`) the action
-falls back to its built-in default — currently Opus, the most expensive tier.
-A workflow that never names a model therefore bills Opus silently: nothing in
-the YAML says "Opus", so the cost is invisible until a billing audit finds it.
+A step without a `--model` flag in `claude_args` runs the default model of the
+action. That default is Opus, the most expensive tier, and the YAML does not show
+it. Pin the model that the job needs::
 
-The fix is to always pin the model the job actually needs (e.g.
-`claude_args: "--model claude-sonnet-4-6 …"`), so the choice is explicit and
-reviewable and an expensive default can't slip in.
+    claude_args: "--model claude-sonnet-4-6 …"
 
-Opt out with a "# allow-default-model" comment on the `uses:` line when a step
-is deliberately meant to ride the action's default model.
+Opt out with a "# allow-default-model" comment on the `uses:` line.
 """
 
 import re
@@ -33,12 +29,8 @@ REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
 
-# A source line whose YAML key is `uses:` referencing the action exactly. Matched
-# against the RAW line: leading indent comes first, then the optional
-# block-sequence `-`, so a real `  - uses: …` step matches without the caller
-# having to pre-strip. A commented-out or example `# uses: …` line still never
-# matches — nothing in the prefix consumes a `#`. Splitting on `@` excludes the
-# longer `claude-code-base-action`, whose model handling differs.
+# A raw line whose `uses:` key names the action exactly. A commented-out `# uses:`
+# never matches. The `@` split excludes `claude-code-base-action`.
 USES_LINE = re.compile(rf"^\s*-?\s*uses:\s*{re.escape(ACTION)}(?:@|\s|$)")
 
 MESSAGE = (
@@ -79,10 +71,7 @@ def action_steps(doc: dict) -> list[dict]:
 
 
 def _uses_line(source_lines: list[str], start: int) -> int:
-    """The 1-based line of this step's `uses: <action>` key, scanning forward from
-    the step's own start line. Anchoring to the step's start (not a global grep of
-    every `uses:` in the file) is what fixes the misalignment: a commented/example
-    `uses:` line elsewhere can no longer shift which step a violation is pinned to."""
+    """The 1-based line of this step's `uses: <action>` key, from the step's start line."""
     for i in range(start - 1, len(source_lines)):
         if USES_LINE.match(source_lines[i]):
             return i + 1
@@ -92,9 +81,7 @@ def _uses_line(source_lines: list[str], start: int) -> int:
 def check_file(path: Path) -> list[tuple[int | None, str]]:
     """Return (line, message) for every claude-code-action step missing an explicit model.
 
-    A file that cannot be parsed as YAML is itself reported as a violation
-    (line ``None``) rather than silently passed as clean — matching the sibling
-    workflow lints (check_workflow_pipefail &c.)."""
+    A file that is not valid YAML is a violation with line ``None``."""
     text = path.read_text(encoding="utf-8")
     try:
         doc = yaml.load(text, Loader=LineLoader)
@@ -111,13 +98,9 @@ def check_file(path: Path) -> list[tuple[int | None, str]]:
     if not isinstance(doc, dict):
         return []
 
-    # LineLoader tags each step mapping with `LINE_KEY` (its first key's source
-    # line); the step's own `uses:` line is found by scanning from there, so each
-    # violation is anchored to its real step instead of a positional text pairing.
+    # LineLoader tags each step mapping with `LINE_KEY`, its first key's line.
     source_lines = text.splitlines()
-    # The raw lines find the `uses:` line; their COMMENTS say what it holds, so
-    # a `#` inside a quoted scalar (`name: 'run  # allow-default-model'`) is a
-    # value the step's author writes and opts nobody out.
+    # Only a real comment opts out, so a `#` inside a quoted scalar does not.
     comments = yaml_comment_view(text)
     violations: list[tuple[int | None, str]] = []
     for step in action_steps(doc):

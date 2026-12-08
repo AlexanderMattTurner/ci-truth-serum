@@ -1,32 +1,12 @@
 #!/usr/bin/env python3
 """Ban historical narration in code comments.
 
-A comment must describe the code that is here, not how it got here. Phrases like
-``renamed from``, ``switched to``, ``now uses``, ``used to be``, ``formerly``, and
-``historically`` narrate the change rather than the current behaviour: the reader
-can't see the old code, so the note is unverifiable and rots into a lie the moment
-the surrounding code moves. Write the present-tense reason the code is the way it
-is, or no comment.
-
-Scope is deliberately NARROW — only tokens with no present-tense meaning. The
-obvious historical words (``no longer``, ``previously``, ``used to``, ``this
-commit``) are EXCLUDED on purpose: in most codebases they are overwhelmingly
-present-tense state, not history — "the app container is no longer running", "the
-image for this commit", "the value is used to authenticate", "the previously
-cached digest". Gating on them would flag legitimate comments wholesale, so they
-are left to review. This check guards the unambiguous class so it can't reappear.
-
-Only true COMMENTS are scanned, located by the language's own grammar (see
-``_cts_comments``): docstrings, string literals and template literals are NOT
-comments, so test provenance strings and user-facing copy are spared, and a
-``/* … */`` block in a JS suite IS scanned even though no line of it starts with
-a delimiter.
-
-A comment that genuinely must reference history (rare — e.g. a data-migration
-reader explaining the on-disk shape it still parses) opts out with a same-line or
-immediately-preceding-line ``# allow-history: <reason>``.
-
-Invoked by pre-commit with the staged shell/python/javascript files as arguments.
+A comment describes the code that is here. A phrase such as ``renamed from``,
+``switched to`` or ``formerly`` narrates a change that the reader cannot see. The
+check bans only phrases with no present-tense meaning, so ``no longer`` and
+``previously`` stay with the reviewer. It reads only real comments, found by the
+grammar of each language. A comment that must cite history opts out with
+``# allow-history: <reason>`` on the same line or the line above.
 """
 
 import re
@@ -42,10 +22,7 @@ from _cts_annotations import annotated_near  # noqa: E402,I001  # pylint: disabl
 from _cts_linecheck import run_file_cli, run_source_checks  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_sources import source_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
-# The banned phrases, one per member so the test can drive a case from each (a
-# dropped member is otherwise invisible to line coverage). Every entry is
-# historical narration with no present-tense reading, which is what keeps the
-# false-positive rate at zero.
+# The banned phrases, one per member, so a test can drive a case from each.
 _MARKERS = (
     "formerly",
     "historically",
@@ -72,13 +49,9 @@ _ALLOW = "allow-history"
 def violations(
     text: str, comments: dict[int, str] | None = None, path: str = ""
 ) -> list[int]:
-    """1-based line numbers whose comment narrates history without an
-    ``# allow-history:`` annotation.
+    """1-based line numbers whose comment narrates history without an opt-out.
 
-    COMMENTS maps 1-based line -> comment body, from ``comment_lines`` — omitting
-    it applies the text delimiter scan to the whole file, which only the caller's
-    path can improve on. PATH numbers the lines as its language does
-    (``source_lines``), which is how ``comment_lines`` numbered COMMENTS."""
+    COMMENTS maps a line to its comment body. PATH numbers the lines."""
     physical = source_lines(text, path)
     if comments is None:
         comments = text_comments(text)

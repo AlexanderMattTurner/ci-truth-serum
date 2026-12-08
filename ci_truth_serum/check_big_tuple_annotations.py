@@ -1,26 +1,13 @@
 #!/usr/bin/env python3
-"""Fail when a type annotation uses a positional ``tuple[...]`` of many fixed
-elements — a "cursed tuple" begging to be a named structure.
+"""Fail when a type annotation uses a positional ``tuple[...]`` of many fixed elements.
 
-A fixed-length heterogeneous tuple (``tuple[str, int, bool]``) forces every
-call site to remember what position means what. The fields have no names, a
-reordered pair is a silent bug, and the annotation documents nothing. Past
-the ``--min-elements`` threshold (default 3) the readability cost dominates:
-convert it to a ``typing.NamedTuple`` (a drop-in — it still unpacks, indexes,
-hashes, and ``== plaintuple``) so the fields carry names.
+A tuple such as ``tuple[str, int, bool]`` makes each call site remember what each
+position means, and a swapped pair is a silent bug. Past ``--min-elements``
+(default 3), use a ``typing.NamedTuple``, which still unpacks and indexes.
+A variadic ``tuple[X, ...]`` is never flagged, and tests are out of scope.
 
-Scope: the ``.py`` paths given on argv, tests excluded (a test's ad-hoc tuple
-carries no production-runtime contract). Flags an annotation subscripting
-``tuple`` / ``Tuple`` whose slice is a fixed tuple of at least
-``--min-elements`` elements. Variadic ``tuple[X, ...]`` (a homogeneous
-sequence, not a positional record) is never flagged.
-
-Where the marker may sit: the enclosing parameter, assignment, or — for a
-bare return annotation — the function signature (never its body), so a
-formatter that wraps a long annotation across lines never strands the
-marker. A genuinely justified case — a table row type, an interop shape — is
-exempted with ``# big-tuple-ok: <reason>`` anywhere in that span; the reason
-is mandatory so the exemption is review-visible.
+Opt out with ``# big-tuple-ok: <reason>`` on the parameter, the assignment, or
+the signature of a return annotation. The reason is required.
 """
 
 import argparse
@@ -53,16 +40,13 @@ def _is_tuple_subscript(node: ast.Subscript) -> bool:
 
 
 def _fixed_element_count(node: ast.Subscript) -> int:
-    """The count of fixed positional elements, or 0 for a variadic / single-arg
-    tuple this guard never flags."""
+    """The count of fixed positional elements, or 0 for a variadic or one-element tuple."""
     sl = node.slice
     if not isinstance(sl, ast.Tuple):
         return 0  # tuple[X] — a one-element (or unparametrized) tuple, not a record
     elts = sl.elts
-    # Variadic tuple[X, ...] is exactly this two-element shape (PEP 484) — a
-    # homogeneous sequence, not a positional record. An Ellipsis anywhere else
-    # (e.g. a bogus trailing `tuple[str, int, bool, ...]`) is still a fixed
-    # record and must not slip past the guard unflagged.
+    # PEP 484 spells a variadic tuple as exactly `tuple[X, ...]`. An Ellipsis
+    # anywhere else, as in `tuple[str, int, bool, ...]`, is still a fixed record.
     if (
         len(elts) == 2
         and isinstance(elts[1], ast.Constant)
@@ -75,12 +59,8 @@ def _fixed_element_count(node: ast.Subscript) -> int:
 def _suppression_span(node: ast.AST, parents: dict[int, ast.AST]) -> tuple[int, int]:
     """The line range the ``big-tuple-ok:`` marker may sit in to exempt NODE.
 
-    The formatter freely wraps a long annotation, so the marker can land a
-    line or two off the subscript's own span (on the closing ``]`` or
-    ``] = (``). Climb to the enclosing logical unit — the parameter
-    (``ast.arg``), the annotated/plain assignment, or, for a bare return
-    annotation, the function SIGNATURE (never its body) — and accept the
-    marker anywhere in that unit.
+    A formatter can wrap a long annotation, so the range is the enclosing parameter,
+    the assignment, or the function signature for a return annotation.
     """
     cur: ast.AST | None = node
     while cur is not None:
@@ -92,8 +72,7 @@ def _suppression_span(node: ast.AST, parents: dict[int, ast.AST]) -> tuple[int, 
             )
             return cur.lineno, body_start - 1
         cur = parents.get(id(cur))
-    # Fallback: node is typed ast.AST (no lineno on the base class), so read
-    # positionally via getattr — a flagged Subscript always carries both.
+    # The base `ast.AST` type declares no `lineno`, and a flagged Subscript has both.
     lineno = getattr(node, "lineno", 1)
     return lineno, getattr(node, "end_lineno", None) or lineno
 
@@ -104,10 +83,8 @@ def violations(
     """(1-based line, element count) for every unexempted fixed tuple[...] of
     at least MIN_ELEMENTS elements.
 
-    Parsed through ``_cts_py_ast.trees``: a file that does not parse as a whole
-    still gets a per-line best-effort scan rather than reporting "no
-    findings" — the false green this pack refuses to produce for source it
-    was actually handed.
+    A file that does not parse as a whole still gets a scan per line, so it never
+    reports a false green.
     """
     lines = py_lines(text)
     said = py_comments(text)

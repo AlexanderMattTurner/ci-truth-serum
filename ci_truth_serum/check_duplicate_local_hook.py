@@ -1,19 +1,14 @@
 #!/usr/bin/env python3
 """Ban a `repo: local` pre-commit hook whose id or command is defined twice.
 
-Two people can add the same hook on two branches, and both copies survive the
-merge. pre-commit accepts the result without a word, and both copies then run:
+Two branches can add the same hook, and pre-commit runs both copies:
+  - `pre-commit run <id>` runs the work twice.
+  - `SKIP=<id>` skips every copy.
+  - Each copy carries its own `args` and `files`, and they drift.
 
-  - `pre-commit run <id>` runs every hook with that id, so the work runs twice.
-  - `SKIP=<id>` skips every copy, so you cannot turn off one of them.
-  - Each copy carries its own `args`, `files` and comments, and they drift.
-
-A duplicate ID is always reported: the id is the name every consumer uses, so a
-second hook with it has no honest reading. A duplicate COMMAND — the `entry` plus
-its `args` — is reported too, but one script can run twice under different
-settings on purpose. Mark that hook `# duplicate-hook-ok: <reason>` in its own
-lines or in the comment block above it. A marked hook leaves its command group,
-so a third, accidental copy is still reported.
+A duplicate ID is always reported. A duplicate COMMAND, the `entry` plus its
+`args`, can be on purpose. Mark that hook `# duplicate-hook-ok: <reason>` in its
+own lines or in the comment block above it. A third copy is still reported.
 
 Reads `.pre-commit-config.yaml` in the working directory, or `--config PATH`.
 """
@@ -52,11 +47,7 @@ def _value(node: yaml.Node) -> object:
 
 
 def _field(node: yaml.Node, key: str, kind: type[yaml.Node]) -> yaml.Node:
-    """The value node under KEY in the mapping NODE. It must be a KIND node.
-
-    A config pre-commit itself would refuse raises here, so the check never
-    reports a clean pass over a config it could not read.
-    """
+    """The value node under KEY in the mapping NODE. A node that is not KIND raises."""
     if isinstance(node, yaml.MappingNode):
         for key_node, value in node.value:
             if key_node.value == key and isinstance(value, kind):
@@ -70,9 +61,8 @@ def _field(node: yaml.Node, key: str, kind: type[yaml.Node]) -> yaml.Node:
 def _end_line(node: yaml.MappingNode) -> int:
     """The 1-based last line the mapping NODE writes a value on.
 
-    The mapping's own end mark sits on the NEXT hook's `-`, so it is not used:
-    it would lend this hook the next hook's opt-out. The last value's mark ends
-    the hook instead, and a block value ends at column 0 of the line after it.
+    The mapping's own end mark sits on the NEXT hook's `-`, so the last value's
+    mark ends the hook.
     """
     mark = node.value[-1][1].end_mark if node.value else node.end_mark
     return mark.line if mark.column == 0 else mark.line + 1
@@ -81,19 +71,14 @@ def _end_line(node: yaml.MappingNode) -> int:
 def command_of(hook: dict) -> tuple[str, ...]:
     """The hook's argv: its `entry` split as a shell splits it, then its `args`.
 
-    Two hooks that run one script under different args are a legitimate pair, so
-    the args are part of the command, not just the script name. A tuple keeps
-    each word whole: `entry: tool` with `args: ["a b"]` is one argument, and
-    `entry: tool a` with `args: [b]` is two.
+    A tuple keeps each word whole, so `args: ["a b"]` is one argument.
     """
     args = hook.get("args") or []
     if not isinstance(args, list):
         raise ValueError(f"hook {hook.get('id')!r}: `args:` is not a list")
     entry = str(hook.get("entry", ""))
     argv = tuple(str(arg) for arg in args)
-    # pre-commit hands a `pygrep` entry to the regex engine and prints a `fail`
-    # entry. Neither splits it as shell words, so a quote there is plain text.
-    # The tag keeps a regex from matching a command with the same text.
+    # A `pygrep` or `fail` entry is not shell words. The tag keeps it apart from a command.
     if hook.get("language") == "pygrep":
         return ("<pygrep>", *argv, entry)
     if hook.get("language") == "fail":
@@ -105,11 +90,7 @@ def command_of(hook: dict) -> tuple[str, ...]:
 
 
 def local_hooks(text: str) -> list[Hook]:
-    """Every hook under a `repo: local` block in the config TEXT, in file order.
-
-    The YAML node tree supplies each hook's lines, and the loader supplies its
-    values, so a quoted `id: "x"` is the hook `x`.
-    """
+    """Every hook under a `repo: local` block in the config TEXT, in file order."""
     root = compose(text)
     if root is None:
         return []
@@ -129,8 +110,7 @@ def duplicates(hooks: list[Hook], excused: set[int]) -> list[tuple[int, str]]:
     """(1-based line, message) for each id defined twice, and each command more
     than one unexcused hook runs. Each is reported on its second copy.
 
-    EXCUSED holds positions in HOOKS. An excused hook leaves its command group
-    but does not dissolve it, so a third copy is still reported.
+    EXCUSED holds positions in HOOKS.
     """
     counts = Counter(hook.hook_id for hook in hooks)
     out = [
@@ -190,9 +170,7 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     path = Path(args.config or DEFAULT_CONFIG)
     if args.config is None and not path.is_file():
-        # A tree with no pre-commit config has no hook to duplicate. The note
-        # tells this honest empty scan from a real pass; a PATH the caller
-        # named and got wrong still raises on the read below.
+        # A tree with no config has no hook to duplicate. A wrong PATH still raises.
         print(
             f"note: no {DEFAULT_CONFIG} in this directory — this check scanned nothing.",
             file=sys.stderr,

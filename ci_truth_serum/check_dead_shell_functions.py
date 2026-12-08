@@ -1,38 +1,21 @@
 #!/usr/bin/env python3
 """Flag a shell function this tree defines but nothing calls.
 
-PROBLEM CLASS — a function no code calls rots: its assumptions drift from the
-live code, and it tells a reader a code path exists that does not.
+A function that no code calls rots, and it tells a reader that a code path exists.
 
-The files on argv are the DEFINITION sites this check reports on — the usual
-content-lint contract. A PRODUCTION shell file (not a test) defines a function
-with `name() {` or `function name { … }`. The REFERENCE scan is different: it
-always sweeps every tracked, non-test, non-doc file in `--repo-root` (default:
-`git rev-parse --show-toplevel`), because a caller can sit in a workflow
-`run:` block or a Python shell-out this check never receives on argv. A
-function is DEAD when its name is a word-boundary token nowhere in that sweep
-except its own definition line(s).
+The check reads definitions only from the production shell files on argv. A
+caller can sit in a workflow `run:` block, so it finds references in every
+tracked file under `--repo-root` except tests and docs. A function is DEAD
+when its name appears nowhere else as a whole word. The bash grammar finds the
+definitions and strips the comments, so prose and heredoc text define and call
+nothing. A runtime name such as `ck_${name//-/_}` counts as a reference to every
+function with the `ck_` prefix.
 
-A definition is read from the bash grammar's own `function_definition` node,
-never a `name() {` line regex — a signature inside a heredoc body, a printed
-message, or a string is data to bash and defines nothing, and the grammar is
-what tells the difference. Comments are stripped with the same grammar
-before the reference token scan, so a name mentioned only in prose does not
-count as a call. A name built at runtime (`ck_${name//-/_}`) still counts as
-a reference when its constructed-name PREFIX (`ck_${`) appears anywhere in
-the sweep.
+A copy of the definition in a file outside argv reads as a reference. So the
+check can miss a dead function, but it never invents one.
 
-BLIND SPOT, and the direction it errs: a function defined identically in a
-tracked file this check was NOT given on argv (a sibling copy, a vendored
-script) has its own definition line read as an ordinary REFERENCE here, since
-only the argv files are scanned for definitions. That undercounts dead
-functions — it can miss one, never invent one — because the reference count
-only ever goes UP from a line this check cannot identify as a definition.
-
-`--always-live NAME` (repeatable) extends the built-in allowlist of names an
-absent textual caller never means dead: shell entrypoints and dispatch hooks
-invoked by the shell itself, not by name in the text. Carries no baseline —
-every dead function fails the run.
+`--always-live NAME` (repeatable) adds to the built-in names that the shell
+itself calls. The check keeps no baseline: every dead function fails the run.
 """
 
 import argparse
@@ -53,8 +36,7 @@ from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
 from _cts_linecheck import refuse_unparseable, run_file_cli  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_sources import is_shell_source, is_test_path  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
-# Names that are entrypoints or dynamically dispatched by the shell itself, so
-# an absent textual caller never means dead.
+# Names that the shell itself calls, so an absent textual caller never means dead.
 ALWAYS_LIVE = frozenset(
     {
         "main",  # conventional top-level entrypoint, invoked as `main "$@"`
@@ -69,10 +51,7 @@ _TOKEN_RE = re.compile(r"[\w.:-]+")
 
 
 def extract_defs(text: str) -> list[tuple[str, int]]:
-    """(name, 1-based lineno) for every `function_definition` node in TEXT —
-    both `name() { … }` and `function name [()] { … }` are one grammar node,
-    so a signature inside a heredoc body, a printed message, or a comment is
-    data to bash and is never read as one."""
+    """(name, 1-based lineno) for every `function_definition` node in TEXT, in either form."""
     defs: list[tuple[str, int]] = []
     for node in iter_nodes(parse(text), "function_definition"):
         name_node = next((c for c in node.children if c.type == "word"), None)
@@ -82,11 +61,10 @@ def extract_defs(text: str) -> list[tuple[str, int]]:
 
 
 def _dispatch_markers(name: str) -> list[str]:
-    """Constructed-name dispatch markers for NAME: each underscore-terminated
-    namespace prefix glued to `${`. `ck_${name//-/_}` never writes the literal
-    `ck_cli_help`, so the marker `ck_${` recovers it. The prefix must carry an
-    alphanumeric, or a leading-underscore name would produce the bare `_${`
-    that matches any `word_${var}` expansion, sparing every such function."""
+    """Constructed-name markers for NAME: each prefix that ends in `_`, followed by `${`.
+
+    The marker `ck_${` finds `ck_cli_help`. A prefix needs a letter or digit,
+    because a bare `_${` matches every `word_${var}` expansion."""
     return [
         name[: i + 1] + "${"
         for i, ch in enumerate(name)
@@ -95,16 +73,15 @@ def _dispatch_markers(name: str) -> list[str]:
 
 
 def _is_doc(rel: str) -> bool:
-    """A documentation file, excluded from the reference scan: a function name
-    in prose is a mention, not a call."""
+    """A documentation file, where a function name is a mention, not a call."""
     path = Path(rel)
     return path.suffix in _DOC_SUFFIXES or "docs" in path.parts
 
 
 def tracked_reference_files(repo_root: Path) -> list[str]:
-    """Every tracked, non-test, non-doc path under REPO_ROOT — the reference
-    scan's scope. `git ls-files` reports the index, so a path can be missing
-    (a rename/delete race) or unreadable despite being tracked."""
+    """Every tracked path under REPO_ROOT that is not a test or a doc.
+
+    The index can list a path that a rename removed."""
     tracked = subprocess.run(
         ["git", "ls-files", "-z"],
         cwd=repo_root,
@@ -118,8 +95,7 @@ def tracked_reference_files(repo_root: Path) -> list[str]:
 
 
 def reference_text(repo_root: Path, rel: str) -> str | None:
-    """REL's text for the reference scan, comments stripped when it is shell,
-    or None when it cannot be read (binary content, a race on the index)."""
+    """REL's text with shell comments stripped, or None when it cannot be read."""
     try:
         text = (repo_root / rel).read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -130,9 +106,7 @@ def reference_text(repo_root: Path, rel: str) -> str | None:
 
 
 def reference_counts(repo_root: Path) -> tuple[Counter[str], str]:
-    """(token counts, whole scanned text) across every REPO_ROOT reference
-    file. The joined text is reused for the dispatch-marker containment
-    check, so that scan does not re-read the tree a second time."""
+    """(token counts, whole scanned text) across every REPO_ROOT reference file."""
     total: Counter[str] = Counter()
     joined: list[str] = []
     for rel in tracked_reference_files(repo_root):
@@ -145,8 +119,7 @@ def reference_counts(repo_root: Path) -> tuple[Counter[str], str]:
 
 
 class DeadFn(NamedTuple):
-    """A function with no caller found by the reference scan: its file, name,
-    and definition line."""
+    """A function with no caller: its file, name, and definition line."""
 
     rel: str
     name: str
@@ -158,9 +131,8 @@ def find_dead(
     repo_root: Path,
     always_live: frozenset[str] = frozenset(),
 ) -> list[DeadFn]:
-    """Every function DEFINED in a production shell file among PATHS with no
-    reference in REPO_ROOT's whole tracked tree, excluding ALWAYS_LIVE and the
-    built-in allowlist."""
+    """Every function that a production shell file in PATHS defines and REPO_ROOT
+    never references, apart from ALWAYS_LIVE and the built-in names."""
     live = ALWAYS_LIVE | always_live
     total, corpus = reference_counts(repo_root)
     dead: list[DeadFn] = []

@@ -1,27 +1,14 @@
 #!/usr/bin/env python3
 """Require a bare `*)` default arm on every shell `case … esac` block.
 
-A `case` with no `*)` arm silently ignores any value it doesn't enumerate:
-the block falls through, nothing runs, and whatever the arms were supposed to
-set stays unset. Real incident: an unexpected bump-type value matched no arm,
-left `NEW_VERSION` unset, and the release script continued with an empty
-version.
+A `case` with no `*)` arm ignores any value it does not list, so what the arms
+set stays unset.
 
-Only a BARE `*)` (or `(*)` / `* )`) arm counts as a default: `*.txt)`,
-`--*)`, and `foo|*bar)` are globs that match a subset, not everything —
-though a multi-pattern arm containing a bare `*` alternative (`x|*)`) does
-count. The default may reject the value (`*) die "unknown: $1" ;;`) — the
-point is that SOMETHING runs.
+Only a bare `*)` arm counts, or a bare `*` alternative such as `x|*)`. A glob such
+as `*.txt)` matches a subset. The default arm may reject the value, as in
+`*) die "unknown: $1" ;;`.
 
-The block is found with tree-sitter-bash (the shared ``_cts_bash_ast`` grammar),
-so a single-line ``case … esac``, a block wrapped in continuations, and a
-nested ``case`` are all analyzed exactly as bash parses them, and a ``case``
-quoted inside a string or comment is data, never a block.
-
-Opt out with `# case-default-ok: <reason>` trailing the `case` line (or on
-the line immediately above) when falling through really is the intent.
-
-Invoked by pre-commit with the staged shell files as arguments.
+Opt out with `# case-default-ok: <reason>` on the `case` line or the line above.
 """
 
 import sys
@@ -62,8 +49,7 @@ def _has_default_arm(case_node) -> bool:
 
 
 def violations(text: str) -> list[int]:
-    """1-based line numbers of `case` statements with no bare `*)` default arm
-    (and without an opt-out annotation)."""
+    """1-based line numbers of unexempted `case` statements with no bare `*)` arm."""
     physical = source_lines(text)
     said = shell_comments(text)
     hits: list[int] = []
