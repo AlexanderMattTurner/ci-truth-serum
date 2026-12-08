@@ -63,9 +63,11 @@ REPO_ROOT = subprocess.run(
 def _git(*args: str) -> str:
     # cwd-git-ok: names the process's own working directory explicitly.
     # So an in-process caller elsewhere never inherits a stale one.
+    # stderr is inherited, not captured: a failed call then prints git's own
+    # reason in the log, where CalledProcessError alone shows only the argv.
     return subprocess.run(
         ["git", "-C", REPO_ROOT, *args],
-        capture_output=True,
+        stdout=subprocess.PIPE,
         text=True,
         check=True,
         cwd=os.getcwd(),
