@@ -2,34 +2,16 @@
 """Ban stderr suppression (``2>/dev/null``, ``&>/dev/null``, or the canonical
 ``>/dev/null 2>&1``) on container launch/build commands.
 
-Discarding stderr on a command whose only other failure signal is its exit code
-hides the diagnostic and leaves nothing to debug — the bug that motivated this
-check was a container launch that swallowed stderr and reported only a bare
-non-zero, so the actual cause was unrecoverable. Fires on:
+When such a command fails, the log shows only the exit code. The check fires on:
 
-  * ``devcontainer up`` / ``devcontainer build``
-  * ``docker compose … up`` / ``docker compose … build`` (and ``docker-compose``)
-  * ``docker build`` / ``docker buildx … build``
-  * the same launchers invoked through an array variable, e.g.
-    ``DC=(docker compose -p foo …)`` then ``"${DC[@]}" up`` — caught by a
-    two-pass scan so the indirection can't smuggle a suppressed launch past us.
+- ``devcontainer up`` and ``devcontainer build``;
+- ``docker compose … up`` and ``build``, and ``docker-compose``;
+- ``docker build`` and ``docker buildx … build``;
+- a launcher held in an array (``DC=(docker compose …)``, then ``"${DC[@]}" up``).
 
-The script is parsed with the real bash grammar (``_cts_bash_ast``), which answers
-both halves of the question directly. A redirect is a ``file_redirect`` node
-beside the command, so its file descriptor, operator and destination are read off
-the tree instead of being reconstructed from co-occurring text — and their ORDER
-is the tree's order, which is what makes ``2>&1 >/dev/null`` (stderr left on the
-original stdout, nothing discarded) different from ``>/dev/null 2>&1``. The verb
-is the command's first positional ``word``, so ``docker compose run --build`` is a
-``run`` with a flag rather than a ``build`` subcommand, with no lookbehind needed
-to tell a flag from a subcommand. A launch quoted inside a printed message holds
-no command at all.
-
-A launch that legitimately must discard stderr opts out with a
-``# allow-stderr-suppress: <reason>`` on any line the command occupies — including
-the continuation line its redirect sits on.
-
-Invoked by pre-commit with the staged shell files as arguments.
+The bash grammar replays the redirects in order, so ``2>&1 >/dev/null`` keeps
+stderr. The verb is a positional word, so ``run --build`` is not a build. Opt
+out with ``# allow-stderr-suppress: <reason>`` on any line of the command.
 """
 
 import sys
@@ -64,13 +46,10 @@ _DEVNULL = "/dev/null"
 # which is what separates the `build` subcommand from the `--build` flag.
 _VERBS = frozenset({"up", "build"})
 
-# Prefixes that run the following word as the command, so the launcher behind one
-# is still the launcher.
+# Prefixes that run the following word as the command.
 _WRAPPERS = frozenset({"sudo", "doas", "command", "env", "exec", "nice", "time"})
 
-# Flags whose VALUE is the next token, so a `-f build.yml` cannot be read as the
-# `build` subcommand. Only the launchers' own flags are listed; an unknown flag
-# consumes nothing, which errs toward reading the real verb.
+# The launchers' flags whose VALUE is the next token (`-f build.yml`).
 _VALUE_FLAGS = frozenset(
     {
         "-f",
@@ -95,15 +74,8 @@ _VALUE_FLAGS = frozenset(
 
 
 def _suppresses_stderr(redirects: list) -> bool:
-    """True when REDIRECTS leave file descriptor 2 pointing at /dev/null.
-
-    Bash applies redirects LEFT TO RIGHT, each one re-pointing a descriptor, so
-    this replays them in the tree's order and reads off where stderr ended up.
-    That order is the whole reason to do it this way rather than looking for
-    co-occurring tokens: `>/dev/null 2>&1` sends stdout to the bit-bucket and
-    THEN dups stderr onto it (suppressed), while `2>&1 >/dev/null` dups stderr
-    onto the still-live stdout first and only then moves stdout (stderr
-    survives). The two carry the same three tokens."""
+    """True when REDIRECTS, replayed left to right, leave descriptor 2 pointing
+    at /dev/null."""
     streams = {"1": "", "2": ""}
     for redirect in sorted(redirects, key=lambda node: node.start_byte):
         apply_redirect(streams, redirect_parts(redirect))
@@ -111,15 +83,8 @@ def _suppresses_stderr(redirects: list) -> bool:
 
 
 def _redirects(command) -> list:
-    """Every redirect that applies to COMMAND.
-
-    A redirect is parked on the enclosing ``redirected_statement``, not under the
-    command itself — and that statement may wrap a whole group, so
-    ``{ docker build .; } >/dev/null 2>&1`` suppresses the build's stderr from an
-    ancestor. Hence the walk climbs every ancestor and takes the redirects of
-    each ``redirected_statement`` on the way up; a redirect belonging to some
-    OTHER command is never on that path, because the grammar puts it under that
-    command's own ``redirected_statement`` instead."""
+    """Every redirect that applies to COMMAND, from each ancestor
+    ``redirected_statement`` too (``{ docker build .; } >/dev/null 2>&1``)."""
     found: list = []
     node = command
     while node is not None:
@@ -130,8 +95,7 @@ def _redirects(command) -> list:
 
 
 def _positionals(words: list[str]) -> list[str]:
-    """WORDS with wrapper prefixes, environment assignments, flags and flag values
-    removed — what is left is the program and its subcommands, in order."""
+    """WORDS without wrappers, assignments, flags and flag values."""
     while words and (words[0] in _WRAPPERS or "=" in words[0]):
         words = words[1:]
     out: list[str] = []
@@ -162,10 +126,7 @@ def _is_launch(positionals: list[str]) -> bool:
 
 
 def _array_values(root) -> dict[str, list[str]]:
-    """Every array variable in ROOT mapped to its elements, so a command invoked
-    through one — ``DC=(docker compose -f x.yml)`` then ``"${DC[@]}" up`` — is
-    read as the command bash actually runs. The verb may come from either half,
-    which is why the elements are substituted rather than merely recognized."""
+    """Every array variable in ROOT mapped to its elements."""
     arrays: dict[str, list[str]] = {}
     for assignment in iter_nodes(root, "variable_assignment"):
         name = next(
@@ -207,9 +168,7 @@ def violations(text: str) -> list[int]:
         if not _suppresses_stderr(redirects):
             continue
         lineno = command.start_point[0] + 1
-        # The opt-out is accepted on any line the flagged command occupies,
-        # INCLUDING its redirects' — a continuation-wrapped launch puts the
-        # suppression (and so the reason for it) on a later line than the verb.
+        # The opt-out window includes the lines of the redirects.
         last = max(node.end_point[0] + 1 for node in (command, *redirects))
         if not annotated_near(lines, lineno, OPT_OUT, span_end=last, comments=said):
             hits.add(lineno)

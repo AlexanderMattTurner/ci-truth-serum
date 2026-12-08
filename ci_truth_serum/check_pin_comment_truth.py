@@ -1,26 +1,19 @@
 #!/usr/bin/env python3
 """Keep the human-readable `# vX.Y` comment on SHA-pinned `uses:` lines honest.
 
-A SHA pin (`uses: actions/checkout@9c091bb…`) is unreadable without its version
-comment — the comment IS the documentation reviewers trust. But nothing checks
-it: a bump that edits twelve lines and misses the thirteenth leaves the same
-SHA annotated `# v6` on one line and `# v7.0.0` on the others (a real
-incident), and the next reader has no idea which is true.
+A SHA pin is unreadable without its version comment, so reviewers trust the
+comment. A bump that misses one line leaves one SHA marked `# v6` there and
+`# v7.0.0` elsewhere. The check works offline, so it judges the comments for
+consistency and not against the SHA's real tag. It flags:
 
-Offline rules (no registry/network resolution — detection stays offline like
-the rest of the pack; whether the comment matches the SHA's REAL tag is a
-review-time question this lint makes answerable by making the comments
-consistent):
+  (a) a SHA-pinned `uses:` with no version comment;
+  (b) each occurrence of one `owner/repo@sha` that carries two different
+      comments anywhere under `.github/`;
+  (c) a comment that does not match `# v<digits>[.<digits>[.<digits>]]`.
+      Text after the version is fine.
 
-  (a) a SHA-pinned `uses:` with no version comment at all is flagged;
-  (b) the same `owner/repo@sha` carrying two different comment strings
-      anywhere under `.github/` is flagged at every occurrence;
-  (c) a comment not matching `# v<digits>[.<digits>[.<digits>]]` (trailing
-      text after the version is fine) is flagged.
-
-Opt out with `# pin-comment-ok` on the line (in addition to, or instead of, a
-version comment). Globs every workflow like the other workflow lints; the
-passed file list is ignored.
+Opt out with `# pin-comment-ok` on the line. The check ignores the passed file
+list and reads every workflow and composite action.
 """
 
 import re
@@ -34,8 +27,7 @@ from _cts_annotations import annotated  # noqa: E402,I001  # pylint: disable=wro
 from _cts_files import workflow_files as _workflow_files  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_yaml_views import yaml_comment_view  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
-# The workflow lints anchor discovery at the repo being scanned. pre-commit runs
-# the hook from the consumer repo root, so cwd is that root; tests override these.
+# pre-commit runs the hook from the consumer repo root. Tests override these.
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
@@ -47,8 +39,7 @@ OPT_OUT = "pin-comment-ok"
 _USES_SHA = re.compile(
     r"^\s*-?\s*uses:\s*(?P<ref>[\w.-]+/[\w./-]+)@(?P<sha>[0-9a-f]{40})\b(?P<rest>.*)$"
 )
-# The version comment: `# v1`, `# v1.2`, `# v1.2.3`, with optional trailing
-# text (`# v6.0.2 # zizmor: ignore[...]` is fine).
+# The version comment: `# v1`, `# v1.2` or `# v1.2.3`, with optional trailing text.
 _VERSION_COMMENT = re.compile(r"#\s*(?P<version>v\d+(?:\.\d+){0,2})(?:\s|$|#)")
 _ANY_COMMENT = re.compile(r"#\s*(?P<text>.*)$")
 
@@ -72,8 +63,7 @@ class Violation(NamedTuple):
 
 
 class PinCommentRecord(NamedTuple):
-    """A `PinComment` with its source file attached, so consistency can be
-    compared across every file at once."""
+    """A `PinComment` with its source file, for the cross-file comparison."""
 
     path: str
     line: int
@@ -83,15 +73,11 @@ class PinCommentRecord(NamedTuple):
 
 
 def pin_records(text: str) -> list[PinComment]:
-    """(1-based line, `owner/repo@sha`, version-comment-or-None, opted_out) for
-    every SHA-pinned `uses:` line in TEXT. The version comment is the bare
-    `vX[.Y[.Z]]` token; None when the trailing text carries no wellformed one
-    (including when there is no comment at all)."""
+    """(1-based line, `owner/repo@sha`, version, opted_out) for every SHA-pinned
+    `uses:` line in TEXT. The version is the `vX[.Y[.Z]]` token, or None."""
     records: list[PinComment] = []
-    # The raw line finds the pin; its COMMENT says what trails it. A `#` glued
-    # straight onto the SHA (`@<sha>#v4`) is part of the `uses:` value, so YAML
-    # calls it no comment — and neither a version claim nor an opt-out may be
-    # read out of it. The view keeps every column, so the same offset applies.
+    # A `#` glued onto the SHA (`@<sha>#v4`) is part of the value, not a comment.
+    # The comment view keeps every column, so the raw line's offset applies.
     comments = yaml_comment_view(text)
     for lineno, line in enumerate(text.splitlines(), 1):
         m = _USES_SHA.match(line)
@@ -113,9 +99,8 @@ def pin_records(text: str) -> list[PinComment]:
 def check_files(
     texts: list[tuple[str, str]],
 ) -> list[Violation]:
-    """(path, line, message) for every pin-comment violation across TEXTS
-    ((path, content) pairs) — the cross-file consistency rule needs the whole
-    set at once."""
+    """(path, line, message) for every pin-comment violation across TEXTS, a
+    list of (path, content) pairs."""
     all_records: list[PinCommentRecord] = []
     for path, text in texts:
         all_records += [

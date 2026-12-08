@@ -1,49 +1,23 @@
 #!/usr/bin/env python3
 """Fail a multi-cron workflow whose jobs cannot tell one cron from another.
 
-GitHub does not route a scheduled run to one job: every cron a workflow file
-declares starts EVERY job in that file that is eligible for the schedule
-event. A job gated `github.event_name == 'schedule'` therefore runs for all
-of them, and adding a second cron silently multiplies what the first one
-runs — nothing fails. The observed case: a weekly cron added to an eval
-workflow that already had one also started the other job, a paid eval, on a
-schedule nobody asked for, and the bill was the only signal.
+Every cron a workflow declares starts EVERY job in that file that is eligible for
+the schedule event. So a job gated `github.event_name == 'schedule'` runs on all
+of them, and a second cron silently multiplies what the first one runs. A file
+with one distinct cron is exempt. A file with two or more has three obligations:
 
-Scope: only a workflow declaring two or more crons. With a single cron,
-`github.event_name == 'schedule'` is unambiguous, so those files are exempt.
+  1. A schedule-gated job names its cron (`github.event.schedule == '13 5 * * 1'`).
+     The bare event-name test fails only when the `if:` names no declared cron.
+     A comparison to a cron the file does NOT declare is a finding too.
+  2. Some job answers every declared cron: a gated job names it, or a job runs
+     on every fire.
+  3. A job that runs on every fire carries `# multi-cron-ok: <reason>` on its
+     key line or a direct-child line. A placeholder reason such as "n/a" fails.
+     Such a job has no `if:` (or `always()` / `true`) and no `needs:`. A job
+     gated only by `needs:` inherits the gates of its dependencies.
 
-For a multi-cron workflow, three obligations:
-
-  1. no job `if:` may gate on the bare event-name test — a schedule-gated
-     job names its cron (`github.event.schedule == '13 5 * * 1'`). The
-     event-name test beside a named cron is redundant but harmless, so it is
-     flagged only when the `if:` names no declared cron at all. A gate that
-     compares `github.event.schedule` to a cron the file does NOT declare is
-     its own finding: the job never fires on it, which is usually a typo;
-  2. every declared cron must be answered by some job — named in a gated
-     job's `if:`, or covered by a job that runs on every fire (see 3).
-     At-least-once, not exactly-once: two jobs answering one cron, and one
-     job naming several crons, are both legitimate;
-  3. a job that runs on every cron must carry `# multi-cron-ok: <reason>`
-     on its key line or a direct-child line — the reason is REQUIRED, and a
-     negative placeholder ("n/a") does not count, because the reason is the
-     only thing a reviewer can check. "Runs on every cron" means: no `if:`
-     (or a vacuous `if: always()` / `if: true`) and no `needs:`. A job
-     whose only gate is `needs:` inherits its dependencies' gating — GitHub
-     skips a job whose needed job was skipped — so it is exempt, and it
-     answers no cron of its own. `if: always()` defeats that inheritance,
-     so it counts as running on every cron even beside `needs:`.
-
-The `if:` expressions are GitHub expression syntax, not YAML, so they are
-inspected as strings, narrowly: a job "names" a cron when the cron appears
-as a quoted literal in its `if:` outside a `!=` comparison (a negated cron
-is the one the job excludes), and the bare event-name test is recognized
-as an `==` between `github.event_name` and the literal `schedule` (either
-operand order, either quote style).
-
-Globs every workflow like the other workflow lints; the passed file list is
-ignored. Composite actions are not scanned: only a workflow can carry
-`on.schedule:`.
+A job names a cron when the cron is a quoted literal in its `if:` outside a `!=`
+comparison. The check ignores the passed file list and reads every workflow.
 """
 
 import re
@@ -64,46 +38,34 @@ from _cts_workflow import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
     workflow_triggers,
 )
 
-# The workflow lints anchor discovery at the repo being scanned. pre-commit runs
-# the hook from the consumer repo root, so cwd is that root; tests override these.
+# pre-commit runs the hook from the consumer repo root. Tests override these.
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 
 MARKER = "multi-cron-ok"
 
-# The bare event-name test inside a GitHub `if:` expression — string
-# inspection, because the expression is GitHub syntax, not YAML. Assumes the
-# `==`-comparison spellings (either operand order, either quote style); a
-# `!=` excludes schedule fires and is out of scope.
+# The bare event-name test, as an `==` in either operand order and quote style.
 _BARE_SCHEDULE = re.compile(
     r"github\.event_name\s*==\s*['\"]schedule['\"]"
     r"|['\"]schedule['\"]\s*==\s*github\.event_name"
 )
 
 # A `github.event.schedule == '<literal>'` comparison, either operand order.
-# What it captures is checked against the DECLARED crons: an equality against
-# a cron the file never declares is a gate that can never fire.
 _SCHEDULE_EQ = re.compile(
     r"github\.event\.schedule\s*==\s*(?P<q>['\"])(?P<lit>[^'\"]*)(?P=q)"
     r"|(?P<q2>['\"])(?P<lit2>[^'\"]*)(?P=q2)\s*==\s*github\.event\.schedule"
 )
 
-# An annotation READER (it extracts the reason so a placeholder can be
-# rejected), not a boolean opt-out predicate — the value grammar is this
-# module's own, like `# gate-deps: <paths>`. The lead mirrors
-# `_cts_annotations.annotation_re`: the token may follow the `#` directly or after
-# same-line comment text whose last character cannot belong to a token, so a
-# longer slug (`# not-multi-cron-ok:`) never satisfies this marker.
+# Reads the marker's reason, so a placeholder can fail. As in
+# `_cts_annotations.annotation_re`, a longer slug (`# not-multi-cron-ok:`) does not match.
 _MARKER_READER = re.compile(
     rf"#(?:[^\r\n]*[^\w\r\n-])?{MARKER}\s*:\s*(?P<reason>[^\r\n]*)$"
 )
 
 
 def _names(expr: str, cron: str) -> bool:
-    """True when the `if:` expression EXPR names CRON: the cron appears as a
-    quoted literal outside a `!=` comparison. The comparison shape is
-    otherwise unconstrained, so `contains(fromJSON(...))` counts — but a
-    negated occurrence names the cron the job EXCLUDES, never coverage."""
+    """True when the `if:` expression EXPR holds CRON as a quoted literal outside
+    a `!=` comparison, so `contains(fromJSON(...))` counts."""
     for quote in ("'", '"'):
         literal = f"{quote}{cron}{quote}"
         start = 0
@@ -118,8 +80,8 @@ def _names(expr: str, cron: str) -> bool:
 
 
 def _phantom_literals(expr: str, declared: set[str]) -> list[str]:
-    """The literals EXPR compares `github.event.schedule` equal to that are
-    not in DECLARED — each is a gate that can never fire, usually a typo."""
+    """The literals that EXPR compares `github.event.schedule` to, and that
+    DECLARED does not hold. Each one is a gate that never fires."""
     literals = []
     for match in _SCHEDULE_EQ.finditer(expr):
         lit = match.group("lit")
@@ -131,12 +93,8 @@ def _phantom_literals(expr: str, declared: set[str]) -> list[str]:
 
 
 def _marker_state(scoped_lines: str) -> tuple[bool, str | None]:
-    """(marker present, error detail) for a job's classification lines.
-
-    The detail ("carries no reason" / "states only 'n/a'") is set when the
-    marker is present but its reason is a negative placeholder — the reason is
-    the entire point of the marker, because it is the only thing a reviewer
-    can actually check."""
+    """(marker present, error detail) for a job's classification lines. The
+    detail is set when the reason is a placeholder such as "n/a"."""
     details = []
     for line in scoped_lines.splitlines():
         match = _MARKER_READER.search(line)
@@ -152,8 +110,7 @@ def _marker_state(scoped_lines: str) -> tuple[bool, str | None]:
 
 
 def violations(text: str) -> list[tuple[int, str]]:
-    """(1-based line, message) for every multi-cron-gating violation in one
-    workflow's source. Empty when the workflow declares fewer than two crons."""
+    """(1-based line, message) for every multi-cron-gating violation in one workflow."""
     try:
         doc = yaml.load(text, Loader=LineLoader)
     except yaml.YAMLError as err:
@@ -181,8 +138,6 @@ def violations(text: str) -> list[tuple[int, str]]:
     ]
     declared = {cron for cron, _ in crons}
     if len(declared) < 2:
-        # One distinct cron (however many times listed): the bare
-        # `github.event_name == 'schedule'` gate is unambiguous.
         return []
     jobs = doc.get("jobs")
     if not isinstance(jobs, dict):
@@ -198,8 +153,7 @@ def violations(text: str) -> list[tuple[int, str]]:
         block = blocks.get(str(name))
         line = block[0] if block else 1
         expr = None if cfg.get("if") is None else unwrap_expression(cfg["if"])
-        # `always()` and `true` gate nothing, so those jobs are judged as
-        # ungated rather than credited with an `if:` they don't really have.
+        # `always()` and `true` gate nothing, so the job is judged as ungated.
         if expr is not None and expr.lower() not in ("always()", "true"):
             named = {cron for cron in declared if _names(expr, cron)}
             answered |= named
@@ -215,8 +169,6 @@ def violations(text: str) -> list[tuple[int, str]]:
                     )
                 )
             if not named and _BARE_SCHEDULE.search(expr):
-                # This gate accepts every schedule fire, so it answers every
-                # cron — in exactly the undifferentiated way flagged here.
                 answered |= declared
                 found.append(
                     (
@@ -231,14 +183,10 @@ def violations(text: str) -> list[tuple[int, str]]:
                 )
             continue
         if (expr is None or expr.lower() == "true") and cfg.get("needs"):
-            # A `needs:`-gated job runs only when its needed jobs ran (GitHub
-            # skips it when a dependency was skipped, and a plain `if:` has
-            # success() implied), so their gates decide which crons reach it
-            # and it answers none of its own. `always()` defeats that
-            # inheritance, which is why it does not take this exit.
+            # GitHub skips a job whose dependency was skipped, so the gates of
+            # its `needs:` decide which crons reach it. `always()` breaks that.
             continue
-        # This job starts on EVERY cron fire; whether that is deliberate is
-        # what the marker records.
+        # This job starts on EVERY cron fire. The marker records that it is deliberate.
         answered |= declared
         present, detail = _marker_state(_classification_text(block[1]) if block else "")
         if detail:

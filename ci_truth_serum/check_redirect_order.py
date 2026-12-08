@@ -1,21 +1,13 @@
 #!/usr/bin/env python3
 """Refuse an input redirect written before the stderr redirect that should silence it.
 
-Bash applies the redirects of a command from left to right. In
-`cmd <"$path" 2>/dev/null`, bash opens `$path` first. When that open fails, bash
-prints the error on the old stderr, because `2>/dev/null` is not in effect yet.
-Measured: a merge-queue build failed when a `/proc` entry vanished before a read.
+Bash applies redirects from left to right. In `cmd <"$path" 2>/dev/null`, a
+failed open of `$path` prints on the old stderr, because `2>/dev/null` is not in
+effect yet. The check replays each redirect list, so it flags
+`cmd <f >/dev/null 2>&1` and passes `cmd <f 2>&1 >/dev/null`.
 
-  * An INPUT REDIRECT is a `<` or `<&` redirect, or any redirect of descriptor 0.
-    A close (`<&-`), `</dev/null` and a copy of stderr (`<&2`) print nothing.
-  * A VIOLATION is an input redirect applied while stderr is still the inherited
-    stream, in the redirect list of one command or compound command, when the
-    list leaves stderr at `/dev/null` or closed. The replay of the list catches
-    `cmd <f >/dev/null 2>&1`, and passes `cmd <f 2>&1 >/dev/null`.
-
-A heredoc, a here-string or a process substitution has no open that can fail, and
-`< <(gen) 2>/dev/null` swapped would also hide the errors of `gen`. A redirect in
-a printed string or a heredoc body is text, because the check reads the grammar.
+An input redirect is a `<` or `<&` redirect, or a redirect of descriptor 0.
+`<&-`, `</dev/null`, `<&2`, a heredoc and a process substitution print nothing.
 Opt out with `# allow-redirect-order: <reason>` on the line or the line above.
 """
 
@@ -68,10 +60,8 @@ def is_input(node: Node, redirect: RedirectParts) -> bool:
 def _redirect_lists(root: Node) -> Iterator[list[Node]]:
     """One list per command or compound command: the redirects bash applies together.
 
-    A redirect written before the arguments of a command is a child of the
-    command. A redirect written after them is a child of the enclosing
-    `redirected_statement`. A redirected `{ …; }` or loop has no `command` node,
-    so the redirects of its statement form a list of their own."""
+    A redirect after the arguments is a child of the enclosing `redirected_statement`.
+    """
     for node in iter_nodes(root, "command", "redirected_statement"):
         if node.type == "command":
             scopes = [node]
@@ -85,8 +75,8 @@ def _redirect_lists(root: Node) -> Iterator[list[Node]]:
 
 
 def _exposed_open(nodes: list[Node]) -> Node | None:
-    """The first input redirect in NODES that can print to the inherited stderr
-    before the list silences it, or None. NODES are in source order."""
+    """The first input redirect in NODES (in source order) that prints before
+    the list silences stderr, or None."""
     streams = {"1": "", "2": ""}
     exposed = None
     for node in nodes:
@@ -112,7 +102,7 @@ def violations(text: str) -> list[int]:
 
 
 def main(argv: list[str]) -> int:
-    """Run the detector over ARGV, refusing by name a file it cannot read."""
+    """Run the detector over ARGV."""
     return run_line_checks(argv, violations, MESSAGE)
 
 

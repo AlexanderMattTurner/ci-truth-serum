@@ -1,36 +1,28 @@
 #!/usr/bin/env python3
 """Fail a `workflow_run` listener that carries no branch filter.
 
-PROBLEM CLASS — a `workflow_run` listener without `branches:` or
-`branches-ignore:` gets a workflow run created for EVERY completion of every
-workflow it names, on every branch. The listener's own `if:` runs after run
-creation, so a run whose jobs all skip still costs the account one run through
-the same path a real run takes. The observed cost: about 3,000 such no-op runs
-sat `in_progress` at once, GitHub stopped dispatching `merge_group` check runs
-for about 7 hours, and the merge queue merged nothing in that window. Nothing
-was red — every one of those runs reported success.
+A `workflow_run` listener without `branches:` or `branches-ignore:` gets a run
+for EVERY completion of each workflow it names, on every branch. Its `if:` runs
+after the run exists, so a run whose jobs all skip still costs one run. About
+3,000 such runs once sat `in_progress` together. GitHub then dispatched no
+`merge_group` check runs for about 7 hours, and each run reported success.
 
-The filter matches the HEAD BRANCH of the triggering run, not the branch this
-listener runs from (a `workflow_run` workflow always runs from the default
-branch). So a notifier that acts only on default-branch failures declares
-`branches: [main]`, and every pull-request completion then creates no run at
-all instead of creating one that skips.
+The filter matches the HEAD BRANCH of the triggering run. A `workflow_run`
+workflow always runs from the default branch. So a notifier for default-branch
+failures declares `branches: [main]`, and a pull-request completion creates no
+run.
 
 Three findings:
 
-  * a `workflow_run:` trigger with neither filter key;
-  * a filter that narrows nothing — `branches: ['*']`, `branches: ['**']`, or
-    an empty list under either key. It reads as a filter in review and creates
-    the same runs the missing one does;
-  * a `# unfiltered-listener-ok:` marker that states no reason. The reason is
-    the whole marker, because it is the only part a reviewer can check.
+  - a `workflow_run:` trigger with neither filter key;
+  - a filter that narrows nothing: `branches: ['*']`, `branches: ['**']`, or
+    an empty list under either key;
+  - a `# unfiltered-listener-ok:` marker that states no reason.
 
-A listener that must act on completions from every branch opts out with
-`# unfiltered-listener-ok: <reason>` on the `workflow_run:` key line or one of
-its direct-child lines. A placeholder such as "n/a" does not count.
-
-Globs every workflow like the other workflow lints; the passed file list is
-ignored. Composite actions are not scanned: only a workflow can carry `on:`.
+A listener that must see every branch opts out with
+`# unfiltered-listener-ok: <reason>` on the `workflow_run:` key line or a
+direct child line. A placeholder such as "n/a" does not count. The check
+ignores the passed file list, and it reads only workflows, not actions.
 """
 
 import re
@@ -46,23 +38,18 @@ from _cts_workflow import workflow_triggers  # noqa: E402,I001  # pylint: disabl
 from _cts_yaml_views import key_block_lines  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_fastyaml import safe_load  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
-# The workflow lints anchor discovery at the repo being scanned. pre-commit runs
-# the hook from the consumer repo root, so cwd is that root; tests override these.
+# pre-commit runs the hook from the consumer repo root. Tests override these.
 REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 
 MARKER = "unfiltered-listener-ok"
 FILTER_KEYS = ("branches", "branches-ignore")
 # A pattern that every branch name matches, so a list of only these narrows
-# nothing. `*` and `**` differ on `/` in a branch name; both accept everything
-# a listener would otherwise see.
+# nothing.
 WILDCARDS = frozenset({"*", "**"})
 
-# An annotation READER (it extracts the reason so a placeholder can be
-# rejected), not a boolean opt-out predicate. The lead mirrors
-# `_cts_annotations.annotation_re`: the token may follow the `#` directly, or after
-# same-line comment text whose last character cannot belong to a token, so a
-# longer slug never satisfies it.
+# Reads the marker's reason, so a placeholder can fail. As in
+# `_cts_annotations.annotation_re`, a longer slug does not match.
 _MARKER_READER = re.compile(
     rf"#(?:[^\r\n]*[^\w\r\n-])?{MARKER}\s*:\s*(?P<reason>[^\r\n]*)$"
 )
@@ -73,10 +60,7 @@ _ON_LINE = re.compile(r"^on\s*:")
 
 def trigger_line(text: str) -> int:
     """The 1-based line of the `workflow_run:` key, or of `on:` when the
-    trigger is written in the list/scalar spelling that has no key of its own.
-
-    A line scan rather than the parsed document, for the usual reason: PyYAML
-    reports a mapping's first CHILD key and discards the rest of the layout.
+    trigger has no key of its own. PyYAML reports no key line, so this scans.
     """
     lines = text.splitlines()
     for number, line in enumerate(lines, start=1):
@@ -89,17 +73,14 @@ def trigger_line(text: str) -> int:
 
 
 def marker_window(text: str) -> list[str]:
-    """The lines a `# unfiltered-listener-ok:` marker for this trigger may sit
-    on: the `workflow_run:` key line and its direct children, or the `on:`
-    block when the trigger carries no key line of its own."""
+    """The lines a marker for this trigger may sit on: the `workflow_run:` block,
+    else the `on:` block."""
     return key_block_lines(text, "workflow_run") or key_block_lines(text, "on")
 
 
 def marker_state(window: list[str]) -> tuple[bool, str | None]:
-    """(marker present, error detail) for the marker on WINDOW.
-
-    The detail ("carries no reason" / "states only 'n/a'") is set when a marker
-    is present but states a placeholder, which suppresses nothing.
+    """(marker present, error detail) for the marker on WINDOW. A placeholder
+    reason sets the detail and suppresses nothing.
     """
     details = []
     for line in window:
@@ -116,12 +97,7 @@ def marker_state(window: list[str]) -> tuple[bool, str | None]:
 
 
 def vacuous_filter(trigger: dict) -> str | None:
-    """The name of a filter key in TRIGGER that narrows nothing, else None.
-
-    An empty list under either key excludes no completion. Under `branches:`, a
-    list of only `*`/`**` accepts every branch, which is the state the missing
-    key already describes.
-    """
+    """The name of a filter key in TRIGGER that narrows nothing, else None."""
     for key in FILTER_KEYS:
         if key not in trigger:
             continue
@@ -136,9 +112,7 @@ def vacuous_filter(trigger: dict) -> str | None:
 
 def unfiltered_reason(trigger: object) -> str | None:
     """Why TRIGGER creates a run for every branch, or None when it filters.
-
-    TRIGGER is the parsed `workflow_run` value, or None for the bare-name
-    spelling (`on: [workflow_run]`), which holds no place to put a filter.
+    TRIGGER is None for the bare-name spelling (`on: [workflow_run]`).
     """
     if not isinstance(trigger, dict):
         return (
@@ -201,8 +175,7 @@ def violations(text: str) -> list[tuple[int, str]]:
 
     defect = unfiltered_reason(trigger)
     if defect is None:
-        # The trigger names its branches. A marker here suppresses nothing, so
-        # its reason is never judged — a stale one is not a finding.
+        # The trigger filters, so a marker here is not judged.
         return []
 
     line = trigger_line(text)

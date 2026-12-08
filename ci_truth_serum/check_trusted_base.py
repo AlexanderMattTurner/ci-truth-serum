@@ -1,62 +1,25 @@
 #!/usr/bin/env python3
-"""
-Flag a pull_request(_target) job that runs with privilege (write permissions or a
+"""Flag a pull_request(_target) job that runs with privilege (write permissions or a
 secret in reach) while staging code from a ref the PULL-REQUEST AUTHOR chooses.
-There are two such refs, and a lint that knows only the first is blind to half
-the class:
 
-HEAD REF — the canonical "pwn-request". `pull_request_target`, and a same-repo
-`pull_request`, run with the base repo's `GITHUB_TOKEN` and its secrets. A job
-that checks out the PR's head ref and then executes anything from it (a build, a
-test, a script the PR can edit) runs the author's code with those privileges: it
-can read the secrets and push with the write token.
+The author chooses the head ref, and the base ref too. A PR `B` can take as its
+base a pushed branch `A` that holds a rewritten build script. A privileged job
+that stages "the base branch" then runs `A` with the secrets live. The diff of
+`B` stays clean. A `base.ref == 'main' || base.ref == 'master'` guard does not
+help, because `master` is an ordinary branch name. Read the default branch from
+`.repository.default_branch` in `$GITHUB_EVENT_PATH`, and refuse on any failure.
 
-BASE REF — the same hole reached from the other side, and the one a "does this PR
-edit the machinery?" review cannot see. `github.event.pull_request.base.ref` is
-chosen by the author too: nothing requires a PR to be based on the default
-branch. Push branch `A` carrying a rewritten build/release script, then open PR
-`B` whose BASE is `A`. A privileged job that stages "the base branch" now stages
-and executes `A` with the org PATs live — while PR `B`'s own diff stays clean, so
-any "does this PR edit the machinery?" refusal never sees it.
+The check reports a job that is privileged (a write `permissions:` grant, or a
+`secrets.*` in a reachable `env:`) and that stages one of these:
 
-The mitigation that LOOKS convincing and does not work: narrowing the job to
-`base.ref == 'main' || base.ref == 'master'`. On a repo whose default branch is
-`main`, `master` is an ordinary pushable branch name — so the second disjunct
-hands the attack straight back. It is therefore not treated as a rescue here.
+- HEAD: a step whose `with.ref` names `pull_request.head.sha`, `head.ref` or
+  `github.head_ref`.
+- BASE: an `actions/checkout` step whose `with.ref` names
+  `pull_request.base.sha`, `base.ref` or `github.base_ref`. A base context used
+  as data stages nothing.
 
-The real eliminator: re-derive the default branch from `$GITHUB_EVENT_PATH`
-(`.repository.default_branch` — written by GitHub, not supplied by the caller)
-and refuse on every negative path — missing payload, unparseable payload, payload
-carrying no default branch, mismatch — with no fallback, because every fallback
-here ends in running author-controlled code under the credential.
-
-This lint reports a job when it runs privileged — a `permissions:` block
-(workflow- or job-level) grants anything WRITE beyond a pure read set, OR a
-`secrets.*` value appears in an `env:` at the workflow, job, or step level in that
-job's reach — AND it stages an author-chosen ref:
-
-  * HEAD: any step whose `with.ref` references
-    `github.event.pull_request.head.sha`, `…head.ref`, or `github.head_ref`.
-  * BASE: an `actions/checkout` step whose `with.ref` references
-    `github.event.pull_request.base.sha`, `…base.ref`, or `github.base_ref`.
-
-The base conjunct is deliberately narrower than the head one, because the base
-contexts have a large legitimate non-staging use the head contexts do not: a
-great many workflows read `github.base_ref` / `base.sha` as DATA — a `git diff`
-range, a coverage baseline, a paths comparison. Those never materialize a tree,
-so only a `ref:` handed to the action that DOES materialize one counts. The
-recall this trades away is a hand-rolled `git fetch && git checkout "$BASE_REF"`
-inside a `run:`, and an opaque ref (`needs.decide.outputs.base_ref`) whose value
-this lint cannot know and does not guess at.
-
-A read-only, secret-free job is safe under either ref and is not flagged —
-checking out untrusted code with no privilege is the *correct* way to lint or
-build a pull request. The danger is only the combination with privilege.
-
-A workflow that genuinely needs this shape and has been made safe another way
-(e.g. it executes only the default branch's trusted copy of a script, resolved as
-above) opts out with a `# trusted-base-ok: <reason>` comment anywhere in the file
-— the reason is REQUIRED; a bare annotation does not suppress.
+A read-only job with no secrets is safe. Opt out with
+`# trusted-base-ok: <reason>` anywhere in the file.
 """
 
 import re
@@ -85,50 +48,30 @@ ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
 _HEAD_REF = re.compile(
     r"github\.event\.pull_request\.head\.(?:sha|ref)|github\.head_ref"
 )
-# A `ref:` value that resolves to the PR's BASE branch — author-chosen, because
-# nothing requires a PR to be based on the default branch (see the module
-# docstring's stacked-PR attack).
+# A `ref:` value that resolves to the PR's BASE branch, which the author chooses.
 _BASE_REF = re.compile(
     r"github\.event\.pull_request\.base\.(?:sha|ref)|github\.base_ref"
 )
-# The action that materializes a whole ref into the workspace. Only a `ref:` handed
-# to THIS turns a base context into executable code on disk; the same context in an
-# `env:` (a diff range, a coverage baseline) stages nothing.
 _SECRET_REF = re.compile(r"secrets\.\w+")
 
 ALLOW = "trusted-base-ok"
-# Comment-scoped and reason-required via the shared matcher: a string VALUE that
-# happens to carry the token must not silently disable this lint (a fail-open),
-# and a bare marker states nothing.
+# A comment-scoped, reason-required marker.
 _ALLOW_RE = annotation_re(ALLOW)
 
-# Which author-chosen ref a job stages. The head kind is the pre-existing finding
-# and keeps its own message verbatim; the base kind is reported separately because
-# the remedy is a different one.
+# Which author-chosen ref a job stages. Each kind has its own remedy.
 HEAD_KIND = "head"
 BASE_KIND = "base"
 
 
 def _opted_out(text: str) -> bool:
-    """True when a reason-bearing `# trusted-base-ok: <reason>` comment appears
-    anywhere in the file.
-
-    Read from `yaml_script_view`, never the raw text. That view keeps a real
-    YAML comment and a `run:` value in any style, and blanks everything else. A `#`
-    inside a quoted scalar is content the workflow's own author writes, and one
-    marker here clears every job in the file, so honouring
-    `name: "# trusted-base-ok: x"` would let that author switch the check off.
-    """
+    """True when a reason-bearing `# trusted-base-ok: <reason>` marker appears
+    anywhere in the file's `yaml_script_view`."""
     return any(_ALLOW_RE.search(line) for line in yaml_script_view(text))
 
 
 def _grants_write(permissions: object) -> bool:
-    """True if a `permissions:` value grants any write scope beyond a read set.
-
-    `write-all` (string) grants everything; a mapping grants write when any scope's
-    value is `write`. A pure-read mapping, `read-all`, or `{}` (which drops all
-    scopes) grants nothing.
-    """
+    """True if a `permissions:` value is `write-all`, or a mapping with a
+    `write` scope."""
     if isinstance(permissions, str):
         return permissions == "write-all"
     if isinstance(permissions, dict):
@@ -192,10 +135,7 @@ def _job_is_privileged(cfg: dict, workflow_write: bool, workflow_secret: bool) -
 
 def reported_jobs(doc: object, text: str) -> list[tuple[str, str]]:
     """Every reported job as `(name, kind)`, kind being HEAD_KIND or BASE_KIND.
-
-    A job staging BOTH author-chosen refs is reported once, as the head finding:
-    that is the older and broader of the two, and one hole must not yield two
-    findings. TEXT is the raw source, needed for the comment-scoped opt-out."""
+    A job staging both refs is reported once, as HEAD_KIND."""
     if not isinstance(doc, dict):
         return []
     # PyYAML parses the bareword key `on:` as the boolean True (YAML 1.1).
@@ -222,10 +162,7 @@ def reported_jobs(doc: object, text: str) -> list[tuple[str, str]]:
 
 
 def reported_job_names(doc: object, text: str) -> list[str]:
-    """The names of the jobs this lint reports for a parsed workflow.
-
-    Exported so a sibling lint can tell which holes are already covered here and
-    skip them, without re-deriving (or string-scraping) the verdict."""
+    """The names of the jobs this lint reports, for a sibling lint to skip."""
     return [name for name, _kind in reported_jobs(doc, text)]
 
 
@@ -268,12 +205,9 @@ _MESSAGES = {HEAD_KIND: _head_message, BASE_KIND: _base_message}
 
 
 def check_file(path: Path) -> list[tuple[int | None, str]]:
-    """Return (line, message) for every job in the workflow that stages an
-    author-chosen ref (PR head or PR base) while privileged.
-
-    A file that cannot be parsed as YAML is itself reported as a violation
-    (line ``None``) rather than silently passed as clean — matching the sibling
-    workflow lints (check_workflow_pipefail &c.)."""
+    """Return (line, message) for every privileged job that stages an
+    author-chosen ref. A file that PyYAML cannot parse is a finding at line
+    ``None``."""
     text = path.read_text(encoding="utf-8")
     try:
         doc = safe_load(text)

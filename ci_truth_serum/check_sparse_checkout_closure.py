@@ -1,63 +1,25 @@
 #!/usr/bin/env python3
 """Every sparse-checkout job's list must cover the files its own steps execute.
 
-PROBLEM CLASS — a hand-maintained `sparse-checkout:` list versus the job's real
-file closure. A job that checks out sparsely and then sources or invokes a
-tracked file the list omits dies with "No such file or directory" on its first
-reference, and nothing static sees it coming: sparse-checkout marks the
-excluded entries SKIP_WORKTREE rather than removing them, so `git ls-files`
-and every other check still read a complete tree — only the runner disagrees.
+Sparse checkout marks an omitted file SKIP_WORKTREE, so `git ls-files` still
+sees it. A job that then runs that file dies with "No such file or directory".
 
-For each sparse-checkout step, this derives the job's dependencies from the
-`run:` steps that execute against ITS checkout (up to the job's next full
-checkout, or its end): a repo-relative path token under one of `--dep-dir`'s
-directories names a file the tree must contain, and a local composite action
-(`uses: ./dir`) names its whole directory and adds its own steps to the job's.
-A Python file among them — or one the sparse-checkout list names itself and a
-step hands to an interpreter — is followed further through its own local
-imports (`_cts_py_imports.walk_imports`), since a list that stops at the entry
-point still serves a tree that dies on its first `import`. A shell file is
-followed through each script it sources AND each script it runs
-(`bash "$SCRIPT_DIR/x.sh"`), since either line dies on a missing file.
+For each sparse-checkout step, the check reads the steps that run on its tree.
+These are the job's dependencies:
 
-An `import`, a `source` and a script run are the only references these walks
-can follow. A module that OPENS a file at run time — a helper that stats
-`pyproject.toml` to find the repo root, a step that reads a template — writes
-neither, so that file stays invisible here and the job dies on the runner the
-first time that code path runs. A file in the closure declares such a path
-with a `sparse-checkout-needs: <path> [<path>…]` comment, and this counts the
-declared paths as dependencies of every job that EXECUTES the declaring file.
-A job that merely names that file (`ruff check x.py`) runs nothing in it, so
-it owes nothing the file opens.
+- a path token under a `--dep-dir` in a `run:` text;
+- the directory of a local composite action, and the action's own steps;
+- the local imports of each Python file that a step runs or the list names;
+- each script that a shell file sources or runs;
+- each path that an executed file declares in a real comment with
+  `sparse-checkout-needs: <path> [<path>…]`, for a file it opens at run time.
 
-The declaration is read from a real comment, through the language's own
-grammar, and each path is repo-relative. Everything after the colon is a
-path, so a reason or any other prose on that line reads as one and fails.
-A declared directory enters as the tracked files inside it, and a declared
-file is scanned for declarations of its own, so a launcher that names its
-plugin and a plugin that names its config are both followed. A path that
-names no tracked file is a violation: sparse-checkout serves tracked files
-alone, so a typo there would widen nothing and say nothing.
+A declared path must be a tracked file or directory, and the whole line after
+the colon is paths. The check skips a `${{ }}` value or a wildcard pattern. It
+reads a literal pattern as `git sparse-checkout` does in cone and non-cone mode.
 
-The derivation must stay a WIDENING one — it may only raise the floor a
-hand-written list must clear, never lower it. A `${{ }}` value or a wildcard
-pattern is decided or matched at a level this cannot model, so that checkout
-is skipped rather than judged against a guess; a step that merely reads a
-`.py` file (`ruff check x.py`) without running it is not followed either.
-
-Coverage is judged the way `git sparse-checkout` actually resolves a literal
-(non-wildcard) pattern: in CONE mode a bare directory name anchors to the repo
-root and a listed entry also covers the files directly inside its own
-ancestor directories (the rungs git writes around `set A/B`); in NON-CONE mode
-a slash-less pattern is gitignore-unanchored and matches at any depth, while a
-pattern carrying a `/` is anchored either way.
-
-Opt out with `# sparse-checkout-ok: <dep> <reason>` anywhere in the workflow —
-one comment excuses that dependency for every checkout in the file. The
-reason is mandatory; a marker without one is itself a violation.
-
-Globs every workflow (not composite actions — a `sparse-checkout:` input lives
-only on a job's own `actions/checkout` step); the passed file list is ignored.
+Opt out with `# sparse-checkout-ok: <dep> <reason>` anywhere in the workflow.
+The reason is mandatory. The check ignores the passed file list.
 """
 
 import argparse
@@ -100,15 +62,10 @@ from _cts_bash_ast import word_nodes  # noqa: E402,I001  # pylint: disable=wrong
 JsonObject = dict[str, Any]
 
 OPT_OUT = "sparse-checkout-ok"
-# `.github/scripts` is the one directory every consumer of this pack already
-# treats as a source of referenced shell/Python entry points (see
-# `check_path_gate_deps.py`'s `_SCRIPT_REF`). A consumer with more top-level
-# source directories names them with a repeatable `--dep-dir`.
+# A consumer with more source directories adds them with `--dep-dir`.
 DEFAULT_DEP_DIRS = (".github/scripts",)
 
-# A pattern this reader does not model exactly. A wildcard or a negation can
-# widen or narrow the covered set either way, so a job carrying one is skipped
-# rather than judged against a guess.
+# A wildcard or a negation that this reader does not model. The job is skipped.
 _UNMODELLED = ("*", "?", "[", "!")
 
 _OPT_OUT_RE = re.compile(
@@ -117,33 +74,19 @@ _OPT_OUT_RE = re.compile(
 
 NEEDS = "sparse-checkout-needs"
 
-# The marker named above, then the paths one file in the closure declares it
-# opens at run time. This comment writes the marker through NEEDS rather than
-# spelling it with its colon, because a real comment holding the literal form
-# IS a declaration to the reader below, and its prose would parse as paths.
-#
-# The pattern READS a value out of the annotation, so it is built here, not from
-# `_cts_annotations.annotation_re`, which models a boolean opt-out and captures
-# nothing (see tests/cts/test_annotation_predicates.py). Its left edge is a
-# token boundary, not a comment introducer: `_cts_comments` has already decided
-# which text is a comment, and a JavaScript comment opens with `//`.
+# The NEEDS marker and its paths. A comment here that spells the marker with its
+# colon is itself a declaration. The left edge is a token boundary, as a
+# JavaScript comment opens with `//`.
 _NEEDS_RE = re.compile(rf"(?<![\w-]){re.escape(NEEDS)}:(?P<paths>[^\n]*)")
 
-# The terminator of a one-line JavaScript block comment. `_cts_comments` hands
-# back the comment NODE, delimiters and all, so `/* … config.json */` ends in a
-# token that is no path. Reading it as one would report a broken declaration on
-# a file the list already covers.
+# The `*/` that ends a one-line JavaScript block comment, which is no path.
 _BLOCK_END = re.compile(r"\s*\*/\s*$")
 
 
 @dataclass(frozen=True)
 class Checkout:
-    """One job's sparse-checkout step, and the WINDOW of steps that run
-    against that checkout's tree: everything after it, up to the job's next
-    checkout that REPLACES the tree (or the job's end). A job that later
-    re-checks out in full must judge each checkout only against the steps
-    that actually run on its own tree, or a later full checkout's
-    dependencies get demanded of the earlier sparse one."""
+    """One job's sparse-checkout step, and the WINDOW of steps that run on its
+    tree, up to the next checkout that REPLACES the tree."""
 
     workflow: Path
     job_name: str
@@ -158,13 +101,9 @@ class Checkout:
 
 
 def _window(steps: list[JsonObject], start: int) -> tuple[JsonObject, ...]:
-    """The steps that run against a checkout's tree, from START onward. A
-    checkout with `path:` clones beside the tree rather than replacing it, so
-    it never ends the window. A CONDITIONAL replacing checkout might not run
-    at all, so the window keeps going past it — except a later step whose
-    `if:` is textually identical only runs together with it, against the
-    tree IT produces, so it is excluded rather than judged against the tree
-    here."""
+    """The steps that run on a checkout's tree, from START onward. A `path:`
+    checkout does not end the window. A conditional checkout does not end it
+    either, but later steps with the same `if:` text are left out."""
     window: list[JsonObject] = []
     excluded_ifs: set[str] = set()
     for step in steps[start:]:
@@ -182,13 +121,8 @@ def _window(steps: list[JsonObject], start: int) -> tuple[JsonObject, ...]:
 
 def checkouts(text: str, workflow: Path) -> list[Checkout] | None:
     """Every job in WORKFLOW's TEXT that checks out sparsely with a literal
-    pattern list. A `${{ }}` value or an unmodelled pattern is decided or
-    matched at a level this derivation does not read, so that job is skipped
-    rather than judged against text that names no real path.
-
-    None means the text is not readable as YAML. The caller reports that as a
-    violation: no job was scanned, so an empty list would be a clean pass over
-    a file this check never read."""
+    pattern list. None means PyYAML cannot read the text, and the caller
+    reports it."""
     try:
         doc = yaml.load(text, Loader=LineLoader)
     except yaml.YAMLError:
@@ -222,16 +156,9 @@ def checkouts(text: str, workflow: Path) -> list[Checkout] | None:
 
 
 def _cone_covers(patterns: tuple[str, ...], path: str, files: frozenset[str]) -> bool:
-    """Cone mode's real pattern set, per `git sparse-checkout`'s internals: the
-    listed directories, plus the files directly in each listed pattern's
-    ancestor DIRECTORIES (the `/*`, `!/*/`, `/A/`, `!/A/*/` rungs git writes
-    around a `set A/B`) and directly in the repo root.
-
-    The ancestor rung fires only when the listed pattern is itself a
-    DIRECTORY: a pattern that is a tracked FILE grants no such rung to its own
-    siblings — listing `.github/scripts/render.py` makes render.py visible,
-    not every other file in `.github/scripts/`, which is why FILES is asked
-    here rather than treating every pattern as directory-shaped.
+    """Cone mode's real pattern set: the listed directories, the root files,
+    and the files directly in each ancestor of a listed DIRECTORY. A listed
+    tracked FILE gives its siblings nothing, so FILES tells the two apart.
     """
     directory = path.rpartition("/")[0]
     if not directory:
@@ -246,10 +173,8 @@ def _cone_covers(patterns: tuple[str, ...], path: str, files: frozenset[str]) ->
 
 
 def _noncone_covers(patterns: tuple[str, ...], path: str) -> bool:
-    """Non-cone mode's gitignore semantics, restricted to the LITERAL patterns
-    `_UNMODELLED` lets through: an anchored pattern (one carrying `/`) matches
-    only that path or beneath it; a slash-less pattern is unanchored and
-    matches when any path SEGMENT equals it, at any depth."""
+    """Non-cone mode's gitignore rules for a literal pattern. A pattern with a
+    `/` is anchored, and one without it matches any path SEGMENT."""
     segments = path.split("/")
     for pattern in patterns:
         trimmed = pattern.rstrip("/")
@@ -269,8 +194,7 @@ def covers(checkout: Checkout, path: str, files: frozenset[str]) -> bool:
 
 
 def _path_token_re(dep_dirs: tuple[str, ...]) -> "re.Pattern[str]":
-    """A repo-relative path token rooted at one of DEP_DIRS. An empty DEP_DIRS
-    matches nothing, rather than every `/`-joined token in the script."""
+    """A repo-relative path token rooted at one of DEP_DIRS."""
     if not dep_dirs:
         return re.compile(r"(?!)")
     dirs = "|".join(re.escape(d.rstrip("/")) for d in dep_dirs)
@@ -279,12 +203,7 @@ def _path_token_re(dep_dirs: tuple[str, ...]) -> "re.Pattern[str]":
 
 def _composite_dirs(window: tuple[JsonObject, ...]) -> set[str]:
     """The directory of each local composite action a step uses (`uses: ./dir`).
-
-    Kept apart from the path tokens below because the two differ in what the
-    job DOES with them. A step that uses a local action runs the files in that
-    directory, so a declaration inside it binds this job. A path token is only
-    a name in the text.
-    """
+    The job runs these files, so a declaration inside them binds the job."""
     dirs: set[str] = set()
     for step in window:
         uses = step.get("uses")
@@ -299,14 +218,8 @@ class UnreadableActionError(Exception):
 
 
 def _action_steps(action_dir: str, root: Path) -> list[JsonObject]:
-    """The steps of the composite action in ACTION_DIR, or [] when it has no
-    `action.yml` or `action.yaml` to read.
-
-    A missing file adds nothing, so the derivation stays a widening one. A file
-    that is not valid YAML raises `UnreadableActionError`. The job runs that
-    action, and zero steps from it would give a clean pass over steps that this
-    check never read.
-    """
+    """The steps of the composite action in ACTION_DIR, or [] with no action
+    file. A file that is not valid YAML raises `UnreadableActionError`."""
     for name in ("action.yml", "action.yaml"):
         text = read_text_or_none(root / action_dir / name)
         if text is None:
@@ -341,14 +254,9 @@ def _replaces_tree(step: JsonObject) -> bool:
 def _expand(
     window: Iterable[JsonObject], root: Path, callers: frozenset[str]
 ) -> tuple[list[JsonObject], bool]:
-    """(WINDOW with each local composite's steps put after the step that uses
-    it, whether a composite replaced the tree for good).
-
-    A composite runs its steps on the caller's tree, so the `_window` rule
-    applies inside it. A checkout there ends the composite's own steps. When
-    that checkout always runs, it also ends the caller's steps, because each
-    later caller step runs on the new tree. CALLERS holds the composites that
-    are already open, so an action that uses itself stops there.
+    """(WINDOW with each local composite's steps after the step that uses it,
+    whether a composite replaced the tree for good). The `_window` rule applies
+    inside a composite. CALLERS stops an action that uses itself.
     """
     steps: list[JsonObject] = []
     for step in window:
@@ -367,9 +275,7 @@ def _expand(
 
 def _job_steps(window: tuple[JsonObject, ...], root: Path) -> tuple[JsonObject, ...]:
     """WINDOW plus the steps of every local composite action it uses, nested
-    actions included. A composite's steps run against the job's own tree, so
-    what they run is owed exactly as a `run:` in the workflow is. Each added
-    step carries its action's directory under `ACTION_DIR`."""
+    actions included. Each added step carries its directory under `ACTION_DIR`."""
     steps, _ = _expand(window, root, frozenset())
     return tuple(steps)
 
@@ -377,19 +283,13 @@ def _job_steps(window: tuple[JsonObject, ...], root: Path) -> tuple[JsonObject, 
 # The two spellings of the variable that holds a composite action's directory.
 # A `${GITHUB_ACTION_PATH:-x}` holds other text, so it does not match.
 _ACTION_PATH_VARS = frozenset({"$GITHUB_ACTION_PATH", "${GITHUB_ACTION_PATH}"})
-# The expression form. The runner replaces it in the `run:` text before a
-# shell reads that text, so a text substitution here does the same thing.
+# The runner replaces the expression form in the text, so this does too.
 _ACTION_PATH_EXPR = re.compile(r"\$\{\{\s*github\.action_path\s*\}\}")
 
 
 def _word_path(word: Node, action_dir: str | None) -> str:
-    """WORD with one layer of quotes removed, as the path it names.
-
-    In a step of a composite action, each `$GITHUB_ACTION_PATH` expansion
-    becomes ACTION_DIR, and the `..` segments after it fold. Thus
-    `"${GITHUB_ACTION_PATH}/../../scripts/x.sh"` in `.github/actions/a` names
-    `.github/scripts/x.sh`. A single-quoted word holds no expansion node, so
-    its text stays as written, as it does in bash.
+    """WORD with one layer of quotes removed, as the path it names. In a
+    composite action, `$GITHUB_ACTION_PATH` becomes ACTION_DIR and `..` folds.
     """
     if action_dir is None:
         return unquote(node_text(word))
@@ -424,9 +324,8 @@ def _step_commands(step: JsonObject) -> list[list[str]]:
 
 
 def _run_python(words: list[str]) -> list[str]:
-    """The `.py` files a command's WORDS run: the one an interpreter is handed
-    (`python3 x.py`), or the command word itself (`"$DIR/x.py"`, which runs
-    through the file's shebang)."""
+    """The `.py` files a command's WORDS run, through an interpreter or as the
+    command word."""
     found = interpreter_scripts(words)
     if words and words[0].endswith(".py"):
         found.append(words[0])
@@ -437,10 +336,7 @@ def _dependencies(
     window: tuple[JsonObject, ...], path_token_re: "re.Pattern[str]"
 ) -> set[str]:
     """The paths WINDOW's steps name: each local composite's directory, and
-    each path token under a `--dep-dir` in a `run:` text. A composite's step
-    also adds the tokens in its words, after `_word_path` puts the action's
-    directory in place of `$GITHUB_ACTION_PATH`, since the text holds no
-    such token before that."""
+    each `--dep-dir` path token, read after `_word_path` in a composite."""
     deps: set[str] = _composite_dirs(window)
     for step in window:
         run = step.get("run")
@@ -456,16 +352,8 @@ def _dependencies(
 def _entrypoints(
     checkout: Checkout, steps: tuple[JsonObject, ...], files: frozenset[str]
 ) -> list[str]:
-    """The tracked Python files this job runs.
-
-    A step that hands one to an interpreter names it on the command
-    (`python3 .github/scripts/x.py`), which the bash grammar answers and a
-    `.py` token in the text does not: `ruff check x.py` reads that file
-    without importing anything. The rest are the sparse-checkout list's own
-    entries — a step that invokes a script through a variable
-    (`python3 "$DIR/render.py"`) puts no readable path on the command, so the
-    list entry is the only place the job says it reads that file.
-    """
+    """The tracked Python files this job runs: those a command runs, and the
+    list's own entries, as `python3 "$DIR/x.py"` names no readable path."""
     found = {pattern.rstrip("/") for pattern in checkout.patterns}
     for step in steps:
         for words in _step_commands(step):
@@ -474,19 +362,14 @@ def _entrypoints(
 
 
 def _imported(entrypoints: list[str], root: Path, files: frozenset[str]) -> set[str]:
-    """Every tracked file ENTRYPOINTS import, transitively. A file outside
-    this tree — reached through a `sys.path` insert that leaves the repo — is
-    not something a sparse-checkout list can serve, so it is dropped rather
-    than reported as a hole nobody can close."""
+    """Every tracked file ENTRYPOINTS import, transitively."""
     _, visited = walk_imports([root / entry for entry in entrypoints])
     return {
         str(path.relative_to(root)) for path in visited if path.is_relative_to(root)
     } & files
 
 
-# A `# shellcheck source=<path>` directive. The one place a script states, in
-# text a tool can read, which file its `source` line reaches — `check-shell-
-# source-declarations` is what makes every `source` carry one.
+# A `# shellcheck source=<path>` directive.
 _SHELLCHECK_SOURCE = re.compile(r"#\s*shellcheck[^\n]*?\bsource=(?P<path>\S+)")
 
 _SHELL_INTERPRETER = re.compile(r"(?:ba|z|k)?sh")
@@ -494,12 +377,8 @@ _SHELL_SUFFIX = re.compile(r"\.(?:sh|bash)$")
 
 
 def _run_shell_script(words: list[str]) -> str | None:
-    """The shell script a command's unquoted WORDS run, or None.
-
-    Either the command word itself (`./x.sh`, `"$DIR/x.sh"`), or the first
-    `.sh` word a shell interpreter is handed (`bash -e x.sh`). A `-c` hands
-    the shell a string to run, so a `.sh` after it is text in that string.
-    """
+    """The shell script a command's unquoted WORDS run, or None: the command
+    word, or the first `.sh` word before any `-c` after a shell."""
     if not words:
         return None
     name = words[0]
@@ -518,13 +397,7 @@ def _run_shell_script(words: list[str]) -> str | None:
 def _shell_entrypoints(
     checkout: Checkout, steps: tuple[JsonObject, ...], files: frozenset[str]
 ) -> list[str]:
-    """The tracked shell files this job runs.
-
-    The same two sources as the Python entry points: a script a step hands to
-    a shell (`bash .github/scripts/x.sh`) or runs directly (`./x.sh`), and the
-    sparse-checkout list's own entries — a step that runs a script through a
-    variable puts no readable path on the command.
-    """
+    """The tracked shell files this job runs, from its commands and the list."""
     found = {pattern.rstrip("/") for pattern in checkout.patterns}
     for step in steps:
         for words in _step_commands(step):
@@ -536,22 +409,13 @@ def _shell_entrypoints(
 
 def _shell_targets(text: str) -> tuple[set[str], set[str]]:
     """(shell files, Python files) the shell script TEXT sources or runs, each
-    path as written.
-
-    Such a path is almost never a bare literal: the idiom is
-    `source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"` or
-    `bash "$SCRIPT_DIR/x.sh"`, whose value no static reader can compute. Two
-    things are readable — the `# shellcheck source=` directive the script
-    carries, and the literal SEGMENT after the last slash. `_resolve_source`
-    decides which of those names a real file, so a guess that names nothing
-    adds nothing.
+    path as written. `_resolve_source` decides which path names a real file.
     """
     shell = {match.group("path") for match in _SHELLCHECK_SOURCE.finditer(text)}
     python: set[str] = set()
     for node in iter_nodes(parse_bash(text), "command"):
         if command_name(node) in ("source", "."):
-            # `command_arguments` yields the command NAME first, so the
-            # sourced path is the word after it.
+            # `command_arguments` yields the command NAME first.
             arguments = command_arguments(node)[1:]
             if arguments:
                 shell.add(unquote(node_text(arguments[0])))
@@ -565,13 +429,8 @@ def _shell_targets(text: str) -> tuple[set[str], set[str]]:
 
 
 def _resolve_source(target: str, importer: str, files: frozenset[str]) -> str | None:
-    """The tracked file TARGET names when IMPORTER sources it, else None.
-
-    Tried against the repo root first, then IMPORTER's own directory, then —
-    for a target an expansion decides — the last literal segment against that
-    same directory. Every candidate must be a tracked file, so an unresolvable
-    expansion drops out rather than becoming a hole nobody can close.
-    """
+    """The tracked file TARGET names when IMPORTER sources it, else None. The
+    lookup tries the root, IMPORTER's directory, then the last segment there."""
     directory = importer.rsplit("/", 1)[0] if "/" in importer else ""
     tail = target.rsplit("/", 1)[-1]
     candidates = [
@@ -587,11 +446,6 @@ def _shell_closure(
 ) -> tuple[set[str], set[str]]:
     """(shell files, Python files) ENTRYPOINTS source or run, transitively.
     The shell set leaves out the entry points themselves.
-
-    A list that stops at the entry point serves a tree that dies on its first
-    `source`, or on the first sibling script it runs, exactly as a Python list
-    that stops before an `import` does. A Python file a script runs is
-    returned for the import walk; it runs no shell this walk can read.
     """
     seen: set[str] = set()
     python: set[str] = set()
@@ -627,23 +481,8 @@ class Need:
 
 
 def declared_needs(reached: Iterable[str], root: Path) -> list[Need]:
-    """Every `sparse-checkout-needs:` path the REACHED files declare.
-
-    The import walk and the source walk find the files a job executes. A file
-    one of them OPENS at run time is reachable by neither, so its own author
-    names it here, and this is the only place the tree states that need.
-
-    The declaration is read from a real comment, through the grammar
-    `_cts_comments` picks for the path. A text scan would read the same words
-    inside a string literal — an error message, a test fixture, a lint's own
-    help text — as a claim about the tree.
-
-    A declaration that names NO path yields one `Need` with an empty path: it
-    is a marker that states nothing, and the caller reports it. Dropping it
-    here would leave a typo looking like a declaration that works.
-
-    An unreadable path is skipped: `git ls-files` reports the index, so a
-    tracked path can be binary, or gone in a rename race.
+    """Every `sparse-checkout-needs:` path the REACHED files declare in a real
+    comment. A declaration with no path yields a `Need` with an empty path.
     """
     found: list[Need] = []
     for rel in sorted(reached):
@@ -661,16 +500,8 @@ def declared_needs(reached: Iterable[str], root: Path) -> list[Need]:
 
 
 def _scan_targets(paths: Iterable[str], files: frozenset[str]) -> set[str]:
-    """The tracked FILES that PATHS name: each path that is a tracked file, and
-    every tracked file under each path that is a directory.
-
-    A directory reaches this twice. `uses: ./.github/actions/x` names the
-    action's whole directory, and a declaration inside that action binds every
-    job that uses it. A declaration may itself name a directory of data files,
-    and the job must serve each file in it — a cone list covers a root-level
-    FILE for free, so judging the directory alone would pass a job whose tree
-    holds none of its contents.
-    """
+    """The tracked FILES that PATHS name, with every tracked file under a
+    directory path, so each one is judged where it sits."""
     targets: set[str] = set()
     for path in paths:
         if path in files:
@@ -681,9 +512,7 @@ def _scan_targets(paths: Iterable[str], files: frozenset[str]) -> set[str]:
 
 
 def _tracked(dep: str, files: frozenset[str]) -> bool:
-    """A dependency exists when it is a tracked file or a tracked directory.
-    `uses: ./actions/x` names a directory, so an exact-file test alone
-    discards it and the job's sparse-checkout hole goes unreported."""
+    """A dependency exists when it is a tracked file or a tracked directory."""
     return dep in files or any(rel.startswith(f"{dep}/") for rel in files)
 
 
@@ -693,12 +522,7 @@ def _normalize(dep: str) -> str:
 
 def suppressions(text: str) -> tuple[dict[str, str], list[str]]:
     """(dep -> reason, deps suppressed without a reason) from
-    `# sparse-checkout-ok:` comments anywhere in the workflow's TEXT.
-
-    Read from `yaml_script_view`, which keeps a real YAML comment and a `run:`
-    value in any style. The marker anchors on a `#`, and a `#` inside a quoted scalar
-    is a value the workflow's own author writes, so
-    `name: "deploy # sparse-checkout-ok: x"` marks nothing.
+    `# sparse-checkout-ok:` markers in the workflow's `yaml_script_view`.
     """
     with_reason: dict[str, str] = {}
     reasonless: list[str] = []
@@ -719,41 +543,16 @@ def uncovered(
     root: Path,
     path_token_re: "re.Pattern[str]",
 ) -> tuple[list[str], list[Need]]:
-    """(files the sparse-checkout list misses, declarations that name nothing).
-
-    The first list holds the tracked files the job's own steps execute, or a
-    reached file declares it opens, that the list does not cover and no
-    `# sparse-checkout-ok:` comment excuses. A declaration that names a
-    DIRECTORY enters as the tracked files inside it, so each one is judged
-    where it sits. The second list holds every `sparse-checkout-needs:` path
-    that is no tracked file: sparse-checkout serves tracked files alone, so
-    such a declaration widens nothing, and the caller reports it rather than
-    dropping it.
-    """
+    """(files the sparse-checkout list misses, declarations that name nothing)."""
     steps = _job_steps(checkout.window, root)
     shell_entrypoints = _shell_entrypoints(checkout, steps, files)
     sourced, shell_run_python = _shell_closure(shell_entrypoints, root, files)
     entrypoints = sorted(set(_entrypoints(checkout, steps, files)) | shell_run_python)
     imported = _imported(entrypoints, root, files)
     deps = _dependencies(steps, path_token_re) | imported | sourced | shell_run_python
-    # The scan reads the files this job EXECUTES, which is a smaller set than
-    # `deps`. A step that merely names a file (`ruff check x.py`) never runs
-    # it, so what that file opens at run time is no dependency of this job, and
-    # scanning it would turn a sound job red over a path it never touches. An
-    # entry point joins this set alone, never `deps` — except a Python file a
-    # shell script runs, which no `run:` text names, so `deps` is the only
-    # place that demands it. The others are already judged by `_dependencies`
-    # and by the list that names them, and this derivation may only ADD the
-    # paths a declaration names. The shell half of that term is
-    # the load-bearing one, since `_shell_closure` skips the entry points it starts
-    # from; the Python half is spelled out too, so the set does not depend on
-    # `walk_imports` seeding its own roots.
-    #
-    # The scan runs to a FIXED POINT, because a declared file declares in turn:
-    # a launcher names the plugin it loads, and the plugin names the config it
-    # reads. One pass would serve the plugin and leave the runner without the
-    # config. Each round scans only the files the last one added, and a tree
-    # holds finitely many, so the walk ends.
+    # Only the files this job EXECUTES are scanned for declarations, as
+    # `ruff check x.py` runs nothing. A declared file can declare in turn, so
+    # the scan repeats until it adds nothing new.
     executed = (
         set(entrypoints)
         | set(shell_entrypoints)
@@ -792,11 +591,7 @@ def tracked_files(root: Path) -> frozenset[str]:
 
 
 def _git_repo_root() -> Path:
-    """The repository the run reads, or the working directory outside one.
-
-    A directory that is no git repository has no tracked file and no workflow,
-    so the run has nothing to scan and says so. Raising here instead would make
-    a check with nothing to do look like a broken hook."""
+    """The repository the run reads, or the working directory outside one."""
     proc = subprocess.run(
         ["git", "rev-parse", "--show-toplevel"],
         capture_output=True,
@@ -831,8 +626,7 @@ def main(argv: list[str] | None = None) -> int:
     files = tracked_files(root)
 
     total = 0
-    # One broken declaration sits in a file many jobs reach, and it is the same
-    # defect each time, so it is reported once.
+    # Many jobs can reach one broken declaration. Report it once.
     said: set[Need] = set()
     for workflow in workflow_files(root / ".github" / "workflows"):
         text = workflow.read_text(encoding="utf-8")
@@ -857,11 +651,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             total += 1
         for checkout in found:
-            # A step's `run:` block over _MAX_PIPE_BYTES of piped bytes fails the
-            # grammar loudly rather than silently: skipping it would false-green
-            # exactly the job this lint exists to read. A local action whose
-            # `action.yml` is not valid YAML fails the same way, for the same
-            # reason.
+            # An oversized `run:` block or an unreadable action is a finding.
             try:
                 missing, strays = uncovered(
                     checkout, files, exempt, root, path_token_re

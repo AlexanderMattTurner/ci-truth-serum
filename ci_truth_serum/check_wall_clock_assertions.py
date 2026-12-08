@@ -2,52 +2,25 @@
 """Ban a test assertion that compares a wall-clock duration against a number or
 against a second measured duration.
 
-A shared CI runner gives a test no promise about when it runs — a spawn, a
-page fault, or a descheduled thread routinely costs hundreds of milliseconds
-that belong to the machine's load, not the code under test. An assertion on
-the resulting duration measures the runner, so it flakes in both directions:
-``assert elapsed < N`` claims the code is fast (assert the bound firing's own
-observable instead — an exit status, a marker file); ``assert elapsed >= N``
-claims the code waited (install a recording ``sleep`` stub and assert the
-seconds it was asked for).
+On a shared CI runner, load adds hundreds of milliseconds to a duration. So
+``assert elapsed < N`` and ``assert elapsed >= N`` measure the runner. Assert an
+observable result instead, or the seconds that a ``sleep`` stub records.
 
-A VIOLATION is an ``assert`` whose test compares a wall-clock DELTA against a
-numeric literal. A delta is a subtraction involving ``time.monotonic()``,
-``time.time()``, ``time.perf_counter()`` or their ``_ns`` forms in Python, or
-``Date.now()``/``performance.now()`` in JavaScript/TypeScript — written
-inline, reached through a local bound to one earlier in the same function, or
-returned by a helper the same module defines. NOT flagged: a deadline poll
-(``while time.monotonic() < deadline``), and a comparison against a
-non-literal (the subject's own budget can't be moved by runner load).
+A VIOLATION is an ``assert`` that compares a wall-clock DELTA with a numeric
+literal. A delta subtracts a ``time.monotonic()``, ``time.time()`` or
+``time.perf_counter()`` reading (or an ``_ns`` form), or ``Date.now()`` or
+``performance.now()``. The check follows a local name and a helper of the same
+module. A deadline poll and a non-literal budget are not flagged.
 
-The Python arm also flags an ``assert`` that compares two deltas, such as
-``assert min(fast) < 1.6 * min(slow)``. A loaded runner stretches each delta
-by a different amount, so the order between them measures the runner too. A
-second delta is a non-literal, but it moves with load. The budget exemption
-above does not reach it. The arm follows deltas that ``append`` collects into
-a list, or into a list that a dict holds (``taken[which].append(...)``).
-It reads that list through ``min``, ``max``, ``sum``, the ``statistics``
-averages, ``sorted`` and a subscript. It also follows a name
-that ``+=`` adds deltas to. A bare clock reading is a point in time, not a
-delta, so ``assert first_seen < second_seen`` stays legal: it asserts an
-order of events. An interval that is nested inside a second one is shorter
-by construction; opt that assert out with a reason. The JavaScript/TypeScript
-arm does not compare two deltas yet.
+The Python arm also flags an assert that compares two deltas, such as
+``assert min(fast) < 1.6 * min(slow)``. It follows deltas collected through
+``append`` and ``+=``, and read through ``min``, ``max``, ``sum``,
+``statistics``, ``sorted`` or a subscript. A bare reading is a point in time,
+so ``assert first_seen < second_seen`` is legal.
 
-Both halves — Python (stdlib ``ast``) and JavaScript/TypeScript (``_cts_js_ast``,
-tree-sitter) — read the real grammar, never text: a clock mention inside a
-string or a comment is not a reading, and an opt-out spelled inside one must
-not disarm the check that reads it.
-
-A repo-specific helper that multiplies a hard-coded bound for a slow runner
-leg (``scale_timeout(20)``) is still a hard-coded bound — name it with
-``--scaler NAME`` (repeatable) so its result counts as a numeric literal too.
-None is assumed by default.
-
-Exempt with a same-line or preceding-line ``# allow-wall-clock: <reason>``
-(``//`` in JavaScript/TypeScript). Reason required.
-
-Invoked by pre-commit with the staged test files, Python or JavaScript/TypeScript.
+Both arms read the grammar. Name a helper that scales a fixed bound with
+``--scaler NAME`` (repeatable). Opt out with ``# allow-wall-clock: <reason>``
+(``//`` in JavaScript) on the line or the line above.
 """
 
 import argparse
@@ -123,17 +96,8 @@ _ReturnMap = dict[str, frozenset[int | None]]
 
 @dataclass
 class _ClockBindings:
-    """The clock-derived names one scope binds.
-
-    ``clocked`` holds every name whose value reads a clock, a point in time
-    included: `start` must be known before `time.monotonic() - start` reads as
-    a delta. ``durations`` holds only the names bound to a delta. ``series``
-    holds the names of lists that collect deltas, such as `fast` after
-    `fast.append(time.monotonic() - t0)`. ``series_maps`` holds the names of
-    containers whose every item may be such a list, such as `taken` after
-    `taken[which].append(time.perf_counter() - started)`: a computed key can
-    reach any item. ``series_items`` holds `(name, key)` for an item filled
-    under a constant key, so `m["elapsed"]` taints only that one item."""
+    """The clock-derived names one scope binds. The fields hold clock readers,
+    deltas, lists of deltas, containers of such lists, and constant-key items."""
 
     clocked: set[str] = field(default_factory=set)
     durations: set[str] = field(default_factory=set)
@@ -243,10 +207,8 @@ def _may_hold_duration(
     value: ast.AST, bindings: _ClockBindings, returns: _ReturnMap
 ) -> bool:
     """A cheap, iterative test that VALUE reads a clock, a clock-derived name,
-    or a duration-returning helper. Every exact test below recurses, so a
-    value that fails this one never reaches them: a 1100-part string
-    concatenation would raise RecursionError, and a 400-term subtraction
-    would take seconds."""
+    or a duration-returning helper. It keeps a long value from the recursive
+    tests below."""
     known = (
         bindings.clocked
         | bindings.durations
@@ -283,12 +245,8 @@ def _aug_makes_duration(
 def _clock_bindings(
     scope: ast.AST, inherited: _ClockBindings, returns: _ReturnMap
 ) -> _ClockBindings:
-    """The clock-derived names SCOPE binds. Walked in source order and grown
-    as it goes, so `elapsed = time.monotonic() - start` is recognised once
-    `start` is known to be a reading. Resolved PER FUNCTION, seeded by the
-    module-level bindings — a one-letter name like `r` is reused by nearly
-    every test in a module, and a module-wide set would let one function's
-    duration make every other function's same-named local a duration too."""
+    """The clock-derived names SCOPE binds, in source order, seeded by
+    INHERITED. Each function gets its own set."""
     bindings = inherited.copy()
     for node in _source_order(scope):
         # What the screen reads: an append's argument, an assignment's value,
@@ -329,9 +287,7 @@ def _clock_bindings(
 
 
 def _own_returns(func: ast.AST) -> list[ast.Return]:
-    """The `return` statements FUNC itself runs, skipping a nested def's — a
-    closure returning its own duration must not make its enclosing function a
-    duration-returning helper too."""
+    """The `return` statements FUNC itself runs, without a nested def's."""
     found: list[ast.Return] = []
     stack = list(ast.iter_child_nodes(func))
     while stack:
@@ -382,9 +338,8 @@ def _duration_returns(tree: ast.Module) -> _ReturnMap:
 
 
 def _is_series(node: ast.expr, bindings: _ClockBindings, returns: _ReturnMap) -> bool:
-    """True when NODE is a collection of durations: a name that `append`
-    filled, an item of a container whose items `append` filled, a slice or
-    `sorted()` of one, or a list or generator whose elements are durations."""
+    """True when NODE is a collection of durations, as `append` filled it, or a
+    slice, `sorted()`, list or generator of durations."""
     if isinstance(node, ast.Name):
         return node.id in bindings.series
     if isinstance(node, ast.Subscript):
@@ -416,10 +371,7 @@ def _is_series(node: ast.expr, bindings: _ClockBindings, returns: _ReturnMap) ->
 
 
 def _is_duration(node: ast.expr, bindings: _ClockBindings, returns: _ReturnMap) -> bool:
-    """True when NODE is a wall-clock DURATION rather than a point in time. A
-    bare reading is NOT a duration: `time.monotonic() < deadline` is a poll,
-    which this check steers toward rather than away from, and `first_seen <
-    second_seen` orders two events."""
+    """True when NODE is a wall-clock DURATION rather than a point in time."""
     if isinstance(node, ast.Name):
         return node.id in bindings.durations
     if isinstance(node, ast.BinOp):
@@ -456,8 +408,7 @@ def _is_duration(node: ast.expr, bindings: _ClockBindings, returns: _ReturnMap) 
 
 def _is_number(node: ast.expr, scalers: frozenset[str]) -> bool:
     """True when NODE is a numeric literal, a negated one, or a SCALERS call
-    over one — a repo's `scale_timeout(20)` multiplies a hard-coded bound for
-    a slower runner leg, and the product is as hard-coded as its argument."""
+    over one."""
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
         return _is_number(node.operand, scalers)
     if isinstance(node, ast.Call) and _callee_name(node.func) in scalers:
@@ -585,11 +536,8 @@ _JS_SCOPE_TYPES = frozenset(
 
 
 def _js_scope_body(scope):
-    """Every descendant of SCOPE (exclusive), pre-order, stopping at — but
-    still yielding — a nested function's own boundary node rather than
-    descending into it. This is what keeps one function's locals from
-    leaking into a SIBLING function: each scope's own declarators and
-    assert calls are read from here, never from a nested or enclosing one."""
+    """Every descendant of SCOPE (exclusive), pre-order. A nested function's
+    node is yielded, but the walk does not enter it."""
     found = []
     for child in scope.children:
         found.append(child)
@@ -615,13 +563,8 @@ def _js_names_in(scope, inherited: frozenset[str]) -> set[str]:
 
 
 def _js_scopes(root) -> list[tuple[object, frozenset[str]]]:
-    """Each function's own subtree paired with the clock-derived names it
-    inherits from top-level bindings, plus the program itself for asserts
-    written outside any function — the JS analogue of the Python arm's
-    `_scopes`, so a one-letter name in one test does not make a same-named
-    local in an unrelated test a duration too. Every entry is seeded by the
-    SAME top-level names, matching the Python arm, which inherits only
-    module-level bindings and never an enclosing function's locals."""
+    """Each function's own subtree, and the program, paired with the
+    clock-derived names of the top level, as in the Python `_scopes`."""
     inherited = frozenset(_js_names_in(root, frozenset()))
     scopes: list[tuple[object, frozenset[str]]] = [(root, inherited)]
     for func in iter_nodes(root, *_JS_SCOPE_TYPES):
@@ -690,9 +633,7 @@ def _js_offends(node, names: set[str]) -> bool:
 
 def _js_violations(source: str, path: str) -> list[int]:
     """1-based lines in SOURCE of every unexempted wall-clock assertion in one
-    JavaScript/TypeScript test file. A hit is a comparison inside a call
-    whose callee names `assert` — a bounded poll's own comparison
-    (`if (Date.now() - start > timeoutMs)`) reaches no assert call."""
+    JavaScript/TypeScript test file, inside a call that names `assert`."""
     root = parse(source, path)
     physical = source_lines(source, path)
     said = js_comments(source, path)

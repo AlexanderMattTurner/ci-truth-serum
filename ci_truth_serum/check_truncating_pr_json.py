@@ -1,35 +1,19 @@
 #!/usr/bin/env python3
 """Refuse a `gh pr view`/`gh pr list` call that reads a TRUNCATING `--json` field.
 
-`gh`'s `--json` flag builds a GraphQL query whose connection fields are asked
-for as `<field>(first: 100)` — no cursor, no `pageInfo`. Past 100 entries GitHub
-returns 100 and `gh` exits 0 with a well-formed, silently short list.
+`gh` asks for a `--json` connection field as `<field>(first: 100)`, with no
+cursor. Past 100 entries, `gh` exits 0 with a short list.
 
 SECURITY/CORRECTNESS INVARIANT: this refusal is what stops a consumer
 re-introducing a read that is silently short.
 
-RULE: fires on a `gh pr view`/`gh pr list` command whose `--json` value names a
-field in the truncating set — built in: `files`, `commits`, `comments`,
-`reviews`; extend it with `--field NAME`, repeatable, for a connection this
-pack does not know about. A `--json` whose value is an expansion (`--json
-"$fields"`) is NOT flagged — the field set is unknowable here. A wrapper in
-front (`retry_stdout gh pr view …`) does not change what is read.
+The check fires when a literal `--json` value names `files`, `commits`,
+`comments`, `reviews`, or a `--field NAME` (repeatable). It skips an expansion
+(`--json "$fields"`). It reads shell files, a workflow's `run:` blocks, and a
+Python `subprocess.run` argv list or `shell=True` string.
 
-THREE SURFACES: shell text; a workflow's inline `run:` blocks (scanned as
-shell, reported at the step's line); and Python — a literal
-`subprocess.run(["gh", "pr", "view", …])` argv, or the same call written as
-ONE `shell=True` command-line string, which the shell grammar reads the same
-way it reads a `.sh` file. A non-literal `--json` value (a variable, an
-f-string) is unknown in Python too, never guessed at.
-
-A site that must keep a truncating read opts out with `# truncating-pr-json-ok:
-<reason>` on the command's own line span (or call's own line, in Python), or
-the line above it.
-
-This check reads whatever shell and Python files its caller passes on argv —
-scope it with a `files:` regex in the consumer's `.pre-commit-config.yaml`. A
-`.github/{workflows,actions}` YAML path among them has each inline `run:`
-block scanned instead, reported at the step's line.
+Opt out with `# truncating-pr-json-ok: <reason>` on the command's lines or the
+line above.
 """
 
 import argparse
@@ -68,16 +52,12 @@ from _cts_comments import py_comments, shell_comments  # noqa: E402,I001  # pyli
 
 OPT_OUT = "truncating-pr-json-ok"
 
-# Connection fields `gh` asks for as `<field>(first: 100)` with no natural
-# bound. `labels`/`assignees` are absent — a repository defines ~40 labels, so
-# neither can reach 100.
+# Connection fields with no natural bound below 100.
 _TRUNCATING = frozenset({"files", "commits", "comments", "reviews"})
 
 
 def _requested_fields(words: list[str]) -> set[str]:
-    """The field names a literal `--json` asks for, across both spellings. An
-    expansion (`--json "$fields"`) contributes nothing — its value is decided
-    at run time, so the honest answer is that this check does not know."""
+    """The field names a literal `--json` asks for, across both spellings."""
     fields: set[str] = set()
     for i, word in enumerate(words):
         if word.startswith("--json="):
@@ -95,19 +75,15 @@ def _requested_fields(words: list[str]) -> set[str]:
 
 def _truncating_read(words: list[str], truncating: frozenset[str]) -> bool:
     """True when WORDS spell a `gh pr view`/`gh pr list` call asking for a
-    field TRUNCATING names. Presence-based, not adjacency-based: a wrapper
-    (`retry_stdout gh pr view …`) does not change what is read."""
+    field TRUNCATING names. A wrapper in front does not matter."""
     if "gh" not in words or "pr" not in words or not ({"view", "list"} & set(words)):
         return False
     return bool(_requested_fields(words) & truncating)
 
 
 def _shell_hits(text: str, truncating: frozenset[str]) -> dict[int, int]:
-    """{command start line: end line} for every `gh pr view`/`gh pr list`
-    truncating read the bash grammar finds in TEXT, before the opt-out is
-    applied. One entry per START, carrying the WIDEST span that starts there —
-    two calls can begin on the same row, and the wider span gives the
-    annotation lookup every physical line the reader would put it on."""
+    """{command start line: widest end line} for every truncating read the
+    bash grammar finds in TEXT, before the opt-out applies."""
     widest: dict[int, int] = {}
     root = parse(text)
     for command in iter_nodes(root, "command"):
@@ -122,14 +98,8 @@ def _shell_hits(text: str, truncating: frozenset[str]) -> dict[int, int]:
 
 
 def violations(text: str, *, truncating: frozenset[str] = _TRUNCATING) -> list[int]:
-    """1-based line numbers of `gh pr view`/`gh pr list` calls reading a
-    connection field TRUNCATING names, absent a `# truncating-pr-json-ok:`
-    annotation.
-
-    Detection walks the bash grammar, so a `\\`-continued call is ONE node
-    (reported at its first line), a call written in a comment is a `comment`
-    node, and one written inside a message string or a heredoc body is that
-    string or body rather than a command."""
+    """1-based line numbers of `gh pr view`/`gh pr list` calls in shell TEXT
+    reading a connection field TRUNCATING names, without an opt-out."""
     raw = source_lines(text)
     said = shell_comments(text)
     return [
@@ -160,10 +130,8 @@ def _argv_arg(call: ast.Call) -> "ast.expr | None":
 
 
 def _argv_words(call: ast.Call) -> "list[str | None] | None":
-    """One entry per argv element a `subprocess.run` call passes — the string a
-    literal wrote, `None` where the source wrote something else (a variable, an
-    f-string, a splat). `None` overall when the call passes no positional or
-    `args=` list/tuple literal at all."""
+    """Each argv element a `subprocess.run` call passes, or `None` where it is
+    not a string literal. `None` overall without a list or tuple literal."""
     argv = _argv_arg(call)
     if not isinstance(argv, (ast.List, ast.Tuple)):
         return None
@@ -176,10 +144,7 @@ def _argv_words(call: ast.Call) -> "list[str | None] | None":
 
 
 def _shell_string_truncating_read(call: ast.Call, truncating: frozenset[str]) -> bool:
-    """True when CALL is a `subprocess.run("gh pr view --json files",
-    shell=True)` — a whole command line written as ONE string literal. The
-    shell scanner reads that literal, so the same grammar judges it here as
-    judges a `.sh` file."""
+    """True when CALL passes one string literal that the shell scanner flags."""
     argv = _argv_arg(call)
     if not isinstance(argv, ast.Constant) or not isinstance(argv.value, str):
         return False
@@ -190,8 +155,7 @@ def _python_truncating_read(
     words: "list[str | None]", truncating: frozenset[str]
 ) -> bool:
     """True when WORDS is a `gh pr view`/`gh pr list` argv asking for a literal
-    `--json` field TRUNCATING names. Mirrors `_truncating_read`: a non-literal
-    field value (`None`) is read as unknown, never as clean."""
+    `--json` field TRUNCATING names."""
     if words[:1] != ["gh"] or "pr" not in words or not ({"view", "list"} & set(words)):
         return False
     for i, word in enumerate(words):
@@ -229,9 +193,8 @@ def _python_hits(
 def python_violations(
     source: str, *, truncating: frozenset[str] = _TRUNCATING
 ) -> list[int]:
-    """1-based line numbers of a `subprocess.run(["gh", "pr", …])` call (or the
-    same call written as a `shell=True` command-line string) reading a
-    truncating `--json` field, absent a `# truncating-pr-json-ok:` annotation."""
+    """1-based line numbers of each `subprocess.run` call in SOURCE that reads a
+    truncating `--json` field, without an opt-out."""
     physical = py_lines(source)
     said = py_comments(source)
     hits: list[int] = []

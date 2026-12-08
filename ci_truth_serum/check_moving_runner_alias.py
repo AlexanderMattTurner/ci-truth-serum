@@ -3,24 +3,16 @@
 
 `ubuntu-latest`, `macos-latest` and `windows-latest` are aliases. GitHub points
 each one at a new OS image about every two years, and no commit records the
-move. In 2026 `ubuntu-latest` moved from Ubuntu 24.04 to 26.04, and one merge
-queue stayed red until each workflow named `ubuntu-24.04`. Name the release, so
-a commit moves it and the diff shows why CI changed.
+move. Name the release, so a commit moves it and the diff shows why CI changed.
 
-The check reads every workflow and composite action as YAML, and flags each
-scalar VALUE whose decoded text names an alias. That finds the label in every
-place that picks a runner: `runs-on:` in any form, a matrix entry, a `${{ }}`
-fallback, an input default, or an `env:` value. It skips mapping keys, YAML
-comments, and the `description:` text of the action or of an input, output or
-secret. The larger-runner forms (`ubuntu-latest-4-cores`) move with their
-alias, so they count too. A vendor label that holds an alias inside a longer
-name (`acme-ubuntu-latest`) does not.
+The check flags each YAML scalar VALUE that names an alias, in every workflow
+and composite action. It skips mapping keys, comments, and `description:` text.
+The larger-runner forms (`ubuntu-latest-4-cores`) count too. A vendor label
+such as `acme-ubuntu-latest` does not.
 
-A finding lands on the line where its scalar starts. Opt out with
-`# allow-moving-runner-alias: <reason>` on that line or in the comment block
-above it. The reason is required.
-
-Globs every workflow and composite action; the passed file list is ignored.
+Opt out with `# allow-moving-runner-alias: <reason>` on the line where the
+scalar starts, or in the comment block above it. The check ignores the passed
+file list.
 """
 
 import re
@@ -49,15 +41,14 @@ ALIAS = re.compile(
     re.IGNORECASE,
 )
 
-# The maps whose entries each carry a `description:` that GitHub shows as text.
+# The maps whose entries each carry a display-text `description:`.
 _DESCRIBED = frozenset({"inputs", "outputs", "secrets"})
 
 
 def _is_prose(path: tuple[str, ...], key: str) -> bool:
     """True when KEY under PATH (the keys from the root) holds display text:
     the action's `description`, `inputs.<id>.description`, or
-    `on.<event>.inputs.<id>.description`. A key of that name anywhere else,
-    such as a matrix axis, is data."""
+    `on.<event>.inputs.<id>.description`. A matrix axis of that name is data."""
     if key != "description":
         return False
     if len(path) == 2:

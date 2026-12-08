@@ -1,27 +1,20 @@
 #!/usr/bin/env python3
 """Ban a new hand-rolled attempt-and-sleep loop.
 
-The defect is a loop with an ATTEMPT BUDGET that sleeps between attempts: it
-steps a counter and compares it (or spells the budget out as `for attempt in
-1 2 3`), and its own body runs `sleep`. Three structural facts separate it
-from a live non-retry loop:
+The check flags a loop with an ATTEMPT BUDGET that sleeps between attempts. All
+three of these hold:
 
-  * The `sleep` is a COMMAND THIS LOOP RUNS, not one in a comment, an inert
-    heredoc, a nested loop, or a function defined in the body.
-  * The loop is COUNTER-BOUND. One repeating until the world changes — a stop
-    file, a dead process, an answering port — has no attempt budget, and nor
-    has a stepped frame index nobody compares.
-  * The loop does not COMPARE A CLOCK (`SECONDS`, `EPOCHSECONDS`,
-    `EPOCHREALTIME`): that is a deadline loop, whose worst case survives a
-    slow machine a fixed attempt count would cut short.
+  - The loop itself runs `sleep`. A comment, a heredoc, a nested loop or a
+    function in the body does not count.
+  - A counter bounds the loop: it steps and compares a variable, or it reads
+    a fixed list such as `for attempt in 1 2 3`.
+  - The loop compares no clock (`SECONDS`, `EPOCHSECONDS`, `EPOCHREALTIME`).
+    A deadline survives a slow machine.
 
-Configure the repo's one retry primitive with `--retry-helper TEXT` (used only
-in the failure message) and the names of loop-body calls that already
-delegate to it with a repeatable `--wrapper NAME`. A loop that must stay
-hand-rolled opts out with `# retry-loop-ok: <reason>` (a reason is required)
-on its own `for`/`while`/`until` line, or in the comment block above it.
-
-KNOWN BLIND SPOT: the pause must be `sleep` itself.
+`--retry-helper TEXT` names the repo's retry primitive in the message.
+`--wrapper NAME` (repeatable) names a call that already delegates to it. Opt out
+with `# retry-loop-ok: <reason>` on the loop's own line or in the comment block
+above it. The pause must be `sleep` itself.
 """
 
 import argparse
@@ -63,22 +56,16 @@ _ARITHMETIC = frozenset(
     }
 )
 
-# Arithmetic that COUNTS (`i++`, `i += 1`); a plain `i = i + 1` is read below,
-# separately, by looking for the target name on both sides.
+# Arithmetic that COUNTS (`i++`, `i += 1`).
 _STEP_OPERATORS = frozenset({"++", "--", "+=", "-="})
 
-# The operators that COMPARE, deciding when a loop ends; a name under `=`/`+`
-# is only being computed.
+# The operators that COMPARE, deciding when a loop ends.
 _COMPARISONS = frozenset({"<", "<=", ">", ">=", "==", "!="})
 
-# Bash's own wall clocks. A loop that COMPARES one of these is bounded by
-# TIME, so its worst case survives a slow machine a fixed attempt count would
-# cut short. Comparing, not merely mentioning: a status line reading
-# `${SECONDS}` decides nothing about when the loop ends.
+# Bash's own wall clocks. Only a COMPARISON of one bounds the loop by time.
 _CLOCKS = frozenset({"SECONDS", "EPOCHSECONDS", "EPOCHREALTIME"})
 
-# Command words that do not bound the command that follows them — a real
-# bound is a wrapper (a retry helper, a timeout) standing in front of one.
+# Command words that run the next word as the program.
 _TRANSPARENT_PREFIXES = frozenset(
     {"time", "command", "builtin", "nohup", "sudo", "exec"}
 )
@@ -97,9 +84,7 @@ def _own_nodes(body: Node) -> Iterator[Node]:
 
 
 def _is_arithmetic_chain(node: Node) -> bool:
-    """True when NODE is part of a `(( … ))` chain rather than a `[[ … ]]`
-    test — `[[ … ]]` spells its comparisons `-lt`/`-le` where arithmetic
-    spells `<`/`<=`."""
+    """True when NODE is part of a `(( … ))` chain, not a `[[ … ]]` test."""
     parent = node.parent
     while parent is not None and parent.type in _ARITHMETIC:
         parent = parent.parent
@@ -114,10 +99,8 @@ def _is_arithmetic_operand(node: Node) -> bool:
 
 
 def _variable_name(node: Node) -> str:
-    """The name NODE refers to, or `""` when it names nothing: a plain
-    `variable_name`; an arithmetic word (the `tries` of `((i < tries))` is a
-    `word` node, not a `variable_name`); or an expansion giving up its
-    `variable_name` child (`${tries:-30}` -> `tries`)."""
+    """The name NODE refers to, or `""`. An arithmetic `word` counts, and so
+    does an expansion's `variable_name` child (`${tries:-30}` -> `tries`)."""
     if node.type == "variable_name":
         return node_text(node)
     if node.type == "word":
@@ -163,12 +146,9 @@ def _compares(node: Node) -> bool:
 
 
 def _tested_names(roots: list[Node]) -> set[str]:
-    """The variables the conditions under ROOTS read to decide when a loop
-    ENDS. Inside `(( … ))` only a COMPARISON counts: `((n >= max))` bounds the
-    loop, while `((waited = SECONDS - start))` merely computes, and taking
-    every name there would buy the deadline exemption for a real retry that
-    only ever PRINTS the clock. Everything else — a `[[ … ]]` test, a
-    header's word list — is the condition entire."""
+    """The variables the conditions under ROOTS read to decide when a loop ENDS.
+    Inside `(( … ))` only a COMPARISON counts, so `((waited = SECONDS - start))`
+    buys no deadline exemption."""
     names: set[str] = set()
 
     def visit(node: Node) -> None:
@@ -195,11 +175,8 @@ def _substitutes_seq(node: Node) -> bool:
 
 
 def _iterates_a_budget(node: Node) -> bool:
-    """True for a `for` whose word list is itself a fixed count, with no
-    variable to step: `for x in 1 2 3`, `for x in {1..5}`, `for x in $(seq 1
-    5)`. `brace_expression` is only ever the `{N..M}` range form — the
-    grammar spells `{a,b}` a `concatenation` — so the node type alone proves
-    it is numeric."""
+    """True for a `for` whose word list is a fixed count: `1 2 3`, `{1..5}` or
+    `$(seq 1 5)`. The grammar spells `{a,b}` as a `concatenation`."""
     if node.type != "for_statement":
         return False
     words = [
@@ -217,9 +194,7 @@ def _iterates_a_budget(node: Node) -> bool:
 @dataclass(frozen=True)
 class Loop:
     """One `while`/`until`/`for` statement. `own_commands` covers only what
-    this loop runs DIRECTLY, so a nested loop's `sleep` is not this one's.
-    `compared_variables` is every variable the loop TESTS. `counter_bound` is
-    true when the loop runs a fixed number of times."""
+    this loop runs DIRECTLY, and `compared_variables` is what it TESTS."""
 
     line: int
     end_line: int
@@ -234,11 +209,7 @@ def _build_loop(node: Node) -> Loop:
         raise ValueError(f"loop node with no do_group: {node_text(node)!r}")
     header = [c for c in node.children if c is not body]
     owned = list(_own_nodes(body))
-    # A stepped variable counts only where something also compares it — a
-    # step nobody compares bounds nothing (a spinner-frame `i` steps
-    # forever). A comparison lives either in the header (`while ((i <
-    # steps))`) or in a test the body runs (the `((attempt >= max))` a
-    # `while true` loop puts inside itself).
+    # A stepped variable counts only where the header or a body test compares it.
     tested = _tested_names(
         header
         + [c for c in owned if c.type == "test_command" or is_arithmetic_command(c)]
@@ -270,8 +241,7 @@ def _effective_first_word(node: Node) -> str:
 
 
 def _delegates(own_commands: tuple[Node, ...], wrappers: frozenset[str]) -> bool:
-    """True when a call to one of WRAPPERS appears anywhere in a command this
-    loop runs directly — the loop already hands its retrying to that helper."""
+    """True when a command this loop runs directly calls one of WRAPPERS."""
     return bool(wrappers) and any(
         wrappers & set(command_words(node)) for node in own_commands
     )
