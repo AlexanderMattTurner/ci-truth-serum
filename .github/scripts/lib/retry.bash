@@ -3,22 +3,16 @@
 # Contract: sourced into strict-mode (set -euo pipefail) callers; do not re-set shell options.
 
 # retry_cmd MAX INITIAL_DELAY COMMAND...
-# Retries COMMAND up to MAX (>= 1) times; sleeps INITIAL_DELAY seconds before the second
-# attempt, doubling each time. Prints a one-line progress note to stderr before
-# each retry. Returns 0 on the first success, 1 after all MAX attempts fail; the
-# caller is responsible for the final error message and any fallback.
-# MAX and INITIAL_DELAY must be integers: the backoff doubles the delay with
-# integer arithmetic (`$(( ))`), so a non-integer (e.g. 0.5) is a syntax error
-# that aborts a set -e caller — reject it loudly at entry instead.
+# Runs COMMAND up to MAX (>= 1) times; the delay starts at INITIAL_DELAY and doubles.
+# Returns 0 on the first success, 1 if all fail; the caller writes the final error.
+# Both numbers must be integers, or the `$(( ))` arithmetic aborts a set -e caller.
 retry_cmd() {
   local max="$1" delay="$2" attempt=1
   [[ "$max" =~ ^[0-9]+$ ]] || {
     printf 'retry_cmd: MAX must be a non-negative integer, got %q\n' "$max" >&2
     return 2
   }
-  # MAX=0 would skip the loop entirely and report "all retries failed" without
-  # ever running COMMAND — a silent no-op the caller misreads as a real failure.
-  # Require at least one attempt so the command always runs.
+  # MAX=0 would return 1 and never run COMMAND.
   [[ "$max" =~ ^[1-9][0-9]*$ ]] || {
     printf 'retry_cmd: MAX must be at least 1, got %q\n' "$max" >&2
     return 2

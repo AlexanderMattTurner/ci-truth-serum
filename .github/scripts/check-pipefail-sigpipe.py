@@ -69,8 +69,8 @@ def _literal(node: Node) -> str | None:
 def _command_words(node: Node) -> list[str | None] | None:
     """``[name, *args]`` for a ``command`` node, unwrapping wrapper prefixes.
 
-    Returns None when the stage is not a plain command or its name is built
-    from an expansion — in both cases the lint cannot tell what will run.
+    Returns None when the stage is not a plain command or an expansion builds
+    its name. In both cases the lint cannot tell what will run.
     """
     if node.type != "command":
         return None
@@ -91,8 +91,8 @@ def _command_words(node: Node) -> list[str | None] | None:
 def _has_stdin_redirect(stage: Node, pipeline: Node) -> bool:
     """True when this stage reads a file/heredoc instead of the pipe.
 
-    A redirect written after the last stage (``a | head -5 < f``) parses as a
-    ``redirected_statement`` around the whole pipeline but binds to that last
+    A redirect after the last stage (``a | head -5 < f``) parses as a
+    ``redirected_statement`` around the whole pipeline. It binds to that last
     stage, so the wrapper's redirects count for it.
     """
     nodes = [stage]
@@ -143,10 +143,9 @@ def enables_pipefail(root: Node) -> bool:
 def _head_exits_early(args: list[str | None]) -> bool:
     """True when this ``head`` stops mid-stream and closes the pipe.
 
-    False for the two forms that do not: a negative count (``-n -5`` prints all
-    but the last 5, so it must read to EOF) and an invocation with a file
-    operand (it reads that file, never the pipe). An argument the lint cannot
-    resolve also returns False — silence beats a guess.
+    False for two forms. A negative count (``-n -5``) reads to EOF. A file
+    operand makes ``head`` read that file, never the pipe. An argument the lint
+    cannot resolve also returns False: silence beats a guess.
     """
     want_count = False
     for i, arg in enumerate(args):
@@ -318,10 +317,9 @@ def early_exit_reason(words: list[str | None]) -> str | None:
 
 # --- sed script scanning -----------------------------------------------------
 #
-# A `q` is only a quit command at a command position. Walking sed's own grammar
-# (address, then command, then that command's operands) is what keeps a `q`
-# inside an `s///` replacement, a regex address, or a label from being read as
-# one — text search cannot tell those apart.
+# A `q` is a quit command only at a command position. The walk follows sed's
+# grammar: address, then command, then its operands. So a `q` inside an `s///`
+# replacement, a regex address, or a label is not read as a quit.
 
 
 def _skip_to_delim(script: str, i: int, delim: str, brackets: bool) -> int:

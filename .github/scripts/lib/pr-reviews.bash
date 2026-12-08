@@ -1,26 +1,15 @@
 # shellcheck shell=bash
 # Contract: sourced into strict-mode (set -euo pipefail) callers; do not re-set shell options.
 #
-# The GraphQL review read behind the merge gate: the document plus the reviewer
-# filter that answer "what has the automated reviewer posted on this PR?". Kept in
-# a lib rather than inline so the pagination cannot be dropped — a
-# `reviews(first: 100)` with no cursor returns the OLDEST 100 reviews and reports
-# a stale state as the live one.
-#
-# Consumers: approve-if-reviewer-hold-clear.sh and detect-reviewer-body-hold.sh
-# run REVIEWS_QUERY with their own jq: each needs the reviewer's latest review
-# state, including a body-less one.
+# The paginated GraphQL read of the automated reviewer's reviews on a PR, for the merge
+# gate. Each consumer runs REVIEWS_QUERY with its own jq to find the latest review state.
 
-# The reviewer predicate: sourced here rather than assumed, so a consumer gets
-# REVIEWER_JQ by sourcing this file alone. It is idempotent under a second source.
+# A consumer gets REVIEWER_JQ from this file alone. A second source is safe.
 # shellcheck source=.github/scripts/lib/reviewer-identity.bash
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/reviewer-identity.bash"
 
-# $endCursor + pageInfo are what make `gh api graphql --paginate` able to walk:
-# gh feeds the previous page's endCursor back in and stops on hasNextPage=false.
-# Drop either and gh has no cursor to advance, so it returns page one forever —
-# and page one of `reviews` is the OLDEST page, so an unpaginated query on a
-# long-lived PR reports a superseded review as the current state.
+# `--paginate` needs $endCursor and pageInfo. Without them gh returns only page one, which
+# holds the OLDEST reviews, so a long-lived PR reports a superseded review as current.
 # shellcheck disable=SC2034 # read by the scripts that source this file, never here
 REVIEWS_QUERY=$(
   cat <<'GRAPHQL'

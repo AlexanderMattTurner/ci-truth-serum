@@ -1,15 +1,11 @@
-// Filter untrusted PR text through the agent-input-sanitizer before it reaches
-// the review agent. Reads UTF-8 on stdin, writes the sanitized text on stdout,
-// and writes a human-readable report of everything it neutralized on stderr
-// (empty when the input was clean).
+// Filter untrusted PR text through agent-input-sanitizer before the review agent reads it.
+// Stdin: UTF-8 text. Stdout: the sanitized text. Stderr: a report of each item that it
+// neutralized (empty for clean input).
 //
-// Layer 1 only (`html: false`): strips payload-capable invisible/format (Cf)
-// characters and ANSI/SGR escapes and normalizes lone UTF-16 surrogates — the
-// injection vectors — while leaving the visible bytes untouched, so the diff
-// stays byte-faithful and reviewable. Running the HTML layer would splice out
-// legitimate HTML/markdown in the changed files and corrupt the review, so the
-// exfil-URL scan is run separately and NON-destructively: suspicious URLs are
-// reported, never removed.
+// Layer 1 only (`html: false`): it strips invisible format (Cf) characters and ANSI/SGR
+// escapes, and it normalizes lone UTF-16 surrogates. The visible bytes stay, so the diff
+// stays reviewable. The HTML layer would remove real HTML or markdown from the changed
+// files. So the exfil-URL scan runs separately and only REPORTS suspicious URLs.
 //
 // Usage: node sanitize-pr-input.mjs < raw.txt > cleaned.txt 2> report.txt
 import { sanitize } from "agent-input-sanitizer";

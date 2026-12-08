@@ -8,10 +8,9 @@ set -euo pipefail
 script=.github/scripts/release-prep.sh
 
 # stage_trusted REPO_PATH ENV_VAR — copy the base branch's REPO_PATH into
-# $RUNNER_TEMP and point ENV_VAR at it, so this privileged job runs the trusted
-# copy instead of the PR-controlled checkout. When the base branch has no copy —
-# the bootstrap case for the very PR that adds the file — ENV_VAR is left unset
-# and release-prep.sh falls back to its in-tree path.
+# $RUNNER_TEMP and point ENV_VAR at it. This privileged job then runs the trusted
+# copy, not the PR's checkout. If the base branch has no copy (the PR that adds
+# the file), ENV_VAR stays unset and release-prep.sh uses its in-tree path.
 stage_trusted() {
   local repo_path="$1" env_var="$2" staged
   staged="${RUNNER_TEMP}/${repo_path##*/}"

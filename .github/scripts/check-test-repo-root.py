@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
 """Lint: no depth-based repo-root derivation in test files.
 
-Flags any expression rooted at ``Path(__file__)`` that walks upward more than
-one level — a ``.parents[...]`` subscript, or two-plus chained ``.parent``
-attributes — because the depth silently goes stale when a test file moves.
-Tests must import ``REPO_ROOT`` from ``tests/_helpers.py`` (which asks git via
-``rev-parse --show-toplevel``) instead. A single ``.parent`` (anchoring a
-subprocess cwd at the file's own directory) is fine and not flagged.
-
-Uses the real Python parser (ast), so string contents, comments, and
-formatting variations can't produce false positives.
+Flags an expression rooted at ``Path(__file__)`` that walks up more than one
+level: a ``.parents[...]`` subscript, or two or more chained ``.parent``. The
+depth goes stale when a test file moves. Import ``REPO_ROOT`` from
+``tests/_helpers.py`` instead; it asks ``git rev-parse --show-toplevel``. A
+single ``.parent`` (the file's own directory) is not flagged. The check parses
+with ``ast``, so strings and comments cause no false positives.
 
 Usage: check-test-repo-root.py <file.py> [<file.py>...]   (exit 1 on hits)
 """
@@ -31,8 +28,8 @@ def _is_path_file_call(node: ast.AST) -> bool:
 
 
 def _rooted_at_path_file(node: ast.AST, parent_hops: int) -> bool:
-    """Walk down a ``.parent``/``.parents[...]``/method-call chain; True when
-    the base is ``Path(__file__)`` and the chain walks up 2+ levels."""
+    """True when a ``.parent``/``.parents[...]`` chain from ``Path(__file__)``
+    walks up 2+ levels."""
     if isinstance(node, ast.Subscript):
         value = node.value
         if isinstance(value, ast.Attribute) and value.attr == "parents":
@@ -48,8 +45,7 @@ def _rooted_at_path_file(node: ast.AST, parent_hops: int) -> bool:
 
 
 def _base_is_path_file(node: ast.AST) -> bool:
-    """Strip interleaved no-arg method calls (``.resolve()``, ``.absolute()``)
-    and ``.parent`` hops down to the chain's base; True if it is
+    """True if the chain's base, past method calls and ``.parent`` hops, is
     ``Path(__file__)``."""
     while True:
         if _is_path_file_call(node):

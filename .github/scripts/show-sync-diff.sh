@@ -2,10 +2,10 @@
 # Show the diff produced by template-sync.sh in dry-run mode.
 #
 # Inputs (env):
-#   HAS_CONFLICTS    "true" if there are unresolved conflicts
-#   HAS_DELETIONS    "true" if there are template-deleted files
-#   CONFLICT_FILES   Space-separated list of conflict file paths
-#   DELETED_FILES    Space-separated list of deleted file paths
+#   HAS_CONFLICTS    "true" if there are unresolved conflicts.
+#   HAS_DELETIONS    "true" if there are template-deleted files.
+#   CONFLICT_FILES   Space-separated list of conflict file paths.
+#   DELETED_FILES    Space-separated list of deleted file paths.
 
 set -euo pipefail
 

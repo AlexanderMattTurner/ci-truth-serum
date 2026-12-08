@@ -1,5 +1,5 @@
 {
-  "comment": "PROBLEM CLASS \u2014 a name that two LANGUAGES must spell identically. A label or commit-status context written by a bash script and read by a JS or Python one is a string literal in each, and a rename that updates one spelling leaves the other silently looking for something nobody writes: no error, just a guard that never fires. Every consumer reads the name from here instead. shared-names.bash is the bash reader; JSON.parse this file directly from JS or Python.",
+  "comment": "PROBLEM CLASS \u2014 a name that two LANGUAGES must spell identically, such as a label or a commit-status context that bash writes and JS or Python reads. If a rename changes only one spelling, the guard never fires and no error shows. So every consumer reads the name from this file: shared-names.bash in bash, JSON.parse in JS or Python.",
   "pr_labels": {
     "merge_conflict": "merge-conflict",
     "auto_resolve_blocked": "auto-resolve-blocked"
