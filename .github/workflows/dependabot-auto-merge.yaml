@@ -1,9 +1,7 @@
 name: Dependabot Auto-Merge
 
-# Arms auto-merge on every Dependabot PR, a major version bump included. Auto-merge only sets
-# a flag, so a bump that breaks a required check stays open. The PR checks never run an
-# action that only a scheduled or post-merge workflow uses. A major bump of such an action
-# merges green, and ci-failure-notify.yaml reports its breakage afterwards.
+# Arms auto-merge on every Dependabot PR, majors included. A bump that breaks a required
+# check stays open. ci-failure-notify.yaml reports a break in a scheduled-only action.
 
 on:
   pull_request:
@@ -33,9 +31,7 @@ jobs:
       - name: Arm auto-merge
         run: |
           set -euo pipefail
-          # The required checks ARE the gate this policy rests on. A branch that
-          # requires none merges a clean PR the moment auto-merge is armed, so
-          # refuse to arm rather than land a bump nothing tested.
+          # The required checks are the gate. With none, auto-merge lands an untested bump.
           required="$(gh api "repos/${GH_REPO}/rules/branches/${BASE_REF}" \
             --jq '[.[] | select(.type == "required_status_checks")
                    | .parameters.required_status_checks[].context] | length')"
@@ -44,9 +40,7 @@ jobs:
             exit 1
           fi
           gh pr merge --auto --squash "$PR_URL"
-          # Read back rather than trust the exit status: the enable mutation can
-          # be rejected (auto-merge disabled on the repository) and still report
-          # success, which leaves a PR nobody is waiting on and nobody merges.
+          # Read back: a rejected enable (repo auto-merge off) still exits 0.
           if [[ "$(gh pr view "$PR_URL" --json state,autoMergeRequest --jq '.state == "MERGED" or .autoMergeRequest != null')" != "true" ]]; then
             echo "::error::auto-merge did not stick on ${PR_URL}. Enable 'Allow auto-merge' in the repository settings."
             exit 1

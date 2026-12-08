@@ -1,93 +1,24 @@
 name: Claude reviewers
 
-# Umbrella for the automated PR reviewers, which share one file to cut the
-# per-PR workflow fan-out on a shared, capped runner pool. They are not alike in
-# where their code lives:
-#
-#   * `review` — the first-pass reviewer. It is a call into
-#     AlexanderMattTurner/agent-review, pinned to a commit. This file carries the
-#     `permissions:` CEILING of that call, the `if:` that decides which PRs get a
-#     read, and the inputs and secrets of the reviewer.
-#   * `merge_delta_review` — the merge-resolution delta reviewer. It is a call
-#     into AlexanderMattTurner/agent-resolve-merge-conflicts, pinned to a
-#     release.
-#   * `auto-approve-skipped` and `thread_resolve` — local jobs with no shared
-#     equivalent. Each carries its own SECURITY header, `permissions:`,
-#     base-only checkout, `if:` guard and concurrency group, declared PER JOB
-#     and never at the workflow level, so the jobs never cancel one another.
-#
-# All of them run on the shared pull_request_target trigger, and the `if:` of
-# each job narrows it to its own events.
-#
-# The merge-conflict auto-resolver stays a SEPARATE file
-# (auto-resolve-conflicts.yaml): it fires on `pull_request` and hands the PR to a
-# reusable workflow that checks out the PR HEAD. The merge gate
-# (review-findings-gate.yaml) and the scheduled hold sweep
-# (claude-reviewer-hold-clear.yaml) are separate files too.
+# The PR reviewers share one file to cut the per-PR fan-out on a capped runner pool.
+# Each job declares its own `permissions:` and concurrency, so jobs never cancel one another.
+# pull_request_target runs this file from the base branch.
 
 on: # zizmor: ignore[dangerous-triggers] — reviewer jobs are base-only checkout + least privilege; see each job's header
-  # Union of the source triggers. `opened`/`ready_for_review`/`synchronize`
-  # drive the first-pass reviewer and the merge-delta reviewer; `synchronize`
-  # also drives the thread resolver. Each job's `if:` re-scopes it to its own
-  # events. Because pull_request_target always runs the workflow file from the
-  # base branch, these reviewers only take effect once merged to the default
-  # branch.
+  # Each job's `if:` narrows this union to its own events.
   pull_request_target: # not-required-check
     types: [opened, ready_for_review, synchronize, labeled]
 
 permissions: {}
 
 jobs:
-  # ────────────────────────────────────────────────────────────────────────────
-  # Claude PR review (first pass) — the `review` job
-  #
-  # The reviewer lives in AlexanderMattTurner/agent-review as a reusable
-  # workflow, and this job only CALLS it. That repository holds the whole
-  # reviewer: the one-read-per-PR budget, the per-file split for a diff that
-  # outgrows one model context, the input sanitizer, the credential ladder and
-  # the posting path. Its scripts run from the commit the `uses:` line pins,
-  # cloned from a repository a pull request here cannot write, so the tree
-  # under review cannot rewrite the code that reviews it.
-  #
-  # One piece stays HERE, because the reviewer takes it as an input:
-  # .github/prompts/review-extra-instructions.md, which adds this repository's
-  # own conventions after the reviewer's own prompt.
-  #
-  # SECURITY — the called workflow's own header states the posture in full: a
-  # base-only checkout, the PR's changes read only as sanitized DATA, and least
-  # privilege per job. The `permissions:` block below is the CEILING those jobs
-  # are narrowed from, never a grant — GitHub lets a called workflow request only
-  # what the calling job holds, so a caller that grants less ends the run in
-  # `startup_failure` before any job starts.
-  #
-  # The `if:` is a cheap payload-only pre-filter, so no runner boots for a draft,
-  # a bot or a chore PR. It is NOT the authority: lib/review-skip-set.bash is,
-  # and the review-findings gate waives its wait for exactly that set while
-  # auto-approve-skipped's script re-checks it before approving. A drift here
-  # therefore costs one skipped job and never a wrong verdict. The set:
-  #   - draft PRs and bot-authored PRs (dependabot et al. are handled by
-  #     dependabot-auto-merge.yaml);
-  #   - low-risk Conventional-Commit types by title — chore/style (matched as
-  #     `type:` or `type(scope)`) — and machine-cut release PRs (title
-  #     `release:`/`release(...)`), which carry no new human-authored code to
-  #     read. We deliberately DO review ci/build/test, every code type
-  #     (feat/fix/refactor/perf) and docs: a docs PR can restate a security
-  #     boundary wrong, which is exactly the drift a second read catches. A PR
-  #     whose title is not a recognized skip-type is reviewed.
-  # The called workflow's own decide job then spends the one-read-per-PR budget,
-  # reviewing on `opened` and re-arming on a `ready_for_review` or `synchronize`
-  # that still owes a read.
-  # ────────────────────────────────────────────────────────────────────────────
+  # ── `review`: the first-pass reviewer ──
+  # SECURITY: `permissions:` is the CEILING of the call. Less gives `startup_failure`.
+  # The `if:` is a cheap pre-filter, and lib/review-skip-set.bash is the authority.
+  # It skips drafts, bots, and chore, style, or release titles.
   review:
-    # The skip set below, OR the on-demand label the skip notice offers. The
-    # reviewer's own decide script answers a `labeled` event only for that
-    # label, so every other label edit costs one skipped job.
-    #
-    # The title skip applies only to a TRUSTED author. The PR author writes the
-    # title, so an outside contributor could title a fork PR `chore: bump` to
-    # skip the review. A trusted author has a same-repo head branch, or an
-    # OWNER, MEMBER or COLLABORATOR association. auto-approve-skipped below
-    # carries the same guard, so an untrusted PR always gets the real review.
+    # The title skip applies only to a TRUSTED author: a same-repo head, or an OWNER, MEMBER
+    # or COLLABORATOR. A fork author can write `chore:` to skip the review.
     if: >-
       github.event.label.name == 'needs-auto-review' ||
       (
@@ -118,24 +49,14 @@ jobs:
     uses: AlexanderMattTurner/agent-review/.github/workflows/review.yaml@26e95455702925c13e09d89c40d6a155429bccb3 # pin-comment-ok: agent-review cuts no release yet; re-pin at its first vX.Y
     with:
       reviewer-repository: AlexanderMattTurner/agent-review
-      # Name the pin again here. The called workflow falls back to
-      # `github.job_workflow_sha`, which GitHub leaves EMPTY on a cross-repository
-      # reusable call, and its clone step then refuses to run unpinned code. The
-      # sha below MUST equal the one the `uses:` line above names; move both in
-      # the same edit. review-findings-gate.yaml pins the same sha, and
-      # agent-review-dir.sh reads it from the `uses:` line above.
+      # Required: GitHub leaves `github.job_workflow_sha` empty on a cross-repo call.
+      # Keep this sha equal to the `uses:` sha; review-findings-gate.yaml pins it too.
       reviewer-ref: 26e95455702925c13e09d89c40d6a155429bccb3
       extra-instructions: .github/prompts/review-extra-instructions.md
-      # The review posts with the workflow GITHUB_TOKEN, and that token's events
-      # start no workflow run. So `Review findings resolved` would keep its old
-      # verdict until the next push. The reviewer runs this command in this
-      # repository's default-branch checkout on the live head, with GH_TOKEN,
-      # GH_REPO, PR and REPORT_SHA exported and REVIEWER_DIR naming its clone.
+      # A GITHUB_TOKEN review starts no run, so this command posts the gate verdict.
       post-review-command: bash .github/scripts/review-gate-env.sh bash "${REVIEWER_DIR}/review-findings-gate.sh"
     secrets:
-      # Every repository that calls the reviewer passes these seven
-      # subscription tokens in this order. No rung holds a metered API key, so
-      # a review never bills; the reviewer tries one last if a rung ever does.
+      # Subscription tokens only, so a review never bills a metered key.
       rung_1: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK }}
       rung_2: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_2 }}
       rung_3: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_3 }}
@@ -144,35 +65,12 @@ jobs:
       rung_6: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_6 }}
       rung_7: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 
-  # Auto-approve the PRs the reviewer deliberately SKIPS (see `review` above:
-  # low-risk chore/style by title, machine-cut `release:` PRs, and
-  # bot-authored PRs like Dependabot). Under a review-required ruleset the Claude
-  # review IS the approval for the PRs it reads (looks_good -> APPROVE), so a class
-  # it never reads would otherwise be stranded with no approving review and never
-  # auto-merge. This posts that approval so the ruleset can let them through.
-  # Draft PRs are excluded — they
-  # can't merge anyway and get reviewed on `ready_for_review`. Fires only on the
-  # first-look events (opened/ready_for_review), never on `synchronize`: it relies
-  # on the ruleset NOT dismissing approvals on push (the same assumption the
-  # reviewer makes by not re-reviewing every push).
-  #
-  # Title/author come from the event payload (set by GitHub, unspoofable by the
-  # triggering actor). This posts a review only; it needs no checkout, runs no PR
-  # code, and holds pull-requests:write and nothing else.
+  # Approve the PRs that `review` SKIPS, or a review-required ruleset strands them.
+  # It runs no PR code. It relies on the ruleset keeping approvals across a push.
   auto-approve-skipped:
     name: Auto-approve low-risk and bot PRs the reviewer skips
-    # The on-demand label re-arms this job, and it is an alternative to the
-    # EVENT only. The approval fires once, on `opened` or `ready_for_review`. A
-    # firing that fails leaves the PR with no approval and no second chance:
-    # `synchronize` does not re-run this job, so a later push cannot recover it.
-    # PR #176 stranded exactly that way, because GitHub refused the Actions
-    # token its one firing used.
-    #
-    # The label sits INSIDE the conjunction, so the draft gate and the skip set
-    # below still govern it. A label that was a top-level alternative would
-    # approve any pull request a person labels — a draft, or a `feat:` whose
-    # review is still open — and the posted approval says the reviewer skipped
-    # it, which would then be false.
+    # The label re-arms a failed approval, because `synchronize` does not re-run this job.
+    # The label sits INSIDE the conjunction, so the draft gate and the skip set still apply.
     if: >-
       (
       github.event.action == 'opened' ||
@@ -206,54 +104,26 @@ jobs:
       - name: Checkout base (trusted) approval script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Default branch only (trusted) — never the untrusted PR head, and
-          # never base.ref, which a PR author can write. Matches the reviewer's
-          # own posture: the script is trusted repo content, no PR code runs.
+          # The default branch: a PR author can write base.ref.
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-          # The approver sources lib/review-skip-set.bash, which sources the
-          # retry helper; a narrower list dies at the `source` under `set -e`.
+          # The approver sources lib/ helpers, so check out the whole directory.
           sparse-checkout: .github/scripts
           sparse-checkout-cone-mode: false
       - name: Approve so a review-required ruleset doesn't strand a skipped PR
         env:
-          # GitHub refuses addPullRequestReview outright for an Actions token
-          # ("GitHub Actions is not permitted to approve pull requests"), so the
-          # default token reddens this job on every skipped PR. Take the same
-          # candidates in the same order as the reviewer-hold approver below, the
-          # sibling that approves the PRs the reviewer DOES read: a PAT acting as
-          # a user is what makes the approval postable. Every candidate is an
-          # identity this repository's owner controls, so the fallback trades away
-          # capability, never which account acts. The script reports and stands
-          # down when none of them can approve, so the PAT only ever upgrades this
-          # step from "a human must approve" to "approved automatically".
+          # GitHub refuses an approval from the Actions token, so try the PATs first.
+          # With none, the script stands down.
           # token-fallback-ok: designed graceful degradation, not an accident.
           GH_TOKEN: ${{ secrets.TEMPLATE_SYNC_TOKEN_ORG || secrets.TEMPLATE_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
         run: bash .github/scripts/auto-approve-skipped-pr.sh
 
-  # ────────────────────────────────────────────────────────────────────────────
-  # Claude merge-delta review (Sonnet) — the `merge_delta_review` job
-  #
-  # A reviewer for a PR's hand-authored MERGE-RESOLUTION deltas
-  # (`git show --remerge-diff`). A conflict resolution can add content that is
-  # in neither parent, and the ordinary PR diff never isolates it. The
-  # first-pass reviewer and the thread resolver read the net diff, so they
-  # cannot see it.
-  #
-  # The reviewer lives in AlexanderMattTurner/agent-resolve-merge-conflicts, the
-  # repository of the merge-conflict resolver, and this job only CALLS it. It
-  # posts an advisory sticky comment and no status that blocks a merge.
-  #
-  # SECURITY — the called workflow's own header states the posture: it never
-  # checks out the PR head, reads the head's merge commits as git OBJECTS, and
-  # sanitizes the render before the model reads it. The model runs in a job that
-  # holds read scopes only; a second job that runs no model posts the comment.
-  # The `permissions:` block below is the CEILING of that call.
-  # ────────────────────────────────────────────────────────────────────────────
+  # ── `merge_delta_review`: reviews hand-written MERGE-RESOLUTION deltas ──
+  # Advisory only. SECURITY: `permissions:` is the CEILING of the call.
   merge_delta_review:
-    # Skip drafts (can't merge) and bot-authored PRs (never Claude-reviewed).
+    # Skip drafts and bot PRs.
     if: >-
       contains(fromJSON('["opened","ready_for_review","synchronize"]'), github.event.action) &&
       github.event.pull_request.draft == false &&
@@ -264,9 +134,9 @@ jobs:
     uses: AlexanderMattTurner/agent-resolve-merge-conflicts/.github/workflows/merge-delta-review.yaml@e27fc19940b08d95527ae8d55a040cc4fa400eee # v1.48.5
     with:
       pr: ${{ github.event.pull_request.number }}
-      # Advisory: nothing gates on this read, so it keeps the cheaper model.
+      # Advisory, so it uses the cheaper model.
       model: claude-sonnet-5
-    # No FAR_ANTHROPIC_API_KEY: this read never spends a metered key.
+    # No metered API key.
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN_FALLBACK: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK }}
       CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_2: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_2 }}
@@ -276,54 +146,21 @@ jobs:
       CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_6: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_6 }}
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 
-  # ────────────────────────────────────────────────────────────────────────────
-  # Claude review-thread resolver (Haiku) — the `thread_resolve` job
-  #
-  # On every push to a PR, check whether the new commits addressed the STILL-OPEN
-  # review comments the Claude reviewer (the review job) left, using a cheap
-  # Claude Haiku pass, and resolve each conversation Haiku judges addressed.
-  # Complements the reviewer: the reviewer raises concerns and holds the merge; this
-  # closes them out as the author fixes them, without a human clicking "Resolve
-  # conversation" on each. The APPROVE that clears the hold once every reviewer
-  # thread is resolved is a separate, state-based step (approve-if-reviewer-hold-
-  # clear.sh) that runs on EVERY push regardless of what this run resolved, so a
-  # thread resolved by a human or a prior race still clears the hold rather than
-  # stranding the reviewer's CHANGES_REQUESTED; a thread-resolved event outside a
-  # push is covered by claude-reviewer-hold-clear.yaml.
-  #
-  # SECURITY — same posture as the review job (see its header): a fork PR on
-  # plain `pull_request` gets no secrets, so `pull_request_target` runs in the
-  # trusted BASE context. To stay safe this workflow:
-  #   1. checks out the BASE branch, never the untrusted PR head — no fork-authored
-  #      code is checked out or executed;
-  #   2. reads the PR's diff only as DATA, pre-sanitized through the
-  #      agent-input-sanitizer, and the reviewer-thread bodies it acts on were
-  #      authored by our own bot; the Haiku prompt treats both as untrusted input;
-  #   3. holds least privilege — contents:read + pull-requests:write only, so even a
-  #      successful injection can resolve/reply/approve on THIS PR but cannot push
-  #      code, merge, or reach any other scope. The one broader credential — the PAT
-  #      that actually resolves threads (the Actions GITHUB_TOKEN cannot, see the
-  #      resolve step) — is confined to the deterministic resolve step's env and is
-  #      NEVER exposed to the Haiku step, the only step that ingests untrusted PR
-  #      data, so it stays out of reach of a model injection.
-  # Because pull_request_target always runs the workflow from the base branch, this
-  # resolver only takes effect once merged to the default branch.
-  # ────────────────────────────────────────────────────────────────────────────
+  # ── `thread_resolve`: closes reviewer threads that a push addressed ──
+  # SECURITY, for this pull_request_target job:
+  #   1. It checks out the BASE branch and runs no PR code.
+  #   2. Haiku reads the diff and thread bodies as sanitized, untrusted DATA.
+  #   3. It holds least privilege. Only the resolve and approve steps get the PAT.
   thread_resolve:
     name: Resolve addressed review threads
-    # Trigger identity preserved: this resolver ran ONLY on `synchronize` as a
-    # standalone workflow, so the union's added opened/ready_for_review types
-    # are excluded here by the action guard. Skip drafts (can't merge) and
-    # bot-authored PRs (Dependabot et al. are handled elsewhere and are never
-    # Claude-reviewed).
+    # Only `synchronize`. Skip drafts and bot PRs.
     if: >-
       github.event.action == 'synchronize' &&
       github.event.pull_request.draft == false &&
       github.event.pull_request.user.type != 'Bot'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # One resolver per PR at a time; a newer push supersedes an in-flight run
-    # (latest head wins). Keyed by PR number, so it never strands a required check.
+    # A newer push cancels the run for an older head.
     concurrency:
       group: claude-review-thread-resolve-${{ github.event.pull_request.number }}-${{ (github.event.action == 'synchronize' && github.event.pull_request.draft == false && github.event.pull_request.user.type != 'Bot') && 'shared' || format('inert-{0}', github.run_id) }}
       cancel-in-progress: true
@@ -339,10 +176,7 @@ jobs:
       - name: Checkout base (trusted) branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Default branch (trusted repo content), never the untrusted PR head —
-          # same rationale as the review job: base.ref is author-writable, and
-          # base.sha would be a stale snapshot missing scripts that landed after
-          # the PR opened. default_branch is neither.
+          # Not base.ref, which the author can write, or base.sha, which can be stale.
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
           fetch-depth: 1
@@ -353,11 +187,7 @@ jobs:
           PR_INPUT_DIR: ${{ runner.temp }}/pr-input
         run: bash .github/scripts/fetch-unresolved-review-threads.sh
 
-      # A reviewer hold whose concern lives only in the review BODY opens no thread
-      # for the resolver to close, so it would strand until a human dismisses it.
-      # Detect it (only when there is no unresolved thread to work) so the Haiku
-      # pass below can assess whether a later commit addressed the body finding,
-      # and the approve step can then clear it.
+      # A hold whose concern is only in the review BODY has no thread to resolve.
       - name: Detect a thread-less reviewer body hold
         id: bodyhold
         if: steps.threads.outputs.has_threads != 'true'
@@ -367,11 +197,7 @@ jobs:
 
       - name: Install the input sanitizer
         if: steps.threads.outputs.has_threads == 'true' || steps.bodyhold.outputs.has_body_hold == 'true'
-        # Self-contained install (into .github/scripts/node_modules) so the diff
-        # can be sanitized before Haiku sees it, with no sanitizer entry needed
-        # in the repo's own package.json.
-        # cache-exempt: this pull_request_target job holds a write token, and a restored
-        # node_modules would run cached code under it; a fresh install takes seconds.
+        # cache-exempt: a restored node_modules would run cached code under a write token.
         run: bash .github/scripts/install-input-sanitizer.sh
 
       - name: Fetch and sanitize the untrusted PR diff
@@ -381,10 +207,7 @@ jobs:
           PR_INPUT_DIR: ${{ runner.temp }}/pr-input
         run: bash .github/scripts/prepare-pr-review-input.sh
 
-      # Over the size cap the script writes no diff.txt and sets oversized=true.
-      # The judge, its cost tally and the resolve step below all skip on that
-      # output, and this step makes the skip visible: a judge that read a
-      # missing diff would answer about nothing.
+      # Over the size cap there is no diff.txt. Each step below gates on `oversized`.
       - name: Report that the diff is too large to judge
         if: steps.prepare.outputs.oversized == 'true'
         env:
@@ -407,11 +230,9 @@ jobs:
           fallback_oauth_token_5: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_5 }}
           fallback_oauth_token_6: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_6 }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          # Haiku is enough for a per-thread yes/no "does the diff address this?"
-          # judgement — far cheaper than the Opus reviewer that raises the concerns.
+          # Haiku is enough for a yes/no verdict per thread.
           model: claude-haiku-4-5-20251001
-          # Scoped for the reason the first-pass reviewer's grant spells out: a
-          # bare Read or Write overrides the per-path check --add-dir relies on.
+          # Scoped paths: a bare Read or Write overrides the --add-dir check.
           claude_args: >-
             --setting-sources user
             --allowedTools "Read(./**),Read(/${{ runner.temp }}/pr-input/**),Edit(/${{ runner.temp }}/pr-input/verdicts.json)"
@@ -432,9 +253,7 @@ jobs:
 
       - name: Tally this Haiku run's cost onto the review footnote
         if: steps.prepare.outputs.oversized == 'false'
-        # Runs on every Haiku pass (even one that resolves nothing), so the
-        # footnote's running Haiku cost stays current. Independent of the
-        # resolve step below.
+        # Runs even when nothing resolves, so the footnote cost stays current.
         env:
           EXECUTION_FILE: ${{ steps.haiku.outputs.execution_file }}
         run: bash .github/scripts/append-haiku-cost.sh
@@ -443,63 +262,24 @@ jobs:
         if: steps.threads.outputs.has_threads == 'true' && steps.prepare.outputs.oversized == 'false'
         env:
           PR_INPUT_DIR: ${{ runner.temp }}/pr-input
-          # resolveReviewThread is not available to the Actions GITHUB_TOKEN — it
-          # can reply to a thread but a resolve returns "Resource not accessible by
-          # integration" even with pull-requests:write, so resolving needs a PAT
-          # acting as a user. The PAT is scoped to THIS step only, never the Haiku
-          # step, so it is out of reach of a model injection. The ambient GH_TOKEN
-          # (GITHUB_TOKEN) still posts the audit reply, keeping the
-          # github-actions[bot] identity.
-          #
-          # Org secret first, then the per-repo one, then the built-in. Both PAT
-          # spellings are load-bearing for different consumers: an org-owned repo
-          # sets TEMPLATE_SYNC_TOKEN_ORG once for every repo it owns, while a
-          # personal fork can only set a repo secret. Trying the org name first
-          # means a downstream repo needs no edit either way.
-          # Every candidate is an identity this repo's owner controls, so the
-          # fallback trades away capability (a resolve the Actions token may not
-          # perform), never which account acts.
+          # The Actions token cannot resolve a thread, so this step needs a PAT.
+          # Haiku never gets it.
           # token-fallback-ok: designed graceful degradation, not an accident.
           GH_RESOLVE_TOKEN: ${{ secrets.TEMPLATE_SYNC_TOKEN_ORG || secrets.TEMPLATE_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
         run: bash .github/scripts/resolve-addressed-threads.sh
 
-      # State-based, and deliberately NOT gated on has_threads: the approval is a
-      # function of the CURRENT state (no unresolved reviewer thread remains + the
-      # reviewer is still holding), so it clears the hold no matter who resolved
-      # the last thread — the Haiku resolve above, a human clicking Resolve, or a
-      # prior run. This closes the stranding gap where a thread resolved any other
-      # way left the reviewer's CHANGES_REQUESTED with nothing to supersede it. No
-      # `if:` = runs whenever the job reaches it (no earlier step failed),
-      # including the has_threads==false path where the resolve step was skipped.
+      # No `if:`: the hold clears from the CURRENT state, whoever resolved the last thread.
       - name: Approve if the reviewer's hold is now cleared
         env:
-          # For a thread-less body hold, the approve script clears only on the
-          # model's body verdict (.body.addressed). Threads clear on state alone,
-          # so this file is irrelevant there; a missing/garbled file reads as
-          # "not addressed" and defers. The hourly sweep sets no such file, so it
-          # never clears a body hold — only this push-time assessor does.
+          # A body hold clears only on the model's body verdict; threads clear on state.
           BODY_VERDICT_FILE: ${{ runner.temp }}/pr-input/verdicts.json
-          # GitHub refuses addPullRequestReview outright for an Actions token
-          # ("GitHub Actions is not permitted to approve pull requests"), the
-          # approval-side sibling of the resolve restriction above. A PAT acting as
-          # a user is what makes the approval postable, so this step takes the
-          # same candidates in the same order as the resolve step — and the script
-          # reports and stands down (rather than reddening the PR) when none of
-          # them can approve, so the PAT only ever upgrades this step from "a
-          # human must approve" to "approved automatically".
-          # Every candidate is an identity this repo's owner controls, so the
-          # fallback trades away capability, never which account acts.
+          # GitHub refuses an approval from the Actions token, so try the PATs first.
           # token-fallback-ok: designed graceful degradation, not an accident.
           GH_TOKEN: ${{ secrets.TEMPLATE_SYNC_TOKEN_ORG || secrets.TEMPLATE_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
         run: bash .github/scripts/approve-if-reviewer-hold-clear.sh
 
-      # Resolving a thread fires no workflow event of its own
-      # (`pull_request_review_thread` is not a valid Actions `on:` event), so the
-      # step above can clear the last gating finding and leave the required
-      # `Review findings resolved` status red until the next push or the
-      # half-hourly sweep. Re-derive it here, on the head this run resolved
-      # against. `always()`: a failed approval is no reason to leave a cleared
-      # gate red.
+      # Resolving a thread fires no event, so post the gate verdict again here.
+      # `always()`: a failed approval is no reason to leave a cleared gate red.
       - name: Check out agent-review at the pinned commit
         id: reviewer
         if: always()

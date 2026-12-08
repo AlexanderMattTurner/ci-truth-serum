@@ -1,14 +1,10 @@
 name: Release readiness check
 
-# Daily, Claude weighs the pending changelog.d/ fragments and writes a release verdict to the
-# job summary. When a release IS warranted, it bumps package.json and rolls the CHANGELOG.
-# It pushes that commit to the default branch with no PR, because a reviewer already read
-# the fragments. tag-release.yaml then cuts the tag. release-prep.yaml is the HUMAN path.
-# An open PR with the shared `release` label stands this path down, so the two never collide.
+# Daily, Claude reads changelog.d/ and can push a release commit with no PR.
+# An open PR with the `release` label (release-prep.yaml) stops this run.
 
 on:
   schedule:
-    # Daily at 08:00 UTC
     - cron: "0 8 * * *"
   workflow_dispatch: # Allow manual triggering
 
@@ -30,12 +26,9 @@ jobs:
       issues: write # open/close the release-failure tracking issue (see the final steps)
     steps:
       - name: Checkout
-        # Credentials stay persisted: cut_release pushes with them. It needs the org PAT,
-        # because a GITHUB_TOKEN push starts no tag-release.yaml run, and only the PAT may
-        # bypass the branch's pull-request rule. Without it, release-readiness.sh says so.
+        # The org PAT push starts tag-release.yaml and bypasses the PR rule.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
         with:
-          # Full history, so the release commit can rebase onto a newer branch tip.
           fetch-depth: 0
           # A private copy can refuse the lazy blob fetch, so it gets no filter.
           filter: "${{ !github.event.repository.private && 'blob:none' || '' }}"
@@ -47,9 +40,7 @@ jobs:
           node-version-file: .nvmrc
 
       - name: Assess release readiness with Claude
-        # Each rung of the credential ladder in bin/lib/release-model-call.bash is its own
-        # env var, so the script logs WHICH one answered and skips an empty one. A dry
-        # ladder IS fatal: with no human in between, no verdict means no release.
+        # One env var per rung. No rung answers: the run fails.
         env:
           CLAUDE_CODE_OAUTH_TOKEN_FALLBACK: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK }}
           CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_2: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_2 }}
@@ -59,17 +50,13 @@ jobs:
           CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_6: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_6 }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          # Same org PAT as the checkout, for the `release` label and the concurrent probe.
           GH_TOKEN: ${{ secrets.TEMPLATE_SYNC_TOKEN_ORG }}
-        # tee the output, so the failure step can quote the real reason in the issue.
-        # pipefail keeps the script's exit code across the tee.
+        # The failure step quotes this log in the issue.
         run: |
           set -o pipefail
           bash .github/scripts/release-readiness.sh 2>&1 | tee "$RUNNER_TEMP/release-readiness.log"
 
-      # Keep one tracking issue in sync with the run's health. Open or comment on it when
-      # the run fails, and close it on the next success. A red scheduled run alone went
-      # unnoticed for days. Both steps only notify, and never change the conclusion.
+      # A red scheduled run gets no attention, so keep one tracking issue open while it fails.
       - name: Open a tracking issue if the release run failed
         if: failure()
         env:

@@ -1,9 +1,7 @@
 name: Release prep (pre-merge version bump)
 
-# When a PR is labeled `release`, classify the pending changelog.d/ fragments as a
-# conservative semver bump (patch or minor, never major). Commit the package.json bump and
-# the CHANGELOG roll onto the PR branch, so the bump merges as part of the PR.
-# tag-release.yaml creates the matching vX.Y.Z tag after the merge.
+# On the `release` label, commit a patch or minor bump and the CHANGELOG roll to the PR
+# branch. tag-release.yaml tags the merge.
 
 on:
   # not-required-check: advisory label-gated release automation, never a required
@@ -27,15 +25,14 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout PR branch
-        # Credentials stay persisted: release-prep.sh pushes the bump commit with them.
+        # release-prep.sh pushes with these credentials.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
         with:
           ref: ${{ github.event.pull_request.head.ref }}
           fetch-depth: 0
           # A private copy can refuse the lazy blob fetch, so it gets no filter.
           filter: "${{ !github.event.repository.private && 'blob:none' || '' }}"
-          # An org PAT can push the bump to the PR branch past branch protection. A personal
-          # PAT for another account pushes as its owner and gets a 403. GITHUB_TOKEN is the fallback.
+          # The org PAT pushes past branch protection.
           token: ${{ secrets.TEMPLATE_SYNC_TOKEN_ORG || github.token }}
 
       - name: Set up Node.js
@@ -44,9 +41,7 @@ jobs:
           node-version-file: .nvmrc
 
       - name: Bump version on the PR branch
-        # Each rung of the bin/lib/release-model-call.bash ladder is a separate env var, not one
-        # `||` expression. The script tries them in order, logs the one that answered, and
-        # skips an empty one.
+        # One env var per rung, so release-model-call.bash logs which rung answered.
         env:
           CLAUDE_CODE_OAUTH_TOKEN_FALLBACK: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK }}
           CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_2: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_2 }}
@@ -58,17 +53,14 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
-        # This job holds secrets and write access, so it runs the base branch's trusted copies
-        # of its scripts, never the PR's. A bootstrap read from the PR checkout would hand the
-        # PR author the PAT and the model credentials. The `run:` stays inline, because the
-        # workflow file comes from the base ref.
+        # Inline: this file comes from the base ref, and the PR copy would get the secrets.
         # trusted-base-ok: privileged job runs only the base branch's trusted
         # script copies, never the PR-controlled checkout.
         run: |
           set -euo pipefail
           boot=.github/scripts/release-prep-bump-version.sh
           git fetch --quiet origin "$BASE_REF"
-          # Missing on base only for the PR that first adds it (bootstrap).
+          # Absent on base only in the PR that adds it.
           if git show "FETCH_HEAD:${boot}" >"${RUNNER_TEMP}/bump.sh" 2>/dev/null; then
             bash "${RUNNER_TEMP}/bump.sh"
           else
