@@ -36,14 +36,8 @@ import pytest
 import ci_truth_serum
 
 PACKAGE_DIR = Path(ci_truth_serum.__file__).resolve().parent
-# Each module by its path under the package, without `.py`. The `trace_ci/`
-# subpackage counts: its modules import the shared helpers by bare name too.
-MODULES = sorted(
-    p.relative_to(PACKAGE_DIR).with_suffix("").as_posix()
-    for p in PACKAGE_DIR.rglob("*.py")
-    if p.stem != "__init__"
-)
-SIBLINGS = frozenset(p.stem for p in PACKAGE_DIR.glob("*.py"))
+MODULES = sorted(p.stem for p in PACKAGE_DIR.glob("*.py") if p.stem != "__init__")
+SIBLINGS = frozenset(MODULES)
 PREFIX = "_cts_"
 # The helper names this package used before the prefix, and the ones a consumer
 # repository is most likely to pick for a module of its own.

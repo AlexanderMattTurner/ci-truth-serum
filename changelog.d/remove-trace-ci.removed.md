@@ -1,0 +1,1 @@
+- `trace-ci`: we removed this console script. It followed CircleCI and GitHub Actions steps into the `make` recipes that they run. No known consumer used it. The pre-commit hooks did not change.
