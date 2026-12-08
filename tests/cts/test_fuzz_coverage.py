@@ -200,6 +200,11 @@ FUZZ_REQUIRED = {
     "trace_make_calls": "make_calls",
     "trace_readers": "discover",
     "trace_shell": "dropped_statuses",
+    "_cts_download_pins": "_literals",
+    "_cts_download_outputs": "_store_flag",
+    "_cts_python_fetch": "_bound_script",
+    "_cts_cache_cover": "_fixed_head",
+    "_cts_machine_installs": "machine_installs",
 }
 
 # Hooks that take only argv-of-paths / orchestrate and are deliberately not in the
