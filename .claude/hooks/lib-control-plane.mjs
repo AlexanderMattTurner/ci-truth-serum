@@ -1,33 +1,24 @@
 /**
  * Bridge to the agent-agnostic control plane (agent-control-plane-core).
  *
- * Guardrail judges consume a normalized event and return a verdict; the claude
- * adapter parses the native hook payload into that event and renders the verdict
- * back into the native response, so the Claude hook wire-format (the prompt/tool
- * field names, the `decision:"block"` shape) has ONE source of truth — the
- * package — instead of being hand-rolled per hook. This module owns the package
- * load, the one Claude-specific transport rule (`nativeStdout`), and the shared
- * judge-CLI transport (`runJudgeCli`).
+ * Judges take a normalized event and return a verdict. The claude adapter parses the native
+ * hook payload and renders the verdict, so the package is the one source of the Claude hook
+ * wire format. This module owns the package load, `nativeStdout`, and `runJudgeCli`.
  *
- * Fail-open subset: this template's hooks that use the control plane are all
- * advisory (they pass the event through on any error), so — unlike a fail-CLOSED
- * gate that must wait out a cold-start install — a missing package just leaves
- * the bindings undefined and the hook passes through. There is no cold-start wait
- * here; `session-setup.sh`'s `pnpm install` provisions the package for warm turns.
+ * Fail-open: each hook here that uses the control plane is advisory. A missing package leaves
+ * the bindings undefined, and the hook passes the event through. `session-setup.sh`'s
+ * `pnpm install` provides the package for warm turns.
  */
 import { errMessage, lazyImport, readStdinJson } from "./lib-hook-io.mjs";
 
-// Loaded via a *caught* dynamic import (lazyImport) — never a bare static import,
-// which would resolve before any try/catch and crash the hook at load on a fresh
-// clone. A failed load leaves the bindings undefined, so controlPlane() throws
-// into the calling hook's catch and the hook takes its declared failure posture.
+// A *caught* dynamic import: a static import would crash the hook at load on a fresh clone.
+// A failed load leaves the bindings undefined, so controlPlane() throws into the hook's catch.
 const { claudeAdapter } = await lazyImport("agent-control-plane-core/claude");
 const { Decision, EventKind } = await lazyImport("agent-control-plane-core");
 
 /**
- * The loaded control-plane bindings, narrowed to non-undefined — or a throw the
- * calling hook's catch converts into its own failure posture. Overrides let
- * tests drive the unavailable arm in-process.
+ * The loaded bindings, or a throw that the hook's catch turns into its failure posture.
+ * Overrides let tests drive the unavailable arm in-process.
  * @param {{ claudeAdapter?: unknown, Decision?: unknown, EventKind?: unknown }} [overrides]
  * @returns {{ claudeAdapter: any, Decision: any, EventKind: any }}
  */
@@ -41,10 +32,9 @@ export function controlPlane(overrides = {}) {
 }
 
 /**
- * Serialize a rendered native response for Claude Code's stdout, or null when
- * the body carries nothing a silent exit 0 doesn't already say. The adapter's
- * exit_code is deliberately NOT honored: Claude Code parses hook stdout as JSON
- * only on exit 0, so the verdict rides in the stdout JSON and hooks always exit 0.
+ * Serialize a native response for Claude Code's stdout, or null when the body says nothing
+ * more than a silent exit 0. Claude Code parses hook stdout as JSON only on exit 0, so the
+ * hooks always exit 0 and ignore the adapter's exit_code.
  * @param {{ stdout?: any }} response a native response from adapter.render
  * @returns {string | null}
  */
@@ -62,13 +52,9 @@ export function nativeStdout(response) {
 }
 
 /**
- * Run a judge hook's CLI transport: read the native payload from stdin, parse it
- * through the claude adapter, render the judge's verdict, and write the native
- * response. Stdin is read BEFORE the bindings are touched, so a cold-start load
- * failure still lands in `onError` with the parsed input in hand; the process
- * always exits 0 with the verdict in the stdout JSON. Any throw — unparsable
- * stdin, missing package, a judge error — is reported on stderr and routed to
- * `onError(err, input)` (`input` undefined when stdin never parsed).
+ * Run a judge hook's CLI transport: stdin, the claude adapter, the judge, stdout. Stdin is
+ * read BEFORE the bindings, so a cold-start failure reaches `onError(err, input)` with the
+ * input. Each throw goes to stderr and `onError`; the process always exits 0.
  * @param {string} hookName prefix for the stderr diagnostic
  * @param {(event: any) => any | Promise<any>} judge
  * @param {{

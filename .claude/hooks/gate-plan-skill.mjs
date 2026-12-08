@@ -64,13 +64,9 @@ export function isPlanFile(filePath) {
 }
 
 /**
- * Does this payload open a plan issue, by either spelling? A terminal session
- * takes the CLI route and a web session the MCP route, so covering one moves the
- * session to the other.
- *
- * Only `create`: an issue that already exists already passed the gate. The CLI arm reads the whole
- * command rather than the `--title` argument, which needs no shell parser and
- * errs toward the reminder rather than the miss.
+ * Does this payload open a plan issue, by either spelling? A terminal session takes the CLI
+ * route, and a web session the MCP route. Only `create` counts: an existing issue passed the
+ * gate. The CLI arm reads the whole command, so it errs toward the reminder, not the miss.
  * @param {any} payload @returns {boolean}
  */
 function createsPlanIssue(payload) {

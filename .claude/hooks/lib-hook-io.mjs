@@ -12,16 +12,9 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 /**
- * Write `content` to `path` without ever following a symlink there.
- *
- * PROBLEM CLASS — a hook writing to a PREDICTABLE path in a world-writable
- * directory. Anything that can create files there can pre-place a symlink at the
- * name the hook is about to use, and an ordinary write then lands on the link's
- * target instead. Unlinking first and creating exclusively (`wx`) means the write
- * either gets a fresh file or gets nothing.
- *
- * Returns false rather than throwing, so a caller for whom the write is
- * best-effort keeps its own control flow.
+ * Write `content` to `path` without ever following a symlink there. In a world-writable
+ * directory, anyone can put a symlink at a predictable name. An unlink and an exclusive
+ * create (`wx`) give a fresh file or nothing. Returns false rather than throwing.
  * @param {string} path @param {string} content @param {number} [mode]
  * @returns {boolean}
  */
@@ -29,8 +22,7 @@ export function writeFileNoFollow(path, content, mode = 0o600) {
   try {
     unlinkSync(path);
   } catch {
-    // No existing entry (the common case), or an unremovable one — either way the
-    // exclusive create below is the real guard, and its own failure is returned.
+    // No entry, or an unremovable one: the exclusive create below is the real guard.
   }
   let fd;
   try {
@@ -95,14 +87,9 @@ export async function readStdinJson(maxBytes = MAX_STDIN_BYTES) {
 }
 
 /**
- * Dynamic-import `specifier`, yielding `{}` when the module cannot be loaded.
- * Hooks bind their npm packages through this instead of a bare static import: a
- * static import resolves before any try/catch, so a missing node_modules (a
- * fresh clone, or a cold start before session-setup's `pnpm install` finishes)
- * would crash the hook at load — the harness treats that as a non-blocking error
- * and the tool call proceeds UNGUARDED. Destructuring from the `{}` failure value
- * leaves each binding undefined, so the first use throws into the hook's own
- * catch and the hook takes its declared failure posture instead.
+ * Dynamic-import `specifier`, or yield `{}` when it cannot load. A failed static import
+ * crashes the hook before any catch, and the tool call proceeds UNGUARDED. With `{}`, the
+ * first use throws into the hook's own catch, which takes its declared failure posture.
  * @param {string} specifier
  * @returns {Promise<Record<string, any>>}
  */
@@ -127,9 +114,8 @@ export function errMessage(err) {
 }
 
 /**
- * Bound on how much transcript a hook reads per invocation. A transcript grows
- * for the life of a session, so a whole-file read makes every event slower and
- * can outlive the hook's timeout in exactly the long sessions the hook is for.
+ * Bound on how much transcript a hook reads per invocation. A transcript grows for the
+ * whole session, so a whole-file read can outlive the hook's timeout in a long session.
  */
 export const TRANSCRIPT_TAIL_BYTES = 8 * 1024 * 1024;
 
@@ -157,10 +143,7 @@ export function readTranscriptTail(path, maxBytes = TRANSCRIPT_TAIL_BYTES) {
 }
 
 /**
- * The state file a hook keeps for one session, or null when the session id is not
- * already a safe filename. The file sits in a shared `$TMPDIR`, so the id is a path
- * segment here and is validated rather than rewritten: a rewrite is many-to-one, so
- * two sessions could share one file and one session's state would drive the other's.
+ * The state file of one session, or null for an unsafe id: a rewrite could merge two sessions.
  * @param {unknown} sessionId
  * @param {string} dir
  * @param {string} suffix the file extension, `.segment` or `.json`

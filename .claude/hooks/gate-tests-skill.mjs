@@ -22,13 +22,9 @@ import { createSkillGate } from "./lib-skill-gate.mjs";
 export const REQUIRED_SKILL = "writing-tests";
 
 /**
- * What counts as a test file. Every entry is a NAMING CONVENTION this repo's
- * suites actually use, and each is matched on the path's tail so a worktree or
- * absolute prefix cannot defeat it. Anchored per segment: `test_x.py` must be the
- * basename, never a substring of `pretest_x.py`.
- *
- * The list is the SSOT the test file iterates, so a convention added here without
- * a case fails there.
+ * What counts as a test file: each entry is a NAMING CONVENTION that this repo's suites use.
+ * Each matches the path's tail per segment, so a prefix cannot defeat it, and `test_x.py`
+ * never matches `pretest_x.py`. The test file iterates this SSOT list.
  * @type {ReadonlyArray<{name: string, re: RegExp}>}
  */
 export const TEST_FILE_PATTERNS = Object.freeze([

@@ -28,12 +28,10 @@ target="${1:-}"
 # unexpected shift failure (CLAUDE.md: branch on the condition instead).
 [[ $# -gt 0 ]] && shift
 
-# Emit a fail-closed PreToolUse "ask" verdict and print nothing else. A non-zero
-# exit OR empty stdout is NON-blocking in Claude Code, so a missing/corrupt hook
-# must still PRINT a verdict and exit 0 or the guarded tool sails through
-# UNGUARDED (fail OPEN) — the whole reason this shim exists. The reason is
-# JSON-escaped so a future non-literal reason can't break the JSON into a
-# fail-open.
+# Emit a fail-closed PreToolUse "ask" verdict and print nothing else. A non-zero exit OR
+# empty stdout is NON-blocking in Claude Code. So a missing or corrupt hook must still PRINT
+# a verdict and exit 0, or the guarded tool runs UNGUARDED. The reason is JSON-escaped, so
+# a future non-literal reason cannot break the JSON into a fail-open.
 emit_ask() {
   local esc="${1//\\/\\\\}"
   esc="${esc//\"/\\\"}"
@@ -41,20 +39,16 @@ emit_ask() {
 }
 
 if [[ -z "$target" ]] || [[ ! -f "$target" ]]; then
-  # Misconfigured hook path: no verdict source at all. Fail closed with an "ask"
-  # instead of the non-blocking `exit 1` that would let the guarded tool run
-  # unchecked (fail OPEN).
+  # Misconfigured hook path: fail closed with an "ask". A non-blocking `exit 1` would let
+  # the guarded tool run unchecked.
   echo "safe-launch: missing target hook: $target" >&2
   emit_ask "safe-launch: hook is missing; verdict unavailable — failing closed."
   exit 0
 fi
 
-# Language-aware syntax check + interpreter-explicit exec. Bash for shell hooks,
-# node for JS. Running the target THROUGH its interpreter (not a bare
-# `exec "$target"`) is a fail-closed guard: a target that lost its +x bit makes
-# `exec "$target"` fail with 126, which Claude Code treats as NON-blocking, so the
-# guarded tool would run unchecked (fail OPEN). `exec bash|node "$target"` ignores
-# the mode bit and always runs the check.
+# Language-aware syntax check, then exec through the interpreter: bash for shell, node for
+# JS. A target that lost its +x bit makes a bare `exec "$target"` fail with 126, which is
+# NON-blocking, so the tool would run unchecked. `exec bash|node "$target"` ignores the mode bit.
 case "$target" in
 *.mjs | *.cjs | *.js)
   syntax_check=(node --check "$target")
