@@ -1,35 +1,19 @@
 #!/usr/bin/env bash
-# Reject a tracked symlink that a fresh clone cannot follow. Two targets do that:
-#
-#   * an ABSOLUTE path (`/Users/foo/...`) — it names a directory that exists on
-#     the author's machine and nowhere else; and
-#   * a path git IGNORES (`node_modules/x`, `.venv/bin/y`, `dist/z`) — the target
-#     is built by a tool and is never committed, so the link dangles until
-#     somebody runs the right install. Whoever clones the repo sees a broken
-#     link, and the error names the link rather than the missing install.
-#
-# The ignored case asks git, not a hardcoded list of tool directories: the repo's
-# own .gitignore already says which paths a clone will not carry, so the two
-# cannot drift. A target that leaves the repository is out of scope here — the
-# absolute rule above covers the common spelling of that mistake.
+# Reject a tracked symlink that a fresh clone cannot follow:
+#   * an ABSOLUTE target, which exists only on the author's machine;
+#   * a target that git IGNORES (`node_modules/x`), which a clone never has.
+# Git's own ignore rules judge the second case.
 
 set -euo pipefail
 
-# A process substitution hides its exit status, so a `git ls-files` that fails
-# (no repository, a corrupt index) would read as an empty index and pass. Write
-# the index to a file first, so `set -e` stops on the failure.
+# Write the index to a file: a process substitution hides a git failure.
 index_file=$(mktemp "${TMPDIR:-/tmp}/cts-absolute-symlinks.XXXXXX")
 trap 'rm -f "${index_file}"' EXIT
 git ls-files -s -z >"${index_file}"
 
 violations=""
-# Each entry is `<mode> SP <hash> SP <stage> TAB <path>`. Split it with parameter
-# expansion, because a pipe per field forks three times for every tracked file: on
-# a 6,550-entry index that is ~20,000 forks and a minute, to find two symlinks.
-# `-z` ends each entry with NUL and leaves the path unquoted, so a path that holds
-# a tab or a newline reaches the verdict byte-exact. `read` with an IFS split
-# would strip a leading or trailing blank from the path, so the path is the text
-# after the first tab, as is.
+# Split each `-z` entry with parameter expansion: a fork per field costs a
+# minute on a large index. The path is the text after the first tab, byte-exact.
 while IFS= read -r -d '' entry; do
   meta="${entry%%$'\t'*}"
   path="${entry#*$'\t'}"
@@ -37,8 +21,7 @@ while IFS= read -r -d '' entry; do
   [[ "${mode}" = "120000" ]] || continue
   hash="${meta#* }"
   hash="${hash%% *}"
-  # `$(…)` strips trailing newlines, so the `x` keeps the target byte-exact. The
-  # `&&` keeps cat-file's exit status as the substitution's, so `set -e` sees it.
+  # The `x` keeps trailing newlines. The `&&` keeps cat-file's status for `set -e`.
   target=$(git cat-file blob "${hash}" && printf x)
   target="${target%x}"
   case "${target}" in
@@ -49,20 +32,9 @@ while IFS= read -r -d '' entry; do
   *) : ;; # relative targets are portable — judged against .gitignore below
   esac
 
-  # Join the target to the LINK's directory, not to the repo root, and normalise
-  # `.` and `..` in the shell.
-  #
-  # Two reasons not to call `realpath`. macOS ships the BSD one, which has
-  # neither `-m` nor `--relative-to`, so the hook would exit on an illegal option
-  # on the first relative link in every consuming repo. And `realpath` follows a
-  # symlink it finds along the way: a `node_modules/pkg` that a workspace install
-  # points back into `packages/pkg` would resolve to a tracked path and pass,
-  # although a fresh clone has no `node_modules/` at all. A lexical join reads
-  # the committed tree, which is the tree the verdict is about.
-  #
-  # Every split below keeps a newline in a name. `$(dirname …)` drops a trailing
-  # one, and `read <<<` stops at the first one, so a link in a directory named
-  # `a<LF>b` would join from `a` and lose its finding.
+  # Join the target to the LINK's directory lexically. BSD `realpath` has no
+  # `-m`, and `realpath` follows symlinks that a fresh clone does not have.
+  # Each split keeps a newline in a name.
   case "${path}" in
   */*) dir="${path%/*}" ;;
   *) dir="." ;;
@@ -82,21 +54,14 @@ while IFS= read -r -d '' entry; do
     *) resolved="${resolved:+${resolved}/}${segment}" ;;
     esac
   done
-  # A target outside the repository, or the repository root itself, has no
-  # .gitignore verdict to read. Skip it rather than guess.
+  # A target outside the repository has no .gitignore verdict.
   case "${resolved}" in
   "" | ../* | /*) continue ;;
   *) : ;;
   esac
 
-  # Ask git about each prefix of the target, shortest first. A path is ignored as
-  # soon as one of its parents is, and asking the parent first is what keeps the
-  # question answerable: `git check-ignore` refuses any path that lies beyond a
-  # symbolic link in the worktree, so a full-path query dies with exit 128 in the
-  # very tree the case above describes.
-  #
-  # 0 = ignored, 1 = not ignored, anything else is a git fault this must not read
-  # as "not ignored" — that direction loses the finding silently.
+  # Ask git about each prefix, shortest first: `git check-ignore` refuses a path
+  # beyond a symlink. An exit other than 0 or 1 is a git fault.
   ignored=""
   prefix=""
   IFS='/' read -r -d '' -a parts < <(printf '%s\0' "${resolved}")
@@ -115,10 +80,7 @@ while IFS= read -r -d '' entry; do
       exit "${rc}"
       ;;
     esac
-    # This component is a symlink here, so git refuses every deeper prefix. Every
-    # prefix up to it says "no rule covers this", which is the verdict.
-    # Written as an `if` because a bare `[[ … ]] && break` that evaluates false is
-    # the loop body's last command, and `set -e` would end the script there.
+    # Git refuses each deeper prefix past a symlink. An `if` survives `set -e`.
     if [[ -L "${prefix}" ]]; then
       break
     fi

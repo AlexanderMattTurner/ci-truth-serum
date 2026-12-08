@@ -2,19 +2,19 @@
 """
 Run every check in a ci-truth-serum tier under a single hook id.
 
-A consumer enables one aggregate, such as ``check-tier1``, so a check added to the tier
-later runs with no change to the consumer's ``.pre-commit-config.yaml``.
+A consumer enables one aggregate, such as ``check-tier1``, and gets each check that the
+tier adds, with no change to its ``.pre-commit-config.yaml``.
 
 Each member runs as its standalone hook does. A workflow lint finds its own input and
 ignores the file list. A content lint gets only the files of its kind, by ``identify``.
-A content lint with no file of its kind cannot run. The run names it on stderr, so a
-partial run does not read as a clean tier.
+The run names a content lint with no file of its kind on stderr, so a partial run does
+not read as a clean tier.
 
 A member gets its flags from ``.ci-truth-serum.toml`` and from ``--check-arg
 <check>=<flag>``. Repeat ``--check-arg`` to pass several flags, one token each.
 
 Five hooks are not aggregated, so a consumer enables each one on its own:
-  - ``check-stale-opt-out`` runs the covered checks again, so a tier would run them twice.
+  - ``check-stale-opt-out`` runs the covered checks again.
   - ``check-absolute-symlinks`` is a shell hook, not a Python module.
   - ``check-lockstep-pins`` and ``check-env-symmetry`` compare values that each repo sets.
   - ``check-bash32-portability`` needs a ``files:`` that names the scripts for macOS.
@@ -66,8 +66,8 @@ from _cts_registry import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
 _COMMENT_TAGS = frozenset({"shell", "python", "javascript", "ts"})
 _PROSE_TAGS = frozenset({"markdown", "rst"})
 
-# check_conclusion_coverage's repository override. A commit can change only this
-# file, so the check must see it to know that it must verify the tree again.
+# check_conclusion_coverage's repository override. A commit that changes only this
+# file must still make that check verify the tree.
 _CONCLUSION_CONFIG = re.compile(r"(?:^|/)\.github/conclusion-coverage\.ya?ml$")
 
 
@@ -111,8 +111,7 @@ def selected_files(kind: str, files: list[str]) -> list[str] | None:
     """The file arguments a KIND member receives, or None when it cannot run.
 
     A workflow lint finds its own input, so it always runs and takes no arguments.
-    None tells the caller that a content lint had nothing to scan. That case and a
-    pass have the same exit code.
+    None means that a content lint had nothing to scan, which a pass cannot show.
     """
     if kind == WORKFLOW:
         return []
@@ -147,8 +146,8 @@ class TierRun(NamedTuple):
 def run_check(module: str, argv: list[str]) -> CheckRun:
     """Run one member as its own subprocess; return its exit code and output.
 
-    Several members run at once, so the output is captured. The caller then
-    prints each member's output whole, in registry order.
+    Members run at once, so the caller prints each captured output whole, in
+    registry order.
     """
     done = subprocess.run(
         [sys.executable, "-m", f"ci_truth_serum.{module}", *argv],
@@ -161,8 +160,7 @@ def run_check(module: str, argv: list[str]) -> CheckRun:
 def workers() -> int:
     """How many members may run at once.
 
-    The bound is one worker per core. The ceiling stops a large machine from
-    starting ninety interpreters.
+    The bound is one worker per core, and at most 8.
     """
     return max(1, min(os.cpu_count() or 1, 8))
 
@@ -187,8 +185,7 @@ def run_whole_list(
 
     rc = 0
     with ThreadPoolExecutor(max_workers=workers()) as pool:
-        # `map` yields in registry order. Each run prints as it yields, so a job
-        # that Actions cancels at its cap keeps the findings already in hand.
+        # Each run prints as `map` yields it, so a cancelled job keeps its findings.
         for run in pool.map(one, members):
             sys.stdout.buffer.write(run.stdout)
             sys.stderr.buffer.write(run.stderr)
@@ -206,7 +203,7 @@ def run_in_process(module: str, argv: list[str]) -> int:
     raises prints its traceback and fails, and the other members still run.
     """
     try:
-        # The import is inside the boundary, so an import error fails only this member.
+        # An import error here fails only this member.
         check = importlib.import_module(f"ci_truth_serum.{module}")
         return check.main(argv)
     except SystemExit as stop:
@@ -258,7 +255,7 @@ def _run_files(
     seconds: dict[str, float],
 ) -> int:
     """The per-file loop itself, in this process: every member of each file in
-    turn. See `run_per_file` for why it is file-outer."""
+    turn."""
     # `run_members` already classified each member's files, so reuse that answer.
     mine = {module: set(argv) for module, argv in members}
     rc = 0
@@ -329,8 +326,8 @@ def run_per_file(
     try:
         pool = ProcessPoolExecutor(max_workers=workers(), mp_context=context)
     except (NotImplementedError, OSError):
-        # A host with no working semaphores (no `/dev/shm`) cannot start a pool.
-        # The serial loop reaches the same answer, only on one core.
+        # A host with no working semaphores (no `/dev/shm`) cannot start a pool,
+        # so the serial loop runs.
         return _run_files(members, files, extra, seconds)
     with pool:
         runs = pool.map(_run_chunk, shares, chunks, [extra] * len(chunks), chunksize=1)
@@ -371,8 +368,7 @@ def run_members(
     members with no file of their kind, and each member's seconds.
 
     EXTRA maps a module to its flags, which go before the file arguments. The
-    second value tells a member that never ran from one that passed. The third
-    value names the slow member in a capped job.
+    second value tells a skip from a pass.
     """
     extra = extra or {}
     rc = 0
@@ -512,8 +508,7 @@ def main(argv: list[str] | None = None) -> None:
         )
         raise SystemExit(2)
 
-    # A check both skipped and configured is a contradiction: the flags would
-    # silently do nothing, and the caller believes they configured the check.
+    # A check both skipped and configured is a contradiction: its flags do nothing.
     contradictory = skips & set(extra)
     if contradictory:
         print(

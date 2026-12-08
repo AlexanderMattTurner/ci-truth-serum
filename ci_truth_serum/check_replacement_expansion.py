@@ -5,8 +5,8 @@
 their replacement for patterns: JavaScript expands ``$$``, ``$&``, ``$'``, "$`"
 and ``$1``, and Python expands ``\\1`` and ``\\g<name>``. When the
 replacement is ASSEMBLED from other values, one of these characters in a value
-silently rewrites the output. A changelog fragment that quoted ``$'…'`` once
-copied the rest of CHANGELOG.md into a release section.
+silently rewrites the output. For example, ``$'`` inserts all the text after
+the match.
 
 Fix it with a FUNCTION replacer, which inserts its return value verbatim:
 ``replace(marker, () => insert)`` or ``re.sub(pattern, lambda _: insert, text)``.
@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-# `iter_nodes` walks any tree-sitter tree, whichever grammar built it.
+# `iter_nodes` walks a tree from any tree-sitter grammar.
 from _cts_bash_ast import iter_nodes  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_js_ast import parse  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import run_file_cli, run_source_checks  # noqa: E402,I001  # pylint: disable=wrong-import-position
@@ -138,7 +138,7 @@ def _py_assembled(node: ast.expr) -> bool:
 
 
 def _py_has_str_leaf(node: ast.expr) -> bool:
-    """True when a `+`/`%` chain has a string somewhere in it."""
+    """True when a `+`/`%` chain has a string in it."""
     if isinstance(node, ast.JoinedStr):
         return True
     if isinstance(node, ast.Constant):

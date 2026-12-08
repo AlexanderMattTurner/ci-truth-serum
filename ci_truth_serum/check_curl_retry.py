@@ -42,7 +42,7 @@ from _cts_bash_ast import word_nodes  # noqa: E402,I001  # pylint: disable=wrong
 
 OPT_OUT = "curl-retry-ok"
 
-# The two shapes this check reports, each with its own message below.
+# The two shapes that this check reports.
 ARM_MISSING = "missing"
 ARM_NARROW = "narrow"
 

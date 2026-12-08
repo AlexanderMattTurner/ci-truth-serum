@@ -4,7 +4,7 @@
 "Fails gracefully" reads as a guarantee but names no input, output or exit code.
 State the behaviour instead: "on a read-only cache, pip exits 0 and skips the write".
 The check reads every line of a Markdown or reStructuredText file, and only the
-real comments of a code file. A `.txt` file is often data, so it is not prose.
+real comments of a code file. A `.txt` file counts as data.
 Opt out with `allow-graceful: <what actually happens>` on the flagged line or the
 line above, in any comment syntax. `--prose` reads each PATH as one document, and
 one such annotation excuses all of it.
@@ -40,13 +40,13 @@ MESSAGE = (
 def violations(
     text: str, prose: bool, comments: dict[int, str] | None = None, path: str = ""
 ) -> list[int]:
-    """1-based line numbers where the word appears without an annotation.
+    """1-based lines where the word appears without an annotation.
 
-    COMMENTS maps a line to its comment body. PROSE mode reads every line."""
+    COMMENTS maps a line to its comment body."""
     lines = source_lines(text, path)
     if comments is None:
         comments = text_comments(text)
-    # In PROSE mode the whole line can carry the marker.
+    # In PROSE mode, the marker can sit anywhere on a line.
     surface = dict(enumerate(lines, 1)) if prose else comments
     hits: list[int] = []
     for lineno, raw in enumerate(lines, 1):
