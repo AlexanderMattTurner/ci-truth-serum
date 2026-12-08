@@ -60,6 +60,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+    LINE_KEY,
     has_trigger,
     key_block_lines,
     parse_optout_marker,
@@ -140,7 +141,7 @@ def notifier_steps(doc: dict, matcher: "re.Pattern[str]") -> list[dict]:
         if not isinstance(job, dict):
             continue
         job_gate = job.get("if", "")
-        job_line = job.get("__line__", 1)
+        job_line = job.get(LINE_KEY, 1)
         if isinstance(job.get("uses"), str) and matcher.search(job["uses"]):
             found.append(
                 {
@@ -159,7 +160,7 @@ def notifier_steps(doc: dict, matcher: "re.Pattern[str]") -> list[dict]:
                 continue
             found.append(
                 {
-                    "line": step.get("__line__", job_line),
+                    "line": step.get(LINE_KEY, job_line),
                     "job": str(job_name),
                     "name": str(step.get("name") or step.get("uses") or "run step"),
                     "step_gate": step.get("if", ""),

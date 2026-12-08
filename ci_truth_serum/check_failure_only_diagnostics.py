@@ -92,6 +92,7 @@ from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
     unquote,
 )
 from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+    LINE_KEY,
     annotated_near,
     LineLoader,
     MESSAGE_PREFIX,
@@ -380,7 +381,7 @@ def _check_steps(
         work = diagnostic_work(step)
         if work is None:
             continue
-        line = step.get("__line__")
+        line = step.get(LINE_KEY)
         line = line if isinstance(line, int) else key_line
         label = step.get("name")
         # Both gates have to let the step run, so either one can lose the

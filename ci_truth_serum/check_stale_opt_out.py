@@ -30,6 +30,7 @@ from types import ModuleType
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _cts_files import read_text_or_none  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_comments import marker_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     OptOutAudit,
@@ -172,9 +173,8 @@ def _credited(
 
 def judge(path: str, members: list[Owner], extra: dict[str, list[str]]) -> int:
     """Print each stale annotation in PATH; return 1 when any printed."""
-    try:
-        text = Path(path).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+    text = read_text_or_none(path)
+    if text is None:
         return 0
     mine = [o for o in members if o.judged and matches(path, o.check.kind)]
     if not mine:

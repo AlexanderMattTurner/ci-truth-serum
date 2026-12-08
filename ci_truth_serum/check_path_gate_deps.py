@@ -30,7 +30,9 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _cts_files import read_text_or_none  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+    LINE_KEY,
     LineLoader as _LineLoader,
     _job_blocks,
     workflow_files,
@@ -311,7 +313,7 @@ def analyze(doc: object, text: str, read_repo_file) -> list[tuple[int | None, st
         gates = gate_refs(job, set(decide_jobs))
         if not gates:
             continue
-        line = job.get("__line__")
+        line = job.get(LINE_KEY)
         # The job skips only when EVERY referenced gate is closed.
         patterns = [pat for gate in gates for pat in compiled[gate]]
         seed_patterns = [pat for gate in gates for pat in seeds[gate]]
@@ -366,10 +368,7 @@ def analyze(doc: object, text: str, read_repo_file) -> list[tuple[int | None, st
 
 def _read_repo_file(rel: str) -> str | None:
     """Text of a repo-relative file under REPO_ROOT, or None when it is absent."""
-    try:
-        return (REPO_ROOT / rel).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
+    return read_text_or_none(REPO_ROOT / rel)
 
 
 def check_file(path: Path) -> list[tuple[int | None, str]]:

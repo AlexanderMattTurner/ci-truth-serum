@@ -32,6 +32,7 @@ from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
     parse,
 )
 from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+    LINE_KEY,
     LineLoader,
     annotated_near,
     workflow_files,
@@ -107,7 +108,7 @@ def violations(text: str, agent_actions: tuple[str, ...]) -> list[tuple[int, str
             if downstream and isinstance(run, str):
                 run_lines = source_lines(run)
                 said = shell_comments(run)
-                step_line = step.get("__line__", 1)
+                step_line = step.get(LINE_KEY, 1)
                 for lineno, code in bare_python_words(run):
                     if annotated_near(run_lines, lineno, OPT_OUT, comments=said):
                         continue

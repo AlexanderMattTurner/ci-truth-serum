@@ -42,6 +42,7 @@ from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
 )
 from _cts_js_ast import is_js_source  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+    LINE_KEY,
     LineLoader,
     annotated_near,
     workflow_files,
@@ -254,7 +255,7 @@ def _secondary_checkouts(steps: list[JsonObject]) -> list[tuple[str, int]]:
             continue
         if not _is_this_repository(with_inputs.get("repository")):
             continue
-        found.append((path.strip().strip("/"), step.get("__line__", 1)))
+        found.append((path.strip().strip("/"), step.get(LINE_KEY, 1)))
     return found
 
 
@@ -366,7 +367,7 @@ def executions(text: str, workflow: Path) -> list[Execution] | None:
             working_directory = _working_directory(doc, job, step)
             if working_directory is None:
                 continue
-            line = step.get("__line__", 1)
+            line = step.get(LINE_KEY, 1)
             for directory, checkout_line in checkouts:
                 found += [
                     Execution(

@@ -22,6 +22,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+    LINE_KEY,
     LineLoader,
     annotated_near,
     container_block_end,
@@ -136,7 +137,7 @@ def analyze(doc: object, text: str) -> list[tuple[int, str]]:
             names = runner_vars(script)
             if not names:
                 continue
-            step_line = step.get("__line__")
+            step_line = step.get(LINE_KEY)
             if not isinstance(step_line, int):
                 step_line = 1
             if annotated_near(

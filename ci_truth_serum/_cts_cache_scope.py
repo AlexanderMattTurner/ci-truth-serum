@@ -43,6 +43,7 @@ from _cts_gha_expr import (  # pylint: disable=wrong-import-position
     parse as parse_expression,
 )
 from _cts_step_reach import tokens  # pylint: disable=wrong-import-position
+from _cts_workflow import drop_line_key  # pylint: disable=wrong-import-position
 
 # An action that caches. `actions/cache` and its `restore`/`save` sub-actions
 # cache whatever their `path` names. A setup action caches one package manager's
@@ -147,12 +148,8 @@ class Context(NamedTuple):
 
 
 def env_of(container: object) -> dict:
-    env = container.get("env") if isinstance(container, dict) else None
-    return (
-        {k: v for k, v in env.items() if k != "__line__"}
-        if isinstance(env, dict)
-        else {}
-    )
+    """The `env:` mapping of a workflow, job or step, without the line tag."""
+    return drop_line_key(container.get("env") if isinstance(container, dict) else None)
 
 
 def _render(

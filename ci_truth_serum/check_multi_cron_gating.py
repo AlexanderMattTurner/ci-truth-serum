@@ -28,6 +28,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+    LINE_KEY,
     LineLoader,
     _classification_text,
     _job_blocks,
@@ -131,7 +132,7 @@ def violations(text: str) -> list[tuple[int, str]]:
     if not isinstance(schedule, list):
         return []
     crons = [
-        (str(entry["cron"]), entry.get("__line__", 1))
+        (str(entry["cron"]), entry.get(LINE_KEY, 1))
         for entry in schedule
         if isinstance(entry, dict) and "cron" in entry
     ]
@@ -147,7 +148,7 @@ def violations(text: str) -> list[tuple[int, str]]:
     answered: set[str] = set()
     found: list[tuple[int, str]] = []
     for name, cfg in jobs.items():
-        if name == "__line__" or not isinstance(cfg, dict):
+        if name == LINE_KEY or not isinstance(cfg, dict):
             continue
         block = blocks.get(str(name))
         line = block[0] if block else 1

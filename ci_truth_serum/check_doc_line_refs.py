@@ -35,6 +35,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _cts_files import read_text_or_none  # noqa: E402,I001  # pylint: disable=wrong-import-position
 from _cts_linecheck import run_file_cli  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
 # A source path immediately followed by :line or :line-range. The extension gate
@@ -106,9 +107,8 @@ def main(argv: list[str]) -> int:
     for path in argv:
         if Path(path).name == "CHANGELOG.md":
             continue
-        try:
-            text = Path(path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        text = read_text_or_none(path)
+        if text is None:
             continue
         for lineno, match in violations(text):
             print(f"{path}:{lineno}: `{match}` — {MESSAGE}", file=sys.stderr)

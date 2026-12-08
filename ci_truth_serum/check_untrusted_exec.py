@@ -37,6 +37,7 @@ from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-p
     unquote,
 )
 from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+    LINE_KEY,
     LineLoader as _LineLoader,
     annotation_re,
     declared_events,
@@ -431,7 +432,7 @@ def merge_ref_executions(doc: dict, cfg: dict) -> tuple[int | None, list[str]]:
         checkout = _own_checkout(step)
         if checkout is None:
             pending += [
-                (step.get("__line__"), label)
+                (step.get(LINE_KEY), label)
                 for label, where in step_execution_dirs(step)
                 if _tree_holding(where, trees)
             ]
@@ -455,7 +456,7 @@ def _secret_names(value: object) -> set[str]:
         parts = [
             _secret_names(part)
             for key, val in value.items()
-            if key != "__line__"
+            if key != LINE_KEY
             for part in (key, val)
         ]
     elif isinstance(value, list):
@@ -521,7 +522,7 @@ def analyze(doc: object, already_reported: frozenset[str] = frozenset()) -> list
             for step in _steps(cfg):
                 labels = [lb for lb in step_executions(step) if lb not in forms]
                 if labels and line is None:
-                    line = step.get("__line__")
+                    line = step.get(LINE_KEY)
                 forms += labels
         else:
             line, forms = merge_ref_executions(doc, cfg)

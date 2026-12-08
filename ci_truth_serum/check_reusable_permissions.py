@@ -29,6 +29,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
+    LINE_KEY,
     LineLoader as _LineLoader,
     _classification_text,
     _job_blocks,
@@ -79,8 +80,8 @@ def grant(permissions: object, unknown: int) -> Grant | None:
             {
                 str(scope): LEVELS.get(str(value).strip(), unknown)
                 for scope, value in permissions.items()
-                # `__line__` is the line tag LineLoader adds, not a scope.
-                if scope != "__line__"
+                # `LINE_KEY` is the line tag LineLoader adds, not a scope.
+                if scope != LINE_KEY
             },
         )
     return (unknown, {})
@@ -132,7 +133,7 @@ def requirements(path: Path, seen: set[str] | None = None) -> Grant:
 
     needed, contributed = NOTHING, False
     for job_id, job in jobs.items():
-        if job_id == "__line__" or not isinstance(job, dict):
+        if job_id == LINE_KEY or not isinstance(job, dict):
             continue
         declared = grant(job.get("permissions"), CALLEE_UNKNOWN) or workflow_grant
         if declared is not None:
@@ -203,9 +204,9 @@ def analyze(doc: object, text: str) -> list[tuple[int | None, str]]:
     found: list[tuple[int | None, str]] = []
     for job_id, job in doc["jobs"].items():
         callee = local_callee(job)
-        if job_id == "__line__" or callee is None:
+        if job_id == LINE_KEY or callee is None:
             continue
-        line = job.get("__line__")
+        line = job.get(LINE_KEY)
         block = blocks.get(job_id, (0, ""))[1]
         reason, error = suppression(block)
         if error:
