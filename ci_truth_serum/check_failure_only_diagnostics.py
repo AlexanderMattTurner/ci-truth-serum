@@ -1,80 +1,25 @@
 #!/usr/bin/env python3
 """Fail a diagnostics step that GitHub skips on the run it is there to explain.
 
-A job that collects evidence writes the evidence out at the end: an
-`actions/upload-artifact` step holding the logs, or a `run:` step calling a
-script such as `.github/scripts/collect-diagnostics.sh`. Almost every one of
-them is gated `if: failure()`, because the evidence is only interesting when
-something went wrong.
-
-`failure()` is false when the run is CANCELLED, and cancellation is how GitHub
-reports the failures the evidence matters most for. A job that passes its
-`timeout-minutes` ends **cancelled**, not failed. So does a job a
-`concurrency:` group supersedes, and a job a human stops. The step gated
-`failure()` reads "skipped" in the run summary, the artifact never uploads, and
-the one log line that survives is "The operation was canceled."
-
-Worked case from the repository this lint came out of. A Playwright job had a
-20-minute budget and an `if: failure()` upload of `playwright-report/`. A slow
-run took 21 minutes. GitHub cancelled it, the upload was skipped, and the report
-that held the failing trace was destroyed with the runner. Three people re-ran
-the job over two days to try to reproduce a hang that only appeared under load.
-`if: always()` on that one step would have kept the report from the first run.
-
-WHAT THIS CHECK ASKS. The condition on a diagnostics step must NAME
-cancellation. `always()` names it, and so does a plain `cancelled()`:
+A diagnostics step is often gated `if: failure()`. That gate is false on a
+cancelled run, and a job that passes its `timeout-minutes` ends cancelled. For
+example, a Playwright job with a 20-minute budget took 21 minutes. GitHub
+cancelled it, so its `if: failure()` upload of `playwright-report/` did not run.
+The `if:` of a diagnostics step, and of its job, must name cancellation:
 
     if: always()                    # runs on success, failure and cancel
     if: failure() || cancelled()    # the two red outcomes, no success upload
 
-WHAT COUNTS AS A DIAGNOSTICS STEP, and nothing else does:
+A negated mention such as `!cancelled()` does not count. A diagnostics step is:
 
-  * a step that uploads an artifact (`actions/upload-artifact`, or a fork or
-    local action whose name ends the same way);
-  * a step that RUNS a script whose file name says it collects evidence —
-    `collect-logs.sh`, `dump-artifacts.py`, `diagnostics.sh`, `triage.mjs`;
-  * a `uses: ./…` local action whose directory name says the same, or whose
-    steps hold any of the above.
+- a step that uploads an artifact with `actions/upload-artifact` or a fork of it;
+- a step that runs a script whose name says it collects evidence, like `dump-logs.sh`;
+- a local action whose directory name says the same, or whose steps hold one of these.
 
-The `run:` body is read on the real bash grammar (`_cts_bash_ast`), so a script name
-inside a message a command prints, or inside a heredoc, is text and not a call.
-See `.claude/rules/shell-lint-parsing.md`. Running a script is also not the same
-as naming one: the program is the command's NAME, or an interpreter's first
-non-flag operand. `rm ci/collect-logs.sh` deletes that file and `tool --exclude
-ci/collect-logs.sh` passes it as an option value, so neither is a call.
-
-A composite action is followed, because it hides its steps behind one `uses:`
-line. `uses: ./.github/actions/playwright` around an `actions/upload-artifact`
-step loses the report on a cancel exactly as an inline upload does, and its
-directory name says nothing about evidence.
-
-A GitHub `if:` expression is not YAML and GitHub ships no grammar for it, so the
-condition is read with a regex, the way `check_conclusion_coverage` and
-`check_multi_cron_gating` read theirs. The check reads a MENTION of
-cancellation, not the truth value of the whole expression: it cannot know what
-`steps.x.outcome` holds. A negated mention does not count, because
-`failure() && !cancelled()` and `failure() && !(cancelled())` still cannot run
-on a cancel.
-
-The job's own `if:` is judged too. A gate at the job level skips every step
-under it, so a diagnostics job gated `if: failure()` loses its artifacts in
-exactly the same way. Both gates have to let the step run, so either one can
-lose the evidence on its own: a step gated `always()` inside a job gated
-`failure()` never starts. The message names the step's own condition first,
-because that is the one its author wrote for this step.
-
-This lint is opinionated (Tier 2): it prescribes one gate for a class of loss
-that never goes red. The step is skipped, the job is cancelled, and no check
-reports that the evidence is gone.
-
-Opt out with `# failure-only-diagnostics-ok: <reason>` on the flagged step, or
-in the comment block directly above it. The reason is REQUIRED; a bare
-annotation does not suppress. The annotation is scoped to the ONE step it sits
-on, so a job that keeps a deliberate `failure()` upload still gets a finding on
-its next diagnostics step. It must also be a real YAML comment: the token is
-read out of the comment spans PyYAML itself reports (`comment_view`), so a
-`name: "# failure-only-diagnostics-ok: …"` string value cannot turn this check
-off.
+The check reads a `run:` body with the bash grammar, so `rm collect-logs.sh` runs
+no script. It reads an `if:` with a regex, because GitHub ships no grammar for it.
+Opt out with `# failure-only-diagnostics-ok: <reason>` in a real YAML comment on
+the step or directly above it. The reason is required.
 """
 
 import re
@@ -120,10 +65,7 @@ MESSAGE = (
     f"'# {OPT_OUT}: <reason>'."
 )
 
-# GitHub's status functions, read out of an `if:` scalar. `always()` runs the
-# step on every conclusion, cancellation included; `cancelled()` names it
-# outright. The lookbehind keeps a property path out of it: `steps.x.cancelled()`
-# is not the function.
+# The status functions in an `if:` scalar. The lookbehind skips `steps.x.cancelled()`.
 _FAILURE = re.compile(r"(?<![\w.])failure\s*\(\s*\)")
 # Every character `str.splitlines()` treats as a line boundary. `comment_view`
 # keeps them, so its line count matches the text it was built from.
@@ -131,12 +73,9 @@ _COVERING_CALL = re.compile(r"(?<![\w.])(?:cancelled|always)\s*\(\s*\)")
 
 
 def _negated(prefix: str) -> bool:
-    """True when PREFIX — the text before a status call — negates that call.
+    """True when PREFIX, the text before a status call, negates that call.
 
-    A `!` reaches its call through any number of opening parentheses:
-    `!cancelled()` and `!(cancelled())` say the same thing, and both keep the
-    step off the cancelled run. The walk therefore drops trailing whitespace and
-    `(` before it looks for the `!`.
+    A `!` reaches its call through opening parentheses, as in `!(cancelled())`.
     """
     trimmed = prefix.rstrip()
     while trimmed.endswith("("):
@@ -144,15 +83,10 @@ def _negated(prefix: str) -> bool:
     return trimmed.endswith("!")
 
 
-# An action that writes a run's files out where a human can read them after the
-# runner is gone. Matched on the action path with its ref stripped, so a fork
-# (`my-org/upload-artifact`) and the sub-path form both count.
+# An artifact upload, matched on the action path without its ref, so a fork counts.
 _UPLOAD_ACTION = re.compile(r"(?:^|/)upload-(?:pages-)?artifacts?(?:/|$)")
 
-# A file name that says the thing it runs exists to collect evidence. Read on a
-# normalized base name (lower case, every run of non-alphanumerics folded to one
-# `-`, the extension dropped), so `collect_logs.sh` and `collect-logs.py` are
-# one pattern rather than four.
+# A file name that says it collects evidence, read after `_normalize`.
 _DIAGNOSTIC_NAME = re.compile(
     r"(?:^|-)(?:"
     r"diagnostics?"
@@ -163,8 +97,7 @@ _DIAGNOSTIC_NAME = re.compile(
     r")(?:-|$)"
 )
 
-# A word that stands in FRONT of the real program and runs it: the program is the
-# next word, not this one.
+# A word that runs the next word as the real program.
 _WRAPPERS = frozenset({"sudo", "command", "env", "nohup", "time", "exec", "retry"})
 # A program whose first non-flag operand is the script it runs. Anything else is
 # read as the program itself, so `rm x.sh` names a program called `rm`.
@@ -190,18 +123,9 @@ _INTERPRETERS = frozenset(
 
 
 def covers_cancellation(condition: object) -> bool:
-    """True when CONDITION can be true on a cancelled run.
+    """True when CONDITION mentions `always()` or `cancelled()` without a `!`.
 
-    A mention of `always()` or of `cancelled()` is the evidence that the author
-    decided what happens on a cancel. A negated mention is not: `!cancelled()`,
-    `!(cancelled())` and `failure() && !cancelled()` all keep the step off the
-    cancelled run.
-
-    KNOWN GAP: a `!` that negates a whole GROUP rather than one call —
-    `!(failure() || cancelled())` — reads here as a plain mention, so such a
-    condition passes. Judging it needs the value of the group, and this check
-    reads a mention rather than evaluating an expression GitHub ships no grammar
-    for. The two shapes an author writes in practice are covered above.
+    Known gap: `!(failure() || cancelled())` negates a group, so it passes.
     """
     text = str(condition)
     return any(
@@ -217,23 +141,16 @@ def gated_on_failure(condition: object) -> bool:
 
 
 def _normalize(token: str) -> str:
-    """The base name of TOKEN, extension dropped, folded to lower-case words
-    joined by single hyphens — the one spelling `_DIAGNOSTIC_NAME` reads."""
+    """The base name of TOKEN without its extension, as lower-case words and hyphens."""
     name = PurePosixPath(token.strip()).name
     stem = name.split(".", 1)[0]
     return re.sub(r"[^a-z0-9]+", "-", stem.lower()).strip("-")
 
 
 def _invoked(words: list[str]) -> str | None:
-    """The program WORDS runs, once its wrapper prefixes and its interpreter are
-    stripped, or None when WORDS runs no program of its own.
+    """The program that WORDS runs after its wrappers and interpreter, or None.
 
-    This is the difference between running a script and naming one. `rm
-    ci/collect-logs.sh` deletes the file, `cat ci/collect-logs.sh` prints it, and
-    `tool --exclude ci/collect-logs.sh` passes it as an option value. None of the
-    three runs it, so reading every argument as a call would flag all three. The
-    program is the command's NAME, or the first non-flag operand when that name
-    is an interpreter — the one position a script actually runs from.
+    The program is the command name, or the first operand of an interpreter.
     """
     rest = [word for word in words if word]
     while rest and PurePosixPath(rest[0]).name in _WRAPPERS:
@@ -246,11 +163,7 @@ def _invoked(words: list[str]) -> str | None:
 
 
 def _script_names(script: str) -> list[str]:
-    """The evidence-collecting scripts SCRIPT runs, named for the message.
-
-    A command whose first word only prints text runs nothing — its arguments are
-    the message, not a call.
-    """
+    """The evidence scripts that SCRIPT runs. A printing command runs nothing."""
     found: list[str] = []
     # `command_words` keeps the command's NAME one word, which `_invoked` reads
     # off the head; `command_arguments` would hand back `bin/foo` in pieces.
@@ -265,14 +178,9 @@ def _script_names(script: str) -> list[str]:
 
 
 def _action_work(uses: str, seen: frozenset) -> str | None:
-    """What the local composite action USES collects, or None when it collects
-    nothing.
+    """What the local composite action USES collects, or None.
 
-    A composite hides its steps behind one `uses:` line, so a caller gated on
-    failure() skips an upload written inside it — and the directory name need not
-    say so: `uses: ./.github/actions/playwright` around an `actions/upload-artifact`
-    step loses the report exactly the same way. SEEN breaks a cycle between two
-    actions that use each other.
+    SEEN stops a cycle between two actions that use each other.
     """
     target = action_path(uses, REPO_ROOT)
     if target is None or target in seen:
@@ -290,8 +198,7 @@ def _action_work(uses: str, seen: frozenset) -> str | None:
 
 
 def diagnostic_work(step: dict, seen: frozenset = frozenset()) -> str | None:
-    """What STEP does with a run's evidence, phrased for the message, or None
-    when the step collects none."""
+    """What STEP does with the evidence of a run, for the message, or None."""
     uses = step.get("uses")
     if isinstance(uses, str):
         action = uses.split("@", 1)[0].strip().rstrip("/")
@@ -322,13 +229,9 @@ def _containers(doc: dict) -> list[tuple[str, dict]]:
 
 
 def check_file(path: Path) -> list[tuple[int, str]]:
-    """(line, message) for every diagnostics step this workflow or composite
-    action skips on a cancelled run.
+    """(line, message) for every diagnostics step that skips on a cancelled run.
 
-    A file this check cannot parse — the workflow itself, or a composite action
-    one of its steps uses — is reported as a violation rather than passed as
-    clean, so a syntax error can never read as "every diagnostics step here
-    survives a cancel"."""
+    A file that the check cannot parse is itself a violation."""
     try:
         return _check_parsed(path)
     except yaml.YAMLError as err:
@@ -383,10 +286,7 @@ def _check_steps(
         line = step.get("__line__")
         line = line if isinstance(line, int) else key_line
         label = step.get("name")
-        # Both gates have to let the step run, so either one can lose the
-        # evidence on its own: a step gated `always()` inside a job gated
-        # `failure()` never starts at all. The step's own condition is named
-        # first, because that is the one its author wrote for this step.
+        # Both gates must let the step run. The message names the step gate first.
         gates = (
             (
                 step.get("if"),
@@ -410,8 +310,7 @@ def main() -> int:
         try:
             findings = check_file(path)
         except PathologicalInputError as err:
-            # A shape the grammar cannot parse safely fails LOUDLY: skipping it
-            # would false-green exactly the input this lint exists to read.
+            # A shape that the grammar cannot parse fails loudly.
             print(f"::error file={rel}::{err}")
             total += 1
             continue

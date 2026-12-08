@@ -1,77 +1,27 @@
 #!/usr/bin/env python3
 """Ban ``flock <number>`` — a lock taken on a hardcoded file descriptor.
 
-``flock`` has two operand forms. Given a PATH it opens the file itself, and the
-descriptor is its own business. Given a NUMBER it locks a descriptor the caller
-already opened, and that number is now a name shared with every process in the
-same descriptor table::
-
-    exec 9>/var/lock/deploy
-    flock -x 9                     # locks whatever fd 9 is, right now
-
-SCOPE. The pair above is the DOCUMENTED util-linux idiom and this rule does not
-judge it: a file that opens the descriptor itself, with an ``exec 9>``, owns
-that number for the rest of the script, and separate processes still contend on
-the same lock. What this rule reports is a `flock <number>` whose file never
-opens that number::
+Given a NUMBER, ``flock`` locks a descriptor that the caller already opened. The
+check flags such a call when its file never opens that number::
 
     flock -x 200                   # who opened 200? not this script
 
-Two things then go wrong, and neither one leaves a red check.
-
-The first is an ABORT. When the descriptor is not open, ``flock`` exits
-non-zero, and a ``set -e`` caller dies at a line that reads like a lock
-acquisition rather than a missing redirect.
-
-The second is a COLLISION. The number is a name shared with every process in
-the same descriptor table, so the lock now depends on a caller, a test harness
-or a CI wrapper having opened that exact number and nothing else having reused
-it. When something else holds it, ``flock`` locks the wrong file: two runs both
-proceed, and the job reports success while the lock guarded nothing.
-
-The fix is to open the descriptor in the file that locks it, and to let the
-shell allocate the number (bash 4.1 and later)::
+When fd 200 is not open, ``flock`` exits non-zero, and ``set -e`` stops the script.
+When another file holds fd 200, ``flock`` locks that file, and two runs both
+proceed. Open the descriptor in the same file, and let bash 4.1 pick the number::
 
     exec {lock_fd}>/var/lock/deploy
     flock -x "$lock_fd"
 
-The shell picks a number no-one is using, so no caller can collide with it.
-An `exec 9>FILE` in the same file passes too.
-
-``--no-exec-exemption`` reports that pairing as well. An `exec 9>FILE` replaces
-whatever fd 9 the caller passed in, such as a test harness's signal pipe. A
-repo whose callers hand descriptors to its scripts can ban every literal number.
-
-Only a LITERAL number is reported. A descriptor the shell computes
-(`flock -x "$lock_fd"`) is exactly the remedy, and a PATH operand
-(`flock /var/lock/x cmd`) is the other, self-contained form. Both pass.
-
-The decision is a node shape (``_cts_bash_ast``), never a text match. The
-operand must be an ARGUMENT of the command, so a `>&2` on the same line is a
-redirection and never read as an operand. `flock` must be the program the
-command runs, so `command -v flock` and a `flock 9` written inside a message a
-command prints are both text this rule does not judge, and so is a heredoc body.
-
-A PREFIX command runs the program after it, so `sudo flock 9` is still a call
-to `flock`. The prefixes are `command`, `doas`, `env`, `exec`, `nice`, `nohup`,
-`sudo` and `time`, each with its own options skipped. A repo's own wrapper
-function is a prefix too when ``--wrapper NAME`` names it (repeatable). The
-wrapper must run its first argument as the program, as `"$@"` does.
-
-A `flock` word in any other position is somebody else's argument:
-`helper --lock flock 9` names a tool.
-
-`sudo` and `doas` close every descriptor above 2 by default before they run
-the program.
-Behind them, the literal descriptor is never open, so an `exec 9>FILE` in the
-same file does not exempt the call.
-
-A file that takes the descriptor from its caller on purpose, by a contract
-written down somewhere, is a legitimate use of this form. Annotate with
-``# allow-fixed-fd: <reason>`` on the flagged line or the comment block above
-it. The reason is REQUIRED; a bare annotation does not suppress.
-
-Invoked by pre-commit with the staged shell files as arguments.
+An ``exec 9>FILE`` in the same file also passes, unless you give
+``--no-exec-exemption``. A computed descriptor and a PATH operand pass. The check
+reads a ``flock`` that a prefix runs, such as ``sudo flock 9``. ``--wrapper NAME``
+adds a wrapper function of the repo to the prefixes, and you can repeat it.
+``sudo`` and ``doas`` close every descriptor above 2, so the exec exemption does
+not apply behind them. The check parses the bash grammar, so a message or a heredoc
+body is text. A file that takes the descriptor from its caller by contract opts
+out with ``# allow-fixed-fd: <reason>`` on the line or the comment block above it.
+The reason is required.
 """
 
 import argparse
@@ -116,8 +66,7 @@ MESSAGE = (
 # name or an absolute path.
 _FLOCK_NAMES = frozenset({"flock"})
 
-# Commands that run the program named after them, each mapped to its own options
-# that take their value in the NEXT word. Every other option is a flag.
+# Commands that run the next program, each with its options that take the next word.
 _PREFIXES: dict[str, frozenset[str]] = {
     "command": frozenset(),
     "doas": frozenset({"-C", "-u"}),
@@ -163,23 +112,17 @@ _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # A file descriptor operand: a bare non-negative integer, quoted or not.
 _FD = re.compile(r"^[0-9]+$")
 
-# flock's long options that take their value in the NEXT word when written
-# without `=`. Every other long option it accepts is a flag.
+# The long options of flock that take the next word as a value when written without `=`.
 _VALUE_LONG_OPTIONS = frozenset(
     {"--wait", "--timeout", "--conflict-exit-code", "--command"}
 )
 
-# flock's short options that take a value: a timeout, an exit code, a command.
-# The rest (`-s`, `-x`, `-u`, `-n`, `-o`, `-F`) are flags.
+# The short options of flock that take a value: a timeout, an exit code, a command.
 _VALUE_SHORT_OPTIONS = frozenset("wEc")
 
 
 def _word_nodes(command: Node) -> list[Node]:
-    """COMMAND's argument-carrying children, in order, its own name first.
-
-    Redirects and assignment prefixes are left out. That exclusion is what keeps
-    a `>&2` from being read as a descriptor operand.
-    """
+    """The argument children of COMMAND in order, its name first, without redirects."""
     words: list[Node] = []
     for child in command.children:
         if child.type == "command_name":
@@ -190,11 +133,9 @@ def _word_nodes(command: Node) -> list[Node]:
 
 
 def _operand(words: list[str]) -> str | None:
-    """The first non-option word in WORDS, WORDS being the tokens after `flock`.
+    """The first non-option word in WORDS, the tokens after `flock`, or None.
 
-    None when the call carries no operand at all. Option reading stops at `--`,
-    which is where flock's own arguments end.
-    """
+    A `--` ends the options."""
     resume = 0
     for index, word in enumerate(words):
         if index < resume:
@@ -212,19 +153,16 @@ def _operand(words: list[str]) -> str | None:
 
 
 def _short_cluster_width(word: str) -> int:
-    """The number of words a short-option cluster spans, WORD included.
+    """The number of words that a short-option cluster spans, WORD included.
 
-    A cluster ends at the first letter that takes a value. That letter swallows
-    the rest of the cluster (`-w5`) or the next word (`-w 5`).
-    """
+    A letter that takes a value ends the cluster, as in `-w5` or `-w 5`."""
     for position, letter in enumerate(word[1:], start=1):
         if letter in _VALUE_SHORT_OPTIONS:
             return 1 if word[position + 1 :] else 2
     return 1
 
 
-# The `sudo` options that run no program: the words after them are the subject of a
-# listing, a validation or an edit, never a command `sudo` starts.
+# The `sudo` options that run no program, such as a listing or an edit.
 _NON_RUNNING_SUDO_OPTIONS = frozenset(
     {"-e", "--edit", "-K", "--remove-timestamp", "-l", "--list", "-v", "--validate"}
 )
@@ -236,11 +174,8 @@ _ASSIGNING_PREFIXES = frozenset({"env", "sudo"})
 def _skip_prefix_options(words: list[str], index: int, prefix: str) -> int:
     """The index of the first word at or after INDEX that is not an option of PREFIX.
 
-    An option in `_PREFIXES[PREFIX]` takes the next word too. A `NAME=VALUE`
-    operand of `env` or `sudo` sets a variable, so it is skipped as well. `--`
-    ends the options. A `sudo` option that runs no program returns `len(words)`,
-    so nothing after it counts as the program.
-    """
+    The walk also skips a `NAME=VALUE` operand. A `sudo` option that runs no
+    program gives `len(words)`."""
     value_options = _PREFIXES[prefix]
     skip_next = False
     for position in range(index, len(words)):
@@ -261,12 +196,8 @@ def _skip_prefix_options(words: list[str], index: int, prefix: str) -> int:
 
 
 def _flock_position(words: list[str], wrappers: frozenset[str]) -> tuple[int, bool]:
-    """The index of the `flock` word that WORDS run, and whether a prefix closed
-    the inherited descriptors first.
-
-    The index is -1 when WORDS run some other program. A lookup such as
-    `command -v flock` names the program but does not run it.
-    """
+    """The index of the `flock` word that WORDS run, or -1, and whether a prefix
+    closed the inherited descriptors first."""
     closed = False
     resume = 0
     for index, word in enumerate(words):
@@ -285,12 +216,9 @@ def _flock_position(words: list[str], wrappers: frozenset[str]) -> tuple[int, bo
 
 
 def _exec_descriptors(root: Node) -> set[str]:
-    """The literal descriptors an `exec` in this file binds.
+    """The literal descriptors that an `exec` in this file binds.
 
-    `exec 9>FILE` makes fd 9 this file's own for the rest of the run, which is
-    the documented pairing `flock 9` completes. A redirect on any other command
-    lasts only for that command, so it is not collected.
-    """
+    A redirect on any other command lasts only for that command."""
     opened: set[str] = set()
     for statement in iter_nodes(root, "redirected_statement"):
         command = statement.child_by_field_name("body")
@@ -312,12 +240,11 @@ def violations(
     wrappers: frozenset[str] = frozenset(),
     exec_exempts: bool = True,
 ) -> list[int]:
-    """1-based line numbers in TEXT where `flock` locks a literal descriptor that
-    TEXT never opens.
+    """1-based lines in TEXT where `flock` locks a literal descriptor that TEXT
+    never opens.
 
-    WRAPPERS names the repo's own wrapper functions. EXEC_EXEMPTS False also
-    reports a descriptor that an `exec` in TEXT opens. The finding is anchored on
-    the `flock` word, which is the line the annotation goes on.
+    WRAPPERS names wrapper functions. EXEC_EXEMPTS False also reports a descriptor
+    that an `exec` opens. The finding sits on the line of the `flock` word.
     """
     root = parse(text) if root is None else root
     lines = source_lines(text)
@@ -345,9 +272,7 @@ def violations(
 def main(argv: list[str]) -> int:
     """Run the detector over the files in ARGV.
 
-    A file the grammar refuses fails LOUDLY by name, and every other path is
-    still checked. An empty file list exits 2, because a pass over nothing is
-    not a clean pass.
+    A file that the grammar refuses fails by name. An empty file list exits 2.
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(

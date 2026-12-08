@@ -1,38 +1,20 @@
 #!/usr/bin/env python3
 """Catch workflow-introspecting guards that go blind when logic moves into scripts.
 
-A CI guard often enforces a safety invariant by scanning a job's inline `run:`
-text for a marker command and, when it finds one, asserting some property of that
-job. The canonical case: a job that rewrites git history (`git commit --amend`,
-`git rebase`) MUST check out with `fetch-depth: 0`, or an amend/rebase on the
-depth-1 graft orphans the commit and a force-push severs the PR from its base
-(GitHub then auto-closes it).
+A CI guard often scans the inline `run:` text of a job for a marker command. For
+example, a job that runs `git commit --amend` or `git rebase` must check out with
+`fetch-depth: 0`. When the command moves into `.github/scripts/<name>.sh` or a local
+composite action, the inline text no longer holds it. An inline-only guard then
+passes with no evidence.
 
-Such a guard has a silent blind spot. The moment the marker command is extracted
-out of the inline `run:` body into `.github/scripts/<name>.sh` (invoked as
-`run: bash .github/scripts/<name>.sh`) or into a local composite action
-(`uses: ./.github/actions/<name>`), the marker no longer appears in the `run:`
-text — so an inline-only guard stops seeing that job and passes VACUOUSLY. This is
-especially dangerous in repos with a policy of externalizing inline shell (this
-pack's own `check-inline-run-length` pushes exactly that refactor): the safe move
-is the thing that blinds the guard.
+This lint scans the inline `run:` text of each job and every script or composite
+that the job references. It flags a job when a marker is only in that external
+code. Fix the guard, keep the marker inline, or put
+`# allow-externalized-marker: <reason>` on the step or in the script.
 
-This lint is the positive form of that check: for a policy marker set (default:
-the git history-rewrite commands), it scans BOTH the inline `run:` text of each
-job AND every referenced `.github/scripts/*.sh` script and `./.github/actions/*`
-composite. It flags any job where the two scans DISAGREE — i.e. a marker lives
-only in externalized code. That delta is exactly the blind spot: proof that an
-inline-only guard would miss this job. Fix the guard to resolve the indirection,
-keep the marker inline, or annotate the invoking step (or the referenced script)
-with `# allow-externalized-marker: <reason>` to opt out.
-
-Scope: indirection is followed ONE hop past a composite — a marker inside a
-composite that itself `uses:` a further nested composite is not resolved (a
-deliberate limit; the common shape is job → script or job → composite → script).
-Add markers with `--marker '<cmd>'` (repeatable; each is matched
-whitespace-insensitively but bounded so `--force` does not match inside
-`--force-with-lease`). Globs every workflow + composite action like the other
-workflow lints; the passed file list is ignored.
+The check follows one hop past a composite, and not into a nested composite. Add
+a marker with `--marker '<cmd>'`, which you can repeat. The check reads every
+workflow and composite action, and ignores the file list from pre-commit.
 """
 
 import re
@@ -55,15 +37,11 @@ REPO_ROOT = Path.cwd()
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 ACTIONS_DIR = REPO_ROOT / ".github" / "actions"
 
-# Opt out of a legitimately-externalized marker with this comment on the invoking
-# `run:` step or inside the referenced script.
+# The opt-out sits on the invoking `run:` step or inside the referenced script.
 OPT_OUT = "allow-externalized-marker"
 _OPTOUT_RE = annotation_re(OPT_OUT)
 
-# The default policy marker set: git commands that rewrite history. A job running
-# any of these must check out with `fetch-depth: 0`; a guard enforcing that by
-# scanning inline `run:` text is the exact guard this lint protects from going
-# blind. Extend with `--marker` for repo-specific invariants.
+# The default markers: git commands that rewrite history.
 DEFAULT_MARKERS = (
     "git commit --amend",
     "git rebase",
@@ -73,9 +51,7 @@ DEFAULT_MARKERS = (
     "git push --force-with-lease",
 )
 
-# A reference to a repo-local shell script under .github/scripts, however it is
-# invoked (`bash …`, `sh …`, `. …`, `./…`, or embedded in a longer path). The
-# path token is captured wherever it appears in the run body.
+# A path to a script under .github/scripts, at any place in the run body.
 _SCRIPT_REF = re.compile(r"(?:\./)?(?P<path>\.github/scripts/[\w./-]+?\.(?:sh|bash))\b")
 
 # A reader over repo-relative paths — returns file text, or "" when unreadable.
@@ -83,10 +59,9 @@ Reader = Callable[[str], str]
 
 
 def _marker_regex(marker: str) -> re.Pattern[str]:
-    """Compile a marker string into a whitespace-insensitive matcher bounded so it
-    matches a whole command token: `git   commit  --amend` matches
-    `git commit --amend`, but `git push --force` does NOT match inside
-    `git push --force-with-lease` (the trailing `-` breaks the boundary)."""
+    """Compile MARKER into a matcher that ignores extra whitespace.
+
+    The match must end at a token boundary, so `--force` does not match `--force-with-lease`."""
     body = r"\s+".join(re.escape(tok) for tok in marker.split())
     return re.compile(rf"(?<![\w-]){body}(?![\w-])")
 
@@ -97,8 +72,7 @@ def markers_present(text: str, markers: list[tuple[str, re.Pattern[str]]]) -> se
 
 
 def referenced_scripts(text: str) -> list[str]:
-    """Every `.github/scripts/*.sh|bash` path referenced in TEXT, de-duplicated in
-    first-seen order (leading `./` normalized away)."""
+    """Every `.github/scripts/*.sh|bash` path in TEXT, once each, without a leading `./`."""
     seen: dict[str, None] = {}
     for match in _SCRIPT_REF.finditer(text):
         seen.setdefault(match.group("path"), None)
@@ -106,9 +80,7 @@ def referenced_scripts(text: str) -> list[str]:
 
 
 def _composite_dir(uses: object) -> str | None:
-    """The repo-relative directory of a LOCAL composite action `uses:` value
-    (`./.github/actions/foo` → `.github/actions/foo`), or None for a remote/no ref.
-    A local action reference starts with `./` and carries no `@ref`."""
+    """The repo-relative directory of a local composite action, or None."""
     text = str(uses).strip()
     if not text.startswith("./"):
         return None
@@ -116,11 +88,9 @@ def _composite_dir(uses: object) -> str | None:
 
 
 def _read_action(dir_rel: str, reader: Reader) -> list[tuple[str, str]]:
-    """A local composite action resolved to (label, text) sources: its
-    action.yml/action.yaml (whose inline `run:` bodies live there verbatim) plus
-    every script that action references — one hop past the composite. Empty when
-    no definition is readable. Each source is kept separate so a marker can never
-    be matched across a source boundary."""
+    """The (label, text) sources of a local composite: its manifest and its scripts.
+
+    Each source stays separate, so a marker never matches across two sources."""
     for name in ("action.yml", "action.yaml"):
         rel = f"{dir_rel}/{name}"
         content = reader(rel)
@@ -131,10 +101,7 @@ def _read_action(dir_rel: str, reader: Reader) -> list[tuple[str, str]]:
 
 
 def _step_external(run: str, uses: object, reader: Reader) -> list[tuple[str, str]]:
-    """The (label, text) sources reachable from one step by resolving
-    `bash .github/scripts/*.sh` and `uses: ./.github/actions/*` indirection —
-    exactly what an inline-only guard would fail to see. Inline `run:` text is NOT
-    included."""
+    """The external (label, text) sources that one step references."""
     sources = [(rel, reader(rel)) for rel in referenced_scripts(run)]
     composite = _composite_dir(uses)
     if composite is not None:
@@ -145,17 +112,8 @@ def _step_external(run: str, uses: object, reader: Reader) -> list[tuple[str, st
 def _source_opted_out(label: str, text: str) -> bool:
     """True when the opt-out marks the source at LABEL.
 
-    LABEL's suffix picks the dialect, because the two source kinds spell a
-    comment differently. A `.sh` script is read as written: every `#` there
-    opens a shell comment. A composite action's manifest is YAML, so the marker
-    must sit in a real YAML comment or in a `run:` value, any style — a `#`
-    inside a quoted scalar is a value the action's own author writes, and
-    honouring `name: "# allow-externalized-marker: x"` would switch this check
-    off for that action.
-
-    The same source texts feed the marker DETECTION below, which still reads
-    them whole: a policy marker inside a quoted value is still the thing the
-    step runs.
+    In a composite manifest, the marker must sit in a YAML comment or a `run:`
+    value. A `#` inside a quoted `name:` value opts nothing out.
     """
     if is_yaml_source(label):
         return any(_OPTOUT_RE.search(line) for line in yaml_script_view(text))
@@ -163,8 +121,7 @@ def _source_opted_out(label: str, text: str) -> bool:
 
 
 class Step(NamedTuple):
-    """One workflow step: its source line, inline `run:` text, and `uses:`
-    value."""
+    """One workflow step: its source line, inline `run:` text, and `uses:` value."""
 
     line: "int | None"
     run: str
@@ -172,8 +129,7 @@ class Step(NamedTuple):
 
 
 def _iter_steps(steps: object) -> list[Step]:
-    """Every (line, run text, uses value) in STEPS. LINE is the step's 1-based
-    source line (None when parsed without line tags, e.g. a unit-test dict)."""
+    """Every (line, run text, uses value) in STEPS. LINE is None without line tags."""
     if not isinstance(steps, list):
         return []
     out = []
@@ -192,8 +148,7 @@ def _analyze_unit(
     markers: list[tuple[str, re.Pattern[str]]],
     reader: Reader,
 ) -> list[tuple[int | None, str]]:
-    """Flag a job / composite (a UNIT of steps) for every policy marker that lives
-    only in externalized code the unit invokes, never in its inline `run:` text."""
+    """Flag a unit of steps for every marker that is only in its external code."""
     parsed = _iter_steps(steps)
     inline_markers = markers_present(
         "\n".join(run for _line, run, _uses in parsed), markers
@@ -233,8 +188,7 @@ def analyze(
     reader: Reader,
     markers: list[tuple[str, re.Pattern[str]]],
 ) -> list[tuple[int | None, str]]:
-    """Every blind-spot violation as (line, message). READER(rel_path) returns the
-    text of a repo-relative file (or "" if unreadable)."""
+    """Every blind-spot violation as (line, message), with READER for file text."""
     if not isinstance(doc, dict):
         return []
     found: list[tuple[int | None, str]] = []
@@ -255,8 +209,7 @@ def analyze(
 
 
 def _repo_reader(rel: str) -> str:
-    """Read a repo-relative file under REPO_ROOT, "" if unreadable — a missing
-    referenced script or action is simply nothing to scan, not a crash."""
+    """Read a repo-relative file under REPO_ROOT, or "" when it cannot be read."""
     try:
         return (REPO_ROOT / rel).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
@@ -266,11 +219,9 @@ def _repo_reader(rel: str) -> str:
 def check_file(
     path: Path, markers: list[tuple[str, re.Pattern[str]]] | None = None
 ) -> list[tuple[int | None, str]]:
-    """(line, message) for every violation in PATH. A file this lint cannot parse
-    as YAML is itself reported as a violation (line ``None``) rather than
-    silently passed as clean: "no violations" on unparseable input would be a
-    silent false-green, not a real result. (YAML *syntax* is actionlint's job —
-    this only fires when PyYAML can't build a document to analyze at all.)"""
+    """(line, message) for every violation in PATH.
+
+    A file that PyYAML cannot load is itself a violation, with line ``None``."""
     if markers is None:
         markers = [(m, _marker_regex(m)) for m in DEFAULT_MARKERS]
     try:

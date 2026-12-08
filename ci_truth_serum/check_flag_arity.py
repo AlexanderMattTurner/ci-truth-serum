@@ -2,45 +2,21 @@
 """Fail a shell script whose CLI flag parser consumes a value without first
 proving the value exists.
 
-The bug this guards: a ``case "$1" in`` arm labelled with a value-taking flag
-reads ``$2`` / does ``shift 2`` while relying only on the loop's outer
-``while [[ $# -gt 0 ]]``. That outer guard proves $1 exists, not $2 — so
-``--branch`` passed as the FINAL argument makes ``$2`` unbound and, under
-``set -u``, the parser dies with a raw ``$2: unbound variable`` instead of a
-clean "--branch needs a value".
-
-A value-consuming flag arm must carry its own arity guard BEFORE the read, and the
-guard must actually BAIL when the value is missing::
+A ``case "$1" in`` arm for a value flag reads ``$2`` or runs ``shift 2``. The loop
+guard ``while [[ $# -gt 0 ]]`` proves only that ``$1`` exists. When ``--branch`` is
+the last argument, ``set -u`` stops the parser with ``$2: unbound variable``. Each
+value arm must guard the value before the read, and the guard must bail::
 
     [[ $# -ge 2 ]] || die "--branch needs a value"   # or -gt 1 / (( $# >= 2 ))
     BRANCH="${2:?--branch needs a value}"            # self-guarding read
     need_val "$@"                                     # an allowlisted helper
 
-Two failure modes this closes: an arity test whose result is DISCARDED
-(``[[ $# -ge 2 ]]`` with no ``|| die`` / ``&& die`` / ``then die`` consequent does
-not stop the read), and an arity guard that runs AFTER the read
-(``X="$2"; [[ $# -ge 2 ]] || die`` still dereferences ``$2`` raw first). Both are
-flagged; only a guard that bails and precedes the read passes.
-
-The bail may span lines — a multi-line ``if [[ $# -lt 2 ]]; then … die … fi`` (the
-common idiom) or a ``[[ $# -ge 2 ]] ||`` whose exiting command sits on the
-continuation line — is recognized: tree-sitter parses each ``||``-list and
-``if``-statement as one node regardless of where the newlines fall. A multi-line
-``if`` whose body never exits (only warns) is NOT a guard, so the later read is
-still flagged.
-
-Scope is deliberately narrow to keep false positives at zero: only arms whose
-LABEL is one or more ``-x`` / ``--xxx`` / ``--xxx=*`` options fire the check.
-Subcommand dispatch (``read)``, ``write)``), catch-alls (``*)``), and value
-reads inside ordinary function bodies (``local x="$1"; shift 2``) are never
-flags, so they are excluded by construction.
-
-The parse is done by tree-sitter-bash, so ``$#`` is never confused with a
-comment, string contents are never mistaken for code, and arm/statement
-boundaries come from the grammar rather than hand-rolled scanning.
-
-Invoked by pre-commit with the changed shell files as arguments; ``--all`` walks
-the whole tracked shell surface. Exits non-zero on any violation.
+The check flags a test with no bail, a guard after the read, and an ``if`` body
+that only warns. A guard can span lines. Only an arm whose label is a ``-x``,
+``--xxx`` or ``--xxx=*`` option is in scope. The check parses the script with
+tree-sitter-bash. A read can opt out with ``# flag-arity-ok: <reason>`` on its line
+or the line above. Pre-commit passes the changed shell files. ``--all`` reads the
+whole tracked shell surface.
 """
 
 import re
@@ -61,27 +37,19 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
 )
 from _cts_comments import shell_comments  # noqa: E402,I001  # pylint: disable=wrong-import-position
 
-# Helpers that themselves assert `[[ $# -ge 2 ]]` before returning — calling one
-# at the top of an arm is an accepted guard. A small named allowlist, not a
-# pattern, so a new helper is a deliberate one-line addition here.
+# Helpers that assert `[[ $# -ge 2 ]]` themselves, so a call to one is a guard.
 ALLOWLISTED_HELPERS = ("need_val", "need_arg")
 
 _OPTOUT_RE = re.compile(r"#\s*flag-arity-ok:(?P<reason>.*)$")
 
-# A case-arm label alternative is a flag when it is a single `-x` / `--xxx`
-# option, optionally a `--xxx=*` glob. `doctor)`, `*)`, `read)` and
-# quoted/globbed data labels fail this and are skipped.
+# A case-arm label that is one `-x`, `--xxx` or `--xxx=*` option.
 _FLAG_ALT_RE = re.compile(r"^-{1,2}[A-Za-z0-9][A-Za-z0-9_-]*(?:=\*)?$")
 
-# Shell control transfers that ALWAYS abort the arm/loop/script — the consequent
-# that makes an arity test an actual guard rather than a discarded boolean.
+# Shell control transfers that always leave the arm, the loop or the script.
 _BUILTIN_EXITS = frozenset({"exit", "return", "continue", "break"})
 
-# Conventional names for sourced/external abort helpers. These are trusted by
-# name ONLY when the file does not define them: a function DEFINED in the file
-# is resolved against its actual body (see `exit_names`) — a local `fail() {
-# echo "oops"; }` that merely narrates does not stop the read that follows, so
-# its name must not clear the guard.
+# Usual names of abort helpers. A name counts only when the file does not define
+# the function. A defined function counts only when its body aborts.
 _CONVENTIONAL_EXITS = frozenset(
     {"die", "usage", "fatal", "abort", "bail", "fail", "error", "err"}
 )
@@ -125,9 +93,8 @@ def _first_child(node: Node, type_: str) -> Node | None:
 
 
 def _bound(op: str, n: int) -> tuple[str, int] | None:
-    """("pos", b): comparison success proves $# >= b. ("neg", b): the comparison
-    is true exactly when fewer than b args remain, so BAILING on true proves
-    $# >= b for the code after it. None: not an arity shape."""
+    """("pos", b) when a true test proves $# >= b, or ("neg", b) when a true test
+    means that fewer than b args remain. None when it is not an arity test."""
     if op in ("-ge", ">=", "-eq", "=="):
         return ("pos", n)
     if op in ("-gt", ">"):
@@ -156,8 +123,7 @@ def _first_number(nodes: list[Node]) -> int | None:
 
 
 def _binexpr_bound(binexpr: Node) -> tuple[str, int] | None:
-    """Polarity and proven bound of a `$# <op> <number>` comparison (either
-    operand order), or None if BINEXPR is not a `$#`-vs-literal arity test."""
+    """Polarity and bound of a `$# <op> <number>` comparison in either order, or None."""
     kids = binexpr.children
     op_idx = next((i for i, c in enumerate(kids) if node_text(c) in _ARITY_OPS), None)
     if op_idx is None:
@@ -198,11 +164,8 @@ def _function_bodies(root: Node) -> dict[str, Node]:
 def exit_names(root: Node) -> frozenset[str]:
     """The command names that abort when run, resolved against the file itself.
 
-    Builtin control transfers always count. A function defined in the file
-    counts only when its body (transitively, to a fixed point) runs an aborting
-    command — the name alone proves nothing. An UNdefined conventional helper
-    name (`die`, `fatal`, …) is trusted: it is sourced from elsewhere and the
-    naming convention is the only signal available."""
+    A defined function counts when its body aborts, to a fixed point. An undefined
+    helper with a usual name, such as `die`, counts."""
     bodies = _function_bodies(root)
     known = set(_BUILTIN_EXITS) | (_CONVENTIONAL_EXITS - bodies.keys())
     changed = True
@@ -220,15 +183,12 @@ def exit_names(root: Node) -> frozenset[str]:
 
 
 def _has_exit(node: Node, exits: frozenset[str]) -> bool:
-    """True if NODE runs a command that aborts — the bail that turns an arity
-    test into a real guard. EXITS is the file's resolved `exit_names`."""
+    """True if NODE runs a command in EXITS, the `exit_names` of the file."""
     return any(c.type == "command_name" and node_text(c) in exits for c in _walk(node))
 
 
 def _list_guards(node: Node, exits: frozenset[str]) -> int | None:
-    """The bound proven by `[[ $# -ge N ]] || die` (positive test bailing on
-    failure) or `[[ $# -lt N ]] && die` (negative test bailing when true), or
-    None when NODE is no such guard."""
+    """The bound that `[[ $# -ge N ]] || die` or `[[ $# -lt N ]] && die` proves, or None."""
     found = _arity_bound(node)
     if found is None or not _has_exit(node, exits):
         return None
@@ -260,9 +220,9 @@ def _else_has_exit(if_node: Node, exits: frozenset[str]) -> bool:
 
 
 def _if_guards(node: Node, exits: frozenset[str]) -> int | None:
-    """The bound proven by `if [[ $# -lt N ]]; then die; fi` (negative test,
-    then-body bails) or the positive mirror with the bail in the `else`; None
-    when NODE is no such guard."""
+    """The bound that `if [[ $# -lt N ]]; then die; fi` proves, or None.
+
+    A positive test with the bail in the `else` also counts."""
     cond = next(
         (
             c
@@ -283,10 +243,9 @@ def _if_guards(node: Node, exits: frozenset[str]) -> int | None:
 
 
 def _self_guard_bound(node: Node) -> int:
-    """The highest positional PROVEN to exist by a `${N:?…}` read under NODE
-    (the script dies otherwise), or 0. A defaulting `${N:-…}`/`${N:=…}`/`${N:+…}`
-    read is safe for ITSELF (it is never a raw read) but proves nothing about
-    $#, so it earns no bound — a later raw `$N` still owes its own guard."""
+    """The highest positional that a `${N:?…}` read under NODE proves, or 0.
+
+    A `${N:-…}` read is safe itself, but it proves nothing about a later `$N`."""
     best = 0
     for n in _walk(node):
         if n.type != "expansion":
@@ -307,10 +266,9 @@ def _is_helper(node: Node) -> bool:
 
 
 def _statement_guard_bound(stmt: Node, exits: frozenset[str]) -> int | None:
-    """The arg count STMT proves remains (bailing otherwise) — a bailing
-    `||`/`&&` list or a bailing `if` — or None when STMT is no such guard.
-    (Self-guarding `${N:?}` reads and allowlisted helpers are credited by the
-    caller, which must still scan the same statement for raw reads.)"""
+    """The arg count that a bailing list or `if` in STMT proves, or None.
+
+    The caller credits `${N:?}` reads and allowlisted helpers."""
     if stmt.type == "list":
         return _list_guards(stmt, exits)
     if stmt.type == "if_statement":
@@ -319,11 +277,9 @@ def _statement_guard_bound(stmt: Node, exits: frozenset[str]) -> int | None:
 
 
 def _positional_reads(stmt: Node) -> list[tuple[Node, int]]:
-    """(node, required $#) for every positional read in STMT, in source order —
-    a bare `$N`, a plain `${N}`, or `shift N` (which errors when fewer than N
-    args remain). A self-guarding `${N:?…}` / defaulting `${N:-…}` is not a raw
-    read. Nested `case` statements are pruned so an inner arm's reads are never
-    attributed to this arm."""
+    """(node, required $#) for each `$N`, `${N}` or `shift N` in STMT, in source order.
+
+    The walk skips a nested `case`, so this arm never owns its reads."""
     reads: list[tuple[Node, int]] = []
     for n in _walk(stmt, prune=("case_statement",)):
         if n.type == "simple_expansion":
@@ -352,8 +308,7 @@ def _positional_reads(stmt: Node) -> list[tuple[Node, int]]:
 
 
 def _shift_amount(stmt: Node) -> int:
-    """Total positions the statement shifts away (`shift` = 1, `shift N` = N),
-    so the proven bound can be decremented after the statement runs."""
+    """Total positions that the statement shifts away: 1 for `shift`, N for `shift N`."""
     total = 0
     for n in _walk(stmt, prune=("case_statement",)):
         if n.type == "command":
@@ -369,8 +324,7 @@ def _shift_amount(stmt: Node) -> int:
 
 
 def _label_is_flag(case_item: Node) -> bool:
-    """True if EVERY label alternative before the `)` is a `-x`/`--xxx`/`--xxx=*`
-    option. `doctor)`, `*)`, and quoted data labels fail and are skipped."""
+    """True if every label before the `)` is a flag option, so `*)` is skipped."""
     alts: list[str] = []
     for child in case_item.children:
         if child.type == ")":
@@ -382,8 +336,7 @@ def _label_is_flag(case_item: Node) -> bool:
 
 
 def _body_statements(case_item: Node):
-    """The arm's body statement nodes, in source order — the children after the
-    `)` label terminator, skipping the arm terminator and comments."""
+    """The body statements of the arm in source order, without comments."""
     seen_paren = False
     skip = {")", ";;", ";&", ";;&", "comment"}
     for child in case_item.children:
@@ -396,9 +349,7 @@ def _body_statements(case_item: Node):
 
 
 def _optout(said: dict[int, str], lineno: int) -> "re.Match[str] | None":
-    """A `# flag-arity-ok:` marker in a real comment on the read's own line or
-    the line above it. SAID maps a 1-based line to its comment, so a marker a
-    command prints is text and marks nothing."""
+    """A `# flag-arity-ok:` marker in a real comment on the read line or above it."""
     return _OPTOUT_RE.search(said.get(lineno, "")) or _OPTOUT_RE.search(
         said.get(lineno - 1, "")
     )
@@ -410,15 +361,10 @@ def _scan_arm(
     exits: frozenset[str],
     found: list[tuple[int, str]],
 ) -> None:
-    """Record at most one violation for a flag-labelled arm: the first positional
-    read whose requirement exceeds what the guards so far have PROVEN.
+    """Record the first read in a flag arm that needs more than the guards prove.
 
-    The proven bound starts at 1 (the parse loop's `while [[ $# -gt 0 ]]`) and
-    rises with each bailing arity guard / `${N:?}` read / allowlisted helper —
-    tracked as a NUMBER, so a `[[ $# -ge 2 ]] || die` guard does not clear an
-    arm that goes on to read `$3` (the guard proves two args, the read needs
-    three). A `shift N` lowers the bound by N: positions past the shift point
-    are unproven again."""
+    The bound starts at 1 and each guard raises it. So `[[ $# -ge 2 ]] || die`
+    does not clear a later `$3`. A `shift N` lowers the bound by N."""
     if not _label_is_flag(case_item):
         return
     proven = 1
@@ -448,9 +394,7 @@ def _scan_arm(
 
 
 def violations(text: str) -> list[tuple[int, str]]:
-    """(1-based line, message) for every value-taking flag arm in TEXT that
-    reads a positional (``$N`` / ``shift N``) beyond what its arity guards
-    prove exists. One report per arm."""
+    """(1-based line, message) for each flag arm in TEXT that reads past its guards."""
     root = parse(text)
     said = shell_comments(text)
     exits = exit_names(root)
