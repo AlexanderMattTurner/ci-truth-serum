@@ -1,20 +1,15 @@
-"""What one GitHub Actions cache step can hold: its key, the files its
-`hashFiles()` calls read, the paths it saves, and the package managers whose
-store a setup action caches.
+"""What one GitHub Actions cache step can hold: its key, hashed files, saved
+paths, and the package stores that a setup action caches.
 
 The module reads each `${{ }}` in a key or path with `_cts_gha_expr`. It
-resolves the values the workflow text fixes: a composite action's `inputs.*`,
-`format()`, `hashFiles()`, a cache step's `cache-primary-key`, a step output
-that a `run:` script writes as `NAME=VALUE`, and `env.*` in a path. A context
-that can hold a pin (`env`, `vars`, `matrix`, `inputs`) stays as written, so
-a caller can find the pin's name in the key. A key with a value the module
-cannot read gives `CacheScope(None)`: that value could name any pin. So does an
-`env.*` that an earlier `run:` step computes, when its name does not say it holds
-a pin, because no pin can match that name. A part of
-a path the module cannot read is `**`, any directory.
+resolves the values the workflow text fixes, such as `format()`, `hashFiles()`
+and a step output that a `run:` script writes as `NAME=VALUE`. A context that
+can hold a pin (`env`, `vars`, `matrix`, `inputs`) stays as written, so a
+caller can find the pin's name in the key. A key that holds an unreadable value
+gives `CacheScope(None)`, because that value could name any pin. An unreadable
+part of a path is `**`, any directory.
 
-`check_uncached_download` asks this module which caches a job has, and then
-decides which download each one holds.
+`check_uncached_download` uses this module to find the caches of a job.
 """
 
 import posixpath
@@ -159,9 +154,8 @@ def _render(
     template: object, step: dict, context: Context, *, path: bool = False
 ) -> list[Text] | None:
     """TEMPLATE in pieces, with each `${{ }}` read in STEP's CONTEXT. None when
-    an expression holds a value this module cannot read. PATH reads `env.*` from
-    the `env:` blocks, because a path needs the value and a key needs only the
-    name, and it reads an expression it cannot read as `**`, any directory."""
+    an expression holds a value this module cannot read. A PATH needs the value,
+    so it reads `env.*` from the `env:` blocks. It reads an unknown value as `**`."""
     if isinstance(template, bool):
         template = "true" if template else "false"
     if not isinstance(template, (str, int, float)):
@@ -226,12 +220,10 @@ def _evaluate(
 
 
 def _set_at_run_time(path: tuple[str, ...], step: dict, context: Context) -> bool:
-    """Whether `env.<NAME>` in a key holds a value an earlier `run:` step computes.
-    No `env:` block sets NAME, and the script of a step before STEP writes
-    `NAME=VALUE`, as `echo "NAME=…" >> "$GITHUB_ENV"` or `gha_env "NAME=…"` does.
-    The name alone then says nothing: a pin can only match a name that says it
-    holds one. So the key holds a value this module cannot read. A name that
-    says it holds a pin (`TOOL_VERSION`) stays as written."""
+    """Whether `env.<NAME>` in a key holds a value that an earlier `run:` step
+    writes as `NAME=VALUE`, with no `env:` block that sets NAME. Such a name
+    says nothing about a pin, so the key is unreadable. A pin name such as
+    `TOOL_VERSION` stays as written."""
     if len(path) != 2 or PIN_NAME.search(path[1]):
         return False
     name = path[1]
@@ -271,13 +263,10 @@ def _step_output(
 
 
 def _written_output(script: str, name: str) -> Text | None:
-    """The value the `run:` SCRIPT gives output NAME: the argument `NAME=VALUE`
-    of a command in it. That is how `echo "NAME=…" >> "$GITHUB_OUTPUT"` writes
-    one, and how a helper such as `gha_output "NAME=…"` does. A variable in
-    VALUE reads as `env.<variable>`, so a key that holds the output names the
-    pin the step wrote. None when no such argument, or two different ones,
-    write NAME, or when VALUE holds a command substitution or is a `printf`
-    format."""
+    """The value that the `run:` SCRIPT gives output NAME, from a `NAME=VALUE`
+    argument such as `echo "NAME=…" >> "$GITHUB_OUTPUT"`. A variable in VALUE
+    reads as `env.<variable>`. None when zero or two different values write
+    NAME, or when VALUE holds a command substitution or a `printf` format."""
     values = set()
     for command, first, pieces in _assignments(script, name):
         if program_name(tokens(command)[0]) == "printf":
@@ -364,14 +353,10 @@ def _setup_input(
 
 
 class CacheScope(NamedTuple):
-    """What one cache step can hold. KEY is its key with each expression the
-    lint could read resolved, HASHED the patterns its `hashFiles()` calls read,
-    PATHS the paths it saves as far as the text fixes them, and INSTALLERS the
-    package managers whose store a setup action caches. RESTORES is True when
-    the step has `restore-keys`, so a key that misses can still restore an
-    entry that an older key saved. KEY is None when the key holds a value this
-    module cannot read: that value could name any pin, so the cache covers
-    every pinned fetch in the job. PATHS stay readable when KEY is None."""
+    """What one cache step can hold: its resolved KEY, the HASHED patterns, the
+    saved PATHS, and the INSTALLERS whose store a setup action caches. RESTORES
+    is True when the step has `restore-keys`. KEY is None when it holds a value
+    that could name any pin. Then the cache covers every pinned fetch in the job."""
 
     key: str | None
     hashed: tuple[str, ...] = ()
