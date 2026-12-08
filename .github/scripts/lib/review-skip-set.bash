@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Contract: sourced into set -euo pipefail callers; do not re-set shell options.
+# Contract: sourced into set -euo pipefail callers; never re-set shell options.
 #
 # PROBLEM CLASS — a gate waits forever for a review of a skipped PR.
 # This is the one skip set. review-findings-gate.yaml repeats it: a `with:` cannot read a file.
@@ -7,17 +7,18 @@
 # shellcheck source=.github/scripts/lib-ci-retry.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib-ci-retry.sh"
 
-# A `!` or a `(scope)` keeps the type.
-# shellcheck disable=SC2089  # a JSON string for jq, never split into shell words
+# A `!` or `(scope)` keeps the type. agent-review's gate reads both exports by name:
+# a rename breaks that repo silently.
+# shellcheck disable=SC2089  # a JSON string for jq
 REVIEW_SKIP_TYPES='["chore", "style", "release"]'
 REVIEW_SKIP_BOT_AUTHORS=true
-# shellcheck disable=SC2090  # the same JSON string, read by agent-review's gate
+# shellcheck disable=SC2090  # the same JSON string
 export REVIEW_SKIP_TYPES REVIEW_SKIP_BOT_AUTHORS
 
-# pr_review_is_skipped <owner> <name> <pr>: exit 0 when the reviewer skips this pull request.
+# pr_review_is_skipped <owner> <name> <pr>: exit 0 when the reviewer skips this PR.
 pr_review_is_skipped() {
   local owner="$1" name="$2" pr="$3" verdict program
-  # `gh api` takes no jq variables, so the shell splices values in.
+  # `gh api` takes no jq variables: the shell splices values in.
   # shellcheck disable=SC2016
   program='(.title | ascii_downcase) as $title
     | if any(.labels[]?; .name == "needs-auto-review") then "reviewed"

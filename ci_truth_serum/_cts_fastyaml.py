@@ -2,7 +2,8 @@
 
 The libyaml `CSafeLoader` is about 12x faster than `yaml.safe_load`. Without
 libyaml, the helpers fall back to the pure-Python loader, which gives the same
-results. The name is not `_yaml`: that is PyYAML's own libyaml binding.
+results, except that it refuses a tab after a plain scalar. The name is not
+`_yaml`: that is PyYAML's own libyaml binding.
 """
 
 from collections.abc import Iterator
@@ -12,7 +13,7 @@ import yaml
 
 SafeLoader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
-# ruff's S506 cannot resolve `SafeLoader`, which is always a safe loader.
+# ruff's S506 cannot see that `SafeLoader` is safe.
 
 
 def safe_load(stream: str | bytes | TextIO) -> Any:

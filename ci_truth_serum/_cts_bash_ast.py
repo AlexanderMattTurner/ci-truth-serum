@@ -30,14 +30,15 @@ class UnparseableShellError(ValueError):
 # then the C parser segfaults. Real scripts hold a few dozen `|` bytes.
 _MAX_PIPE_BYTES = 2_000
 
-# The 0.25 C scanner can segfault on a codepoint at or above U+10000. Bash reads
-# U+FFFD as a word character too, so the fold moves no verdict.
+# The 0.25 C scanner can segfault on a codepoint at or above U+10000. The fold to
+# U+FFFD replaces one character with one, so character indices and lines hold.
+# Bash reads U+FFFD as a word character too, so the fold moves no verdict.
 _REPLACEMENT = "\ufffd"
 _SUPPLEMENTARY = re.compile("[\U00010000-\U0010ffff]")
 
 
 def _neutralize_supplementary(script: str) -> str:
-    """SCRIPT with each codepoint at or above U+10000 replaced by U+FFFD."""
+    """SCRIPT with each codepoint at or above U+10000 replaced by U+FFFD, one for one."""
     if _SUPPLEMENTARY.search(script) is None:
         return script
     return _SUPPLEMENTARY.sub(lambda _: _REPLACEMENT, script)
@@ -590,7 +591,8 @@ _NOT_LINE_BOUNDARY = re.compile(
 
 def comment_spans(script: str) -> list[tuple[int, int]]:
     """(start, end) CHARACTER offsets in SCRIPT of each bash ``comment`` node."""
-    # Comments never nest, so one forward pass decodes each byte gap once.
+    # The fold keeps character indices. Comments never nest, so one forward pass
+    # decodes each byte gap once.
     safe = _neutralize_supplementary(script)
     encoded = safe.encode("utf-8")
     spans: list[tuple[int, int]] = []

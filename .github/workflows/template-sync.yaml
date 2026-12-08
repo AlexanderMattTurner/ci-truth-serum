@@ -2,13 +2,13 @@ name: Sync from Template
 
 # Merges the template weekly. Deletions never sync.
 # allow-workflow-ref: template-sync-reusable.yaml lives in the template repository.
-# Gate a step that needs a root file on `hashFiles()`.
+# Gate root-file steps on `hashFiles()`. Add `.github/actions/**/*.test.mjs` to package.json's
+# `node --test` glob, or action tests never run.
 
 on:
   workflow_dispatch:
     inputs:
       dry-run:
-        # A real boolean: a compare with the STRING 'true' never matches.
         description: "Show what would be synced without making changes"
         required: false
         default: false
@@ -17,7 +17,10 @@ on:
     - cron: "0 9 * * 1"
 
 env:
-  # The sync reads the TEMPLATE's copy, so edit exclude-paths.
+  # The sync reads the TEMPLATE's copy: edit exclude-paths. File entries feed:
+  #   .github/tool-versions.sh               <- install-mergiraf.sh
+  #   .github/claude-cli-default             <- install-claude-cli.sh
+  #   config/javascript/commitlint.config.js <- .hooks/commit-msg
   SYNC_PATHS: ".claude .hooks .github/actions .github/scripts .github/workflows .github/prompts .github/tool-versions.sh .github/claude-cli-default config/javascript/commitlint.config.js"
 
 concurrency:
@@ -29,13 +32,13 @@ permissions: {}
 jobs:
   sync:
     name: Sync from template
-    # Less than the called jobs need is `startup_failure`.
+    # Less is `startup_failure`.
     permissions:
       contents: write
       pull-requests: write
     # To review the tooling, pin a SHA here and in `template-ref`.
-    uses: AlexanderMattTurner/claude-automation-template/.github/workflows/template-sync-reusable.yaml@main # zizmor: ignore[unpinned-uses] — the moving ref is the design (see above)
-    # Not `secrets: inherit`, which fails outside the owner's org and leaks every secret.
+    uses: AlexanderMattTurner/claude-automation-template/.github/workflows/template-sync-reusable.yaml@main # zizmor: ignore[unpinned-uses]
+    # `secrets: inherit` fails outside the owner's org and leaks every secret.
     secrets:
       TEMPLATE_SYNC_TOKEN_ORG: ${{ secrets.TEMPLATE_SYNC_TOKEN_ORG }}
       CLAUDE_CODE_OAUTH_TOKEN_FALLBACK: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK }}
@@ -43,7 +46,7 @@ jobs:
     with:
       template-ref: main
       dry-run: ${{ inputs.dry-run == true }}
-      # Files with a local schedule, model, or tool pin.
+      # Local pins, and files this repo GENERATES, which the merge and generator revert weekly.
       exclude-paths: >-
         .github/workflows/security-vulnerability-scan.yaml
         .github/prompts/security-vulnerability-scan.md
@@ -51,5 +54,6 @@ jobs:
         .github/workflows/claude-reviewer-hold-clear.yaml
         .github/workflows/auto-resolve-conflicts.yaml
         .github/scripts/resolver-ref.py
-      # Synced only if present: two publishers race.
+      # Two publishers race. ci-failure-notify.yaml binds to its name,
+      # "Auto version bump and publish".
       opt-in-paths: ".github/workflows/auto-version.yaml"

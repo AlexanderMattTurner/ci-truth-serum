@@ -211,7 +211,7 @@ def notifier_list(doc: object) -> list[str] | None:
 
 
 def watched_names(docs: list[dict], matcher: "re.Pattern[str]") -> set[str]:
-    """The names that all notifiers in DOCS watch."""
+    """The union of the names that the notifiers in DOCS watch."""
     watched: set[str] = set()
     for doc in docs:
         if not is_notifier(doc, matcher):

@@ -2,15 +2,15 @@ name: PR meta (privileged)
 
 # The PR jobs that need a write token on a fork PR. Both run NO PR code: each checks out
 # only the base repo's .github/scripts, with no persisted credentials.
-# This file is separate from pr-meta.yaml, because CodeQL judges a privileged trigger per file.
-# Concurrency is per job, so the jobs never cancel each other.
+# It is apart from pr-meta.yaml because CodeQL judges a privileged trigger per file.
+# Per-job concurrency: the jobs never cancel each other.
 
 on:
-  pull_request_target: # zizmor: ignore[dangerous-triggers] — base-only sparse checkouts, no PR code run; see cancel/label job headers
+  pull_request_target: # zizmor: ignore[dangerous-triggers] — see the header
     types: [opened, synchronize, reopened, closed]
   schedule:
     - cron: "23 */6 * * *"
-  # push-ungated: a push to main is the event that creates conflicts - every open PR needs re-checking (merge-conflict labeler)
+  # push-ungated: a push to main conflicts open PRs, so the labeler re-checks them.
   push:
     branches: [main]
   workflow_dispatch:
@@ -63,7 +63,8 @@ jobs:
       pull-requests: write
       issues: write # PR labels ride the issues API
     concurrency:
-      # Per PR for a PR event. A full scan falls back to github.ref.
+      # Per PR for a PR event, where github.ref is the base ref. A key of github.ref alone
+      # would put each PR sync in the full scans' group and cancel it.
       # collapsing-group-ok: two full scans read the same base, so the newer one wins.
       group: merge-conflict-labeler-${{ github.event.pull_request.number || github.ref }}-${{ (github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request_target' && contains(fromJSON('["opened", "synchronize", "reopened"]'), github.event.action))) && 'shared' || format('inert-{0}', github.run_id) }}
       cancel-in-progress: true
@@ -76,8 +77,7 @@ jobs:
             .github/workflows/auto-resolve-conflicts.yaml
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      # The labeler ships with the resolver. The clone uses the SHA that
-      # auto-resolve-conflicts.yaml pins, never a moving branch.
+      # The labeler ships with the resolver, cloned at auto-resolve-conflicts.yaml's pin.
       - name: Check out the resolver that provides the labeler
         id: resolver
         env:

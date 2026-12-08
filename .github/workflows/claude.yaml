@@ -1,7 +1,9 @@
 name: Claude
 
-# An agent that can edit and push answers each @claude mention. Setup: the Claude GitHub App,
-# CLAUDE_CODE_OAUTH_TOKEN, and TEMPLATE_SYNC_TOKEN, a PAT. A GITHUB_TOKEN push starts no CI run.
+# An agent that can edit and push answers each @claude mention. It resolves the conflicts that
+# template-sync.yaml asks @claude about. Setup: the Claude GitHub App, CLAUDE_CODE_OAUTH_TOKEN,
+# and TEMPLATE_SYNC_TOKEN, a PAT. A GITHUB_TOKEN comment or push starts no run, except
+# workflow_dispatch and repository_dispatch. So the sync's comment and a push to CI need the PAT.
 
 on:
   issue_comment:

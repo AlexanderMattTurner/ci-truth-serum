@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sourced by each decide script. On a push, `github.event.before` can be all zeros or lost.
+# On a push, `github.event.before` can be all zeros or lost.
 
 # True iff the range is diffable. On false, the caller MUST run everything.
 # The underscore locals avoid SC2153.
@@ -31,8 +31,9 @@ decide_diff_base() {
   }
 }
 
-# True iff the caller opted in AND the PR is a draft. A caller that defers MUST emit each
-# output that a later job reads.
+# True iff the caller opted in AND the PR is a draft. Call this AFTER decide_range_usable,
+# so an undiffable range runs everything. A caller that defers MUST emit each output a later
+# job reads.
 decide_draft_skip() {
   [[ "${SKIP_ON_DRAFT:-false}" == true ]] || return 1
   # Empty off the pull_request path, so merge_group never defers.

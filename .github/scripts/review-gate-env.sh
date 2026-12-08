@@ -2,9 +2,10 @@
 # Run one of agent-review's gate scripts with this repository's gate settings.
 #
 # agent-review's review-findings-gate.sh posts the `Review findings resolved`
-# status and reads its settings from the environment. Four callers run it here.
-# This script sets the settings in one place, so all four post one verdict.
-# review-findings-gate.yaml passes the same settings as `with:` inputs.
+# status and reads its settings from the environment. Four callers run it here: the
+# post-review command, thread resolver, merge-queue job and hold sweep. It sets the
+# settings in one place, so all four post one verdict.
+# review-findings-gate.yaml passes them as `with:` inputs.
 #
 # Usage: review-gate-env.sh <command> [args...]
 #   review-gate-env.sh bash "${REVIEWER_DIR}/review-findings-gate.sh"

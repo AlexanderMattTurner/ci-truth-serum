@@ -1,6 +1,7 @@
 # Calls the merge-conflict resolver in AlexanderMattTurner/agent-resolve-merge-conflicts.
 # Copy it with resolver-dir.sh and resolver-ref.py at the pin. It is not a required check.
-# AUTO_RESOLVE_DISABLED=true or AUTO_RESOLVE_SCHEDULE_DISABLED=true turns it off.
+# Turn it off with repository VARIABLES, not an edit, so the file stays a plain copy:
+# AUTO_RESOLVE_DISABLED=true, or AUTO_RESOLVE_SCHEDULE_DISABLED=true for the scan alone.
 # A base-branch push conflicts PRs with no `pull_request` event. The schedule catches a PR
 # that opened conflicted. claude-code-action rejects both, so discover re-dispatches them.
 name: Auto-resolve merge conflicts
@@ -10,10 +11,12 @@ name: Auto-resolve merge conflicts
 on:
   pull_request: # not-required-check — mutates the PR branch; never gate merges on it
     types: [opened, synchronize, reopened, labeled]
+  # ONE BOUND: GitHub reads a `push` trigger from the PUSHED branch's copy of this file.
+  # So leave the schedule on: it scans every open PR from the default branch.
   # push-ungated: a push to any branch can conflict the PRs based on it.
   push:
     branches: ["**", "!gh-readonly-queue/**"]
-  # A cheap scan: it calls a model only on a conflict.
+  # A cheap scan: a model runs only on a conflict.
   schedule:
     - cron: "*/5 * * * *"
   # `catch-up` drops both spend filters for one run.
@@ -83,7 +86,8 @@ jobs:
           # Unset variables arrive empty, and the script defaults them.
           AUTO_RESOLVE_ATTEMPT_TTL_HOURS: ${{ vars.AUTO_RESOLVE_ATTEMPT_TTL_HOURS }}
           AUTO_RESOLVE_ATTEMPT_FLOOR_MINUTES: ${{ vars.AUTO_RESOLVE_ATTEMPT_FLOOR_MINUTES }}
-          # Discover refuses this retired name loudly.
+          # Passed only so discover REFUSES this retired name; dropping it ignores the
+          # variable silently.
           AUTO_RESOLVE_ATTEMPT_FLOOR_HOURS: ${{ vars.AUTO_RESOLVE_ATTEMPT_FLOOR_HOURS }}
           # A step `env:` outranks a write to $GITHUB_ENV.
           RESOLVER_DIR: ${{ steps.resolver.outputs.dir }}
@@ -104,7 +108,7 @@ jobs:
   report-discovery-failure:
     name: Say on the PR that the scan could not run
     needs: discover
-    # A scan that dies early posts nothing on the PR. This job says so.
+    # A scan that dies early posts nothing on the PR; this job does.
     if: >-
       always() && needs.discover.result == 'failure' &&
       (github.event.pull_request.number || inputs.pr) != ''
@@ -127,13 +131,13 @@ jobs:
           persist-credentials: false
       - name: Check out the resolver from its own repository
         id: resolver
-        # This job reports the failed clone, so it must outlive it.
+        # This job reports the failed clone, so it outlives it.
         continue-on-error: true
         env:
           RESOLVER_PATHS: auto-resolve/status-comment.sh
         run: bash .github/scripts/resolver-dir.sh
 
-      # The sticky comment rewrites in place, so repeat failures post one comment.
+      # The sticky comment rewrites in place: one comment for repeat failures.
       - name: Say on the PR that the scan could not run
         if: steps.resolver.outcome == 'success'
         env:
@@ -177,8 +181,8 @@ jobs:
       pr: ${{ matrix.pr.number }}
       # The same literal as `env:`. Change both together.
       resolver-repository: AlexanderMattTurner/agent-resolve-merge-conflicts
-      # Lockfiles are `-merge`, so a human resolves them. pytest collection imports the
-      # whole tree, so it catches a broken import. `--frozen` keeps `uv.lock` unchanged.
+      # Lockfiles are `-merge`: a human resolves them. pytest collection imports the
+      # whole tree and catches a broken import. `--frozen` keeps `uv.lock` unchanged.
       post-merge-check-command: uv run --quiet --frozen --extra dev pytest --collect-only -qq -p no:cacheprovider
       # No `log-redactor`, so no fan-out logs publish (fail-closed).
       # A variable widens the protected set with no edit to this synced file.

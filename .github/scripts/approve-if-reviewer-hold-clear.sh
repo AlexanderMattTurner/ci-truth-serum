@@ -3,7 +3,7 @@
 # It reads the current state, so it is idempotent. It runs on push and on a sweep.
 #
 # It approves only when the reviewer's latest review is CHANGES_REQUESTED or
-# COMMENTED, and one signal holds:
+# COMMENTED (an allowlist, stricter than "!= APPROVED" on purpose), and one signal holds:
 #   1. THREAD: the reviewer opened threads, and all are resolved.
 #   2. BODY: no thread, and BODY_VERDICT_FILE has .body.addressed == true.
 #      Only the push-time resolver sets it.
@@ -71,7 +71,8 @@ else
   cleared_by="every review conversation from the automated reviewer has been resolved"
 fi
 
-# Dismiss the reviewer's own stale CHANGES_REQUESTED. GITHUB_TOKEN can dismiss.
+# Dismiss the reviewer's own stale CHANGES_REQUESTED. GITHUB_TOKEN can dismiss. This runs
+# only when the hold is already proven clear.
 # The login filter keeps a human's hold out of scope.
 dismiss_stale_hold() {
   local reason="$1" review_id dismiss_err now_state

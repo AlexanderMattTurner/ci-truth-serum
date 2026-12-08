@@ -246,10 +246,10 @@ def twin_defects(cfg: dict, gate_names: set[str], workflow: dict) -> list[str]:
 
 
 def continues_on_error(value: object) -> bool:
-    """True when a `continue-on-error:` value can hide a step's failure.
+    """True when a job's or a step's `continue-on-error:` can divorce its status from the job's.
 
     An expression cannot be resolved offline, so all values but a literal false
-    count.
+    count. The twin is then refused rather than accepted on a guess.
     """
     if value is None or value is False:
         return False
@@ -277,7 +277,7 @@ def last_run_step(job_cfg: dict) -> dict | None:
 
 
 # The step `if:` conditions that cannot skip the step. All others can, which
-# includes `success()`, `!cancelled()` and an expression read offline.
+# includes `success()`, `!cancelled()` and any expression this check cannot resolve offline.
 _UNSKIPPABLE_STEP_CONDITIONS = frozenset({"always()", "true"})
 
 

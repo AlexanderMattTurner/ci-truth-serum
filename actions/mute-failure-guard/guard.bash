@@ -1,12 +1,13 @@
 # shellcheck shell=bash
 # mute-failure-guard: bash sources this via BASH_ENV before each non-interactive script.
-# It logs each hidden failure to a ledger:
+# It logs hidden failures to a ledger:
 #   * ERR — a failed command, also in a function or substitution.
 #   * subshell exit — a non-zero `$(…)`, `<(…)` or `( … )`, also inside a condition.
 #   * suppressed — a failure that `|| true` discarded.
 #   * status saved — a failure that `|| rc=$?` saved.
 # No `set -x`: CI logs are public. Defaults survive `set -u`.
-# Without an `active` marker beside it, it does nothing.
+# Without an `active` marker beside it, it does nothing. macOS bash 3.2 puts the trap's text in
+# BASH_COMMAND and records no `<(…)` exit.
 _cts_mute_dir=${BASH_SOURCE[0]%/*}
 [[ -f "$_cts_mute_dir/active" ]] || return 0
 
@@ -14,6 +15,7 @@ set -E -T
 _cts_rc=0 _cts_src=0 _cts_drc=0 _cts_dline=0 _cts_cmd='' _cts_us='' _cts_var='' _cts_psrc='?' _cts_pline=0
 
 # _cts_mute_row STATUS FILE LINE COMMAND — append a row; never fail under errexit.
+# BASH_SOURCE, not a variable a launcher can unset, finds the ledger.
 _cts_mute_row() {
   local cmd=$4 fds=0 dir=${BASH_SOURCE[0]%/*} _
   cmd=${cmd//$'\n'/ }
@@ -24,14 +26,13 @@ _cts_mute_row() {
   fi
 }
 
-# _cts_mute_cmd TEXT — keep the first word: expanded text can hold a secret.
+# _cts_mute_cmd TEXT — keep the first word; the rest can hold a secret.
 _cts_mute_cmd() {
   local word
   if [[ -n "${BASH_EXECUTION_STRING:-}" ]]; then
     _cts_cmd='<bash -c>'
     return 0
   fi
-  # Bash 3.2 puts the ERR trap's own text in BASH_COMMAND.
   if [[ $1 == _cts_* ]]; then
     _cts_cmd='?'
     return 0
@@ -51,7 +52,7 @@ _cts_mute_enter() {
   _cts_mute_cmd "$3"
   printf -v where '%q %q' "$1" "$2"
   printf -v cmd '%q' "subshell exit, first command: $_cts_cmd"
-  # shellcheck disable=SC2064 # the location is fixed now, at the subshell's first command
+  # shellcheck disable=SC2064 # expand now
   trap "_cts_src=\$?; ((_cts_src == 0)) || _cts_mute_row \"\$_cts_src\" $where $cmd" EXIT
 }
 
@@ -63,12 +64,13 @@ _cts_saved_status() {
   *) ;;
   esac
   while [[ $t == -*' '* ]]; do t=${t#* }; done
-  # shellcheck disable=SC2016 # these are the literal source spellings, which must not expand
+  # shellcheck disable=SC2016 # literal spellings
   case ${t#*=} in '$?' | '"$?"' | '${?}' | '"${?}"') ;; *) return 1 ;; esac
   _cts_var=${t%%=*}
   [[ -n $_cts_var && $_cts_var != *[!A-Za-z0-9_]* ]]
 }
-# Match with `case`: `=~` would clobber the caller's BASH_REMATCH.
+# `case`, not `=~`, which would clobber the caller's BASH_REMATCH.
+# It misses a wrapper (`add_trap cleanup RETURN`).
 _cts_sets_return_trap() {
   case "$1 " in
   trap[[:space:]]*[[:space:]]RETURN[[:space:]]* | trap[[:space:]]*[[:space:]]\'RETURN\'[[:space:]]* | trap[[:space:]]*[[:space:]]\"RETURN\"[[:space:]]*) return 0 ;;
@@ -96,6 +98,6 @@ if [[ -n "${GITHUB_ACTION:-}" ]] && mkdir "$_cts_mute_dir/step-$GITHUB_ACTION.cl
   exec >"$_cts_mute_dir/$$.o" 2>"$_cts_mute_dir/$$.e"
   rm -f "$_cts_mute_dir/$$.o" "$_cts_mute_dir/$$.e"
   printf -v _cts_steps '%q' "$_cts_mute_dir/steps"
-  # shellcheck disable=SC2064 # the path is fixed now, at the step shell's start
+  # shellcheck disable=SC2064 # expand now
   trap "printf '%s\\t%s\\n' \"\$GITHUB_ACTION\" \"\$?\" >>$_cts_steps" EXIT
 fi

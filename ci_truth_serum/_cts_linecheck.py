@@ -54,8 +54,7 @@ def inside_substitution(prefix: str) -> bool:
 def logical_lines(text: str) -> list[tuple[int, str]]:
     """Join continued lines, and tag each with the 1-based line where it starts.
 
-    A line continues after ``\\``, ``|`` or ``&&``, or while a substitution is
-    open.
+    A line continues after a joiner, or while a substitution is open.
     """
     out: list[tuple[int, str]] = []
     pending = ""
@@ -91,7 +90,7 @@ def run_file_cli(check_main: Callable[[list[str]], int]) -> int:
     """The `__main__` body of every check that reads only the files on argv.
 
     PROBLEM CLASS — a check that got no paths loops zero times and exits 0, a
-    false clean pass. So an empty argv exits 2, a usage error apart from the 1 for violations.
+    false clean pass. So an empty argv exits 2, apart from the 1 for violations.
     """
     argv = sys.argv[1:]
     if not argv:
@@ -123,8 +122,9 @@ def unparseable_shell_reason(path: str, text: str) -> str | None:
     """The refusal message when PATH names shell the grammar cannot read, else None."""
     if not is_shell_source(path, text.split("\n", 1)[0]):
         return None
-    # A local import: most checks that load this module get no shell, so they
-    # need no `tree_sitter_bash`. A missing grammar still fails loudly.
+    # A local import: most checks get no shell and need no `tree_sitter_bash`.
+    # A missing grammar still fails loudly. Re-adding the sibling's path entry
+    # here would grow `sys.path` once per file scanned.
     from _cts_bash_ast import (  # pylint: disable=import-outside-toplevel
         UnparseableShellError,
         assert_parseable,
@@ -140,8 +140,8 @@ def unparseable_shell_reason(path: str, text: str) -> str | None:
 def unparseable_python_reason(path: str, text: str) -> str | None:
     """The refusal message when this interpreter cannot parse PATH, else None.
 
-    The usual cause is an interpreter older than the tree, for example a PEP 701
-    f-string before Python 3.12.
+    The usual cause is an older interpreter, such as Python 3.11 on a PEP 701
+    f-string.
     """
     if not is_python_source(path):
         return None
@@ -192,7 +192,7 @@ def _refusals() -> tuple[type[BaseException], ...]:
 
 
 def _refusal_message(err: BaseException) -> str:
-    """The line a refusal prints for ERR (see ``_refusals``)."""
+    """The line a refusal prints for ERR."""
     if isinstance(err, yaml.YAMLError):
         first = str(err).partition("\n")[0]
         return (
@@ -220,7 +220,8 @@ def run_message_checks(
 
     PROBLEM CLASS — one hand-written read loop per check.
     Skip an unreadable path: pre-commit lists only committed text files, so it
-    vanished. Refuse a file that was read but cannot be parsed.
+    vanished. Use this, not one ``run_source_checks`` pass per message, which
+    reports nothing for a defect kind the caller forgot.
     """
     status = 0
     for path in argv:
@@ -266,7 +267,7 @@ def per_run_script(
 ) -> Callable[[str, str], list[tuple[int, str]]]:
     """Adapt a SHELL detector so it also reads a workflow's bash `run:` scripts.
 
-    A hit in a workflow is reported at the line of its step. Other YAML holds no
+    A workflow hit reports at the line of its step. Other YAML holds no
     shell and yields nothing. Every other path goes to FIND_VIOLATIONS whole.
     """
 

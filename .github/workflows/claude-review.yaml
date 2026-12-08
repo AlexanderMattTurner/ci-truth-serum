@@ -1,10 +1,10 @@
 name: Claude reviewers
 
-# The PR reviewers share one file to cut the per-PR fan-out on a capped runner pool.
+# The PR reviewers share one file to cut the fan-out on a capped runner pool.
 # Each job declares its own `permissions:` and concurrency, so jobs never cancel one another.
 # pull_request_target runs this file from the base branch.
 
-on: # zizmor: ignore[dangerous-triggers] — reviewer jobs are base-only checkout + least privilege; see each job's header
+on: # zizmor: ignore[dangerous-triggers] — see each job's SECURITY header
   # Each job's `if:` narrows this union to its own events.
   pull_request_target: # not-required-check
     types: [opened, ready_for_review, synchronize, labeled]
@@ -19,6 +19,7 @@ jobs:
   review:
     # The title skip applies only to a TRUSTED author: a same-repo head, or an OWNER, MEMBER
     # or COLLABORATOR. A fork author can write `chore:` to skip the review.
+    # auto-approve-skipped carries the same guard.
     if: >-
       github.event.label.name == 'needs-auto-review' ||
       (
@@ -50,13 +51,17 @@ jobs:
     with:
       reviewer-repository: AlexanderMattTurner/agent-review
       # Required: GitHub leaves `github.job_workflow_sha` empty on a cross-repo call.
-      # Keep this sha equal to the `uses:` sha; review-findings-gate.yaml pins it too.
+      # Keep this sha equal to the `uses:` sha, which agent-review-dir.sh reads.
+      # review-findings-gate.yaml pins it too.
       reviewer-ref: 26e95455702925c13e09d89c40d6a155429bccb3
       extra-instructions: .github/prompts/review-extra-instructions.md
       # A GITHUB_TOKEN review starts no run, so this command posts the gate verdict.
+      # The reviewer exports GH_TOKEN, GH_REPO, PR and REPORT_SHA to it.
+      # REVIEWER_DIR names the reviewer's clone.
       post-review-command: bash .github/scripts/review-gate-env.sh bash "${REVIEWER_DIR}/review-findings-gate.sh"
     secrets:
-      # Subscription tokens only, so a review never bills a metered key.
+      # Every caller passes these seven subscription tokens in this order.
+      # None is a metered key.
       rung_1: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK }}
       rung_2: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_2 }}
       rung_3: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_3 }}
@@ -114,7 +119,7 @@ jobs:
         env:
           # GitHub refuses an approval from the Actions token, so try the PATs first.
           # With none, the script stands down.
-          # token-fallback-ok: designed graceful degradation, not an accident.
+          # token-fallback-ok: designed degradation.
           GH_TOKEN: ${{ secrets.TEMPLATE_SYNC_TOKEN_ORG || secrets.TEMPLATE_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
@@ -134,7 +139,7 @@ jobs:
     uses: AlexanderMattTurner/agent-resolve-merge-conflicts/.github/workflows/merge-delta-review.yaml@e27fc19940b08d95527ae8d55a040cc4fa400eee # v1.48.5
     with:
       pr: ${{ github.event.pull_request.number }}
-      # Advisory, so it uses the cheaper model.
+      # Advisory: the cheaper model.
       model: claude-sonnet-5
     # No metered API key.
     secrets:
@@ -230,7 +235,7 @@ jobs:
           fallback_oauth_token_5: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_5 }}
           fallback_oauth_token_6: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_6 }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          # Haiku is enough for a yes/no verdict per thread.
+          # Haiku suffices for a yes/no verdict per thread.
           model: claude-haiku-4-5-20251001
           # Scoped paths: a bare Read or Write overrides the --add-dir check.
           claude_args: >-
@@ -264,7 +269,7 @@ jobs:
           PR_INPUT_DIR: ${{ runner.temp }}/pr-input
           # The Actions token cannot resolve a thread, so this step needs a PAT.
           # Haiku never gets it.
-          # token-fallback-ok: designed graceful degradation, not an accident.
+          # token-fallback-ok: designed degradation.
           GH_RESOLVE_TOKEN: ${{ secrets.TEMPLATE_SYNC_TOKEN_ORG || secrets.TEMPLATE_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
         run: bash .github/scripts/resolve-addressed-threads.sh
 
@@ -274,12 +279,12 @@ jobs:
           # A body hold clears only on the model's body verdict; threads clear on state.
           BODY_VERDICT_FILE: ${{ runner.temp }}/pr-input/verdicts.json
           # GitHub refuses an approval from the Actions token, so try the PATs first.
-          # token-fallback-ok: designed graceful degradation, not an accident.
+          # token-fallback-ok: designed degradation.
           GH_TOKEN: ${{ secrets.TEMPLATE_SYNC_TOKEN_ORG || secrets.TEMPLATE_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
         run: bash .github/scripts/approve-if-reviewer-hold-clear.sh
 
       # Resolving a thread fires no event, so post the gate verdict again here.
-      # `always()`: a failed approval is no reason to leave a cleared gate red.
+      # `always()`: a failed approval must not leave a cleared gate red.
       - name: Check out agent-review at the pinned commit
         id: reviewer
         if: always()

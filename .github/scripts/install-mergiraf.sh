@@ -98,7 +98,8 @@ solved="$("$mergiraf_bin" solve -p "$probe")" || {
 }
 "$mergiraf_bin" --version
 
-# Bind an absolute path: git config outlives one shell's PATH.
+# Bind an absolute path: git config outlives one shell's PATH. A failing driver is a
+# conflict, not a fallback to the line merge.
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || {
   echo "install-mergiraf: not inside a git work tree, so the merge driver was not registered;"
   echo "  the binary is installed and usable. Re-run this from a checkout to bind the driver."

@@ -2,8 +2,10 @@
 # Approve a PR that the Claude reviewer skips, so a review-required ruleset can
 # merge it. The approval has NO body: review-findings-gate.sh reads a bodied
 # review as a reviewer read. A comment carries the note.
+# Idempotent: a PR that holds this bot's approval or a deliberate dismissal exits 0 with
+# no second post.
 #
-# Requires: gh authenticated (GH_TOKEN), GH_REPO, PR.
+# Requires: GH_TOKEN, GH_REPO, PR.
 set -euo pipefail
 
 : "${PR:?PR number required}"

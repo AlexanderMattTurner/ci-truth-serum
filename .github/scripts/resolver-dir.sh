@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Emit `dir=` on $GITHUB_OUTPUT: the directory that holds the resolver scripts.
+# Emit `dir=` on $GITHUB_OUTPUT: the directory of the resolver scripts.
 # The resolver's own repository reads its checkout in place. Another repository
-# clones the sha that the caller's `uses:` pins, because its synced copy can drift.
+# clones the sha the caller's `uses:` pins, because its synced copy can drift.
 #
 # Env: GITHUB_OUTPUT, GITHUB_REPOSITORY, RUNNER_TEMP, RESOLVER_REPOSITORY, and:
 #   RESOLVER_PATHS        the paths the caller's steps name; checked in every tree.
@@ -14,7 +14,7 @@ set -euo pipefail
 : "${RESOLVER_REPOSITORY:?RESOLVER_REPOSITORY required — the repository that ships the resolver}"
 : "${RESOLVER_PATHS:?RESOLVER_PATHS required — name the resolver files this job reads}"
 
-# Fail early on a missing file, not with a later bare "No such file".
+# Fail early on a missing file, not with a later "No such file".
 require_paths() {
   local root="$1" label="$2" list="$3" rel
   local -a wanted
@@ -32,7 +32,7 @@ require_paths() {
 }
 
 # The list can name a file one commit ahead of the checkout. So fail only on a
-# tracked file that the disk lacks: the sparse-checkout list dropped it.
+# tracked file the disk lacks: the sparse-checkout list dropped it.
 require_fetched() {
   local root="$1" list="$2" rel
   local -a wanted
@@ -64,7 +64,8 @@ fi
 
 ref="$(python3 .github/scripts/resolver-ref.py)"
 dest="${RUNNER_TEMP}/resolver"
-# 60 seconds each: a cancelled job reports nothing, so stay inside the job timeout.
+# 60 seconds each: the pair takes 120 of the tightest job's 300. A cancelled job reports
+# nothing.
 timeout --kill-after=30 60 git clone --no-tags --no-checkout --filter=blob:none \
   "https://github.com/${RESOLVER_REPOSITORY}.git" "$dest"
 timeout --kill-after=30 60 git -C "$dest" fetch --depth 1 origin "$ref"

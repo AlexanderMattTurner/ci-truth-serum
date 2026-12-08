@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Print the newest commit on this branch at which a gate's work job actually PASSED.
+"""Print the newest commit on this branch at which a gate's work job PASSED.
 
 The decide job diffs from this commit. An empty output means "no anchor", so a
 doubt costs a re-run and never a skip.
 
 SOUNDNESS: the anchor must be a tree that the work ran on.
   * Its work job CONCLUDED SUCCESS; a `skipped` job inherits an older green.
-  * A FAILED or incomplete run never anchors.
+  * Only a COMPLETED success is listed, so the current run never anchors on itself.
   * The anchor is an ANCESTOR of the head, because a force-push rewrites history.
   * The anchor EXPIRES, because a pass also caches its registry and toolchain.
 
@@ -43,7 +43,7 @@ def gh_api(path: str) -> dict | None:
 
 
 def git_ok(*args: str) -> bool:
-    # cwd-git-ok: names the process's own working directory explicitly.
+    # cwd-git-ok: names the process's own working directory.
     return (
         subprocess.run(
             ["git", *args],
@@ -66,7 +66,8 @@ def workflow_file(workflow_ref: str) -> str | None:
 def verified_head(repository: str, run_id: int, anchor_jobs: re.Pattern[str]) -> bool:
     """True when a job whose name matches `anchor_jobs` passed in this run.
 
-    A run that skipped each expensive job still succeeds through its always() reporter."""
+    A run that skipped each expensive job still succeeds through its always() reporter.
+    A failed fetch reads as not verified."""
     jobs = gh_api(f"repos/{repository}/actions/runs/{run_id}/jobs?per_page=100") or {}
     for job in jobs.get("jobs", []):
         if (
@@ -98,7 +99,7 @@ def main() -> None:
         return
     for run in runs.get("workflow_runs", []):
         # A run at the SAME head gives an empty diff (a ready_for_review re-fire).
-        # Cost: a "Re-run all jobs" on such a head then skips the work.
+        # Cost: a "Re-run all jobs" there skips the work.
         candidate = run.get("head_sha", "")
         age = datetime.now(UTC) - datetime.fromisoformat(run["run_started_at"])
         if age > MAX_AGE:

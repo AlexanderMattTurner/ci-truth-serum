@@ -256,7 +256,7 @@ def _run_files(
 ) -> int:
     """The per-file loop itself, in this process: every member of each file in
     turn."""
-    # `run_members` already classified each member's files, so reuse that answer.
+    # `run_members` already classified each member's files.
     mine = {module: set(argv) for module, argv in members}
     rc = 0
     for path in files:
@@ -368,7 +368,7 @@ def run_members(
     members with no file of their kind, and each member's seconds.
 
     EXTRA maps a module to its flags, which go before the file arguments. The
-    second value tells a skip from a pass.
+    second value tells a skip from a pass; the third names a capped job's slow member.
     """
     extra = extra or {}
     rc = 0
@@ -376,7 +376,7 @@ def run_members(
     seconds: dict[str, float] = {}
     in_actions = os.environ.get("GITHUB_ACTIONS") == "true"
 
-    # Classify once, before the split. Both passes take their files from here.
+    # Classify once, before the split; both passes reuse it.
     scannable: list[tuple[str, list[str]]] = []
     for module, kind in members:
         argv = selected_files(kind, files)
