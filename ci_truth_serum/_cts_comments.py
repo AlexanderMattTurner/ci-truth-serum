@@ -1,29 +1,18 @@
-"""Where the comments are — answered by each language's own grammar.
+"""Where the comments are, as each language's own grammar answers it.
 
-Four lints read NARRATION rather than code: `check_drift_guards`,
-`check_graceful_handwave`, `check_historical_comments`, `check_workflow_refs`.
-All of them need the same primitive — "which lines carry a comment, and what does
-it say" — and that is a question about the grammar, not about the text. The text
-answer is wrong in both directions, and the dangerous direction is silent. Each
-of these is a delimiter scan's verdict on a real line from this repo's trees:
+The lints that read narration need to know which lines carry a comment and what
+it says. A delimiter scan gets this wrong in both directions:
+- `const m = "see // not a comment";` reads as a comment, but it is a value.
+- `run(); /* narration */` reads as pure code.
+- `hint = 'add # allow-history: <r>'` reads as an opt-out, so the lint disarms.
 
-    const m = "see // not a comment";   read as a comment — it is a value
-    run(); /* narration */              read as pure code — no ` // ` on the line
-    hint = 'add # allow-history: <r>'   read as an opt-out, which SUPPRESSES,
-                                        so the lint silently disarms itself
+``comment_lines`` is the entry point. It picks the grammar that the path names:
+``tokenize`` for Python, tree-sitter for shell and JS/TS, and PyYAML's scanner
+plus the bash grammar for YAML. Each lint judges the prose with its own regex.
 
-``comment_lines`` is the one entry point: hand it the text and the path, and it
-picks the grammar the path names — ``tokenize`` for Python, tree-sitter-bash for
-shell, tree-sitter-{javascript,typescript} for JS/TS, and PyYAML's scanner plus
-the bash grammar for YAML. Judging the PROSE inside the comment stays each
-lint's own regex; English has no grammar here to parse.
-
-Line numbers are 1-based physical lines numbered the way the grammar numbers
-them, and a caller enumerates with ``_cts_linecheck.source_lines(text, path)``:
-``\\n`` alone for every language here except Python, which also breaks on
-``\\r`` as ``ast`` does. ``str.splitlines`` also breaks on ``\\v``, ``\\f`` and
-U+2028, which no parser here treats as a line break, so counting with it slides
-every later line number off by the difference.
+Line numbers are 1-based, as the grammar counts them. Enumerate with
+``_cts_linecheck.source_lines(text, path)``, never ``str.splitlines``, which
+also breaks on ``\\v``, ``\\f`` and U+2028.
 """
 
 import io
@@ -38,8 +27,7 @@ import yaml
 from tree_sitter import Node
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-# `iter_nodes` walks any tree-sitter tree, bash or not, so both grammars below
-# share the one traversal rather than each growing a copy of it.
+# `iter_nodes` walks any tree-sitter tree, so the JS grammar uses it too.
 from _cts_bash_ast import (  # noqa: E402,I001  # pylint: disable=wrong-import-position
     iter_nodes,
     opening_lines,
@@ -69,9 +57,8 @@ from _cts_linecheck import (  # noqa: E402,I001  # pylint: disable=wrong-import-
 
 
 def _merge(fragments: Iterable[tuple[int, str]]) -> dict[int, str]:
-    """1-based line -> the comment text on it, joining the fragments of a line
-    that carries more than one comment (``/*a*/ x /*b*/``) with a newline, so a
-    phrase is matched within one comment rather than across two."""
+    """1-based line -> the comment text on it. A newline joins two comments on one
+    line (``/*a*/ x /*b*/``), so no phrase matches across the two."""
     merged: dict[int, str] = {}
     for line, text in fragments:
         merged[line] = f"{merged[line]}\n{text}" if line in merged else text
@@ -79,9 +66,8 @@ def _merge(fragments: Iterable[tuple[int, str]]) -> dict[int, str]:
 
 
 def _node_fragments(node: Node) -> list[tuple[int, str]]:
-    """(1-based line, text on that line) for a comment NODE, one entry per line
-    it spans — a JS block comment is a single node covering many lines, and every
-    caller here is line-oriented."""
+    """(1-based line, text on that line) for each line that a comment NODE spans.
+    A JS block comment is one node over many lines."""
     text = node.text.decode("utf-8", "replace")
     first = node.start_point[0] + 1
     return [
@@ -93,27 +79,17 @@ def _node_fragments(node: Node) -> list[tuple[int, str]]:
 def python_comments(source: str) -> dict[int, str]:
     """1-based line -> comment text, for every comment in Python SOURCE.
 
-    Read from Python's OWN tokenizer rather than scanned out of the text. "Is
-    this `#` a comment or a character inside a string literal?" is a question
-    about the grammar, and the text answer gets it wrong in the direction that
-    matters here: a lint fixture or an error message containing `# canonical
-    rows, mirrored from X` is a value the program builds, not an author claiming
-    anything about the tree — yet it reads as a comment to any `find(" # ")`.
-    That false positive is not hypothetical; it is what these checks' own test
-    fixtures produce.
-
-    Raises ``tokenize.TokenError`` / ``SyntaxError`` on source that does not
-    tokenize; ``comment_lines`` decides what a caller does about that.
+    Python's own tokenizer reads them, so a `#` inside a string literal is no
+    comment. Raises ``tokenize.TokenError`` or ``SyntaxError`` on source that does
+    not tokenize.
     """
     return dict(_python_comment_items(source))
 
 
 @lru_cache(maxsize=1)
 def _python_comment_items(source: str) -> tuple[tuple[int, str], ...]:
-    """``python_comments``, memoized on SOURCE and frozen so the cache can be
-    shared. ``run_tier`` hands one file to every member of a tier in turn, and
-    three of the comment readers each tokenized it again; ``tokenize`` is pure
-    Python, so each pass cost as much as the lint's own work."""
+    """``python_comments``, memoized on SOURCE and frozen so readers can share it.
+    ``tokenize`` is pure Python, so a second pass costs as much as a lint."""
     return tuple(
         {
             token.start[0]: token.string
@@ -126,13 +102,9 @@ def _python_comment_items(source: str) -> tuple[tuple[int, str], ...]:
 def py_comments(source: str) -> CommentMap:
     """``python_comments`` for Python SOURCE that may not tokenize.
 
-    Lines are numbered the way the Python grammar numbers them, which is
-    ``source_lines(source, path)`` for a Python PATH: a `\\r` is a line break
-    too. So a comment's line is the line `ast` reports for the code beside it.
-    A file that does not tokenize (a syntax error, a half-written edit) falls
-    back to ``text_comments`` rather than reporting no comments at all: "no
-    findings" on an unparseable file is the false green this pack exists to
-    catch.
+    A `\\r` breaks a line too, so a comment's line is the line `ast` reports. A
+    file that does not tokenize falls back to ``text_comments``. "No comments"
+    on such a file would be a false green.
     """
     normalized = "\n".join(python_lines(source))
     try:
@@ -144,10 +116,7 @@ def py_comments(source: str) -> CommentMap:
 
 def _python_opens(normalized: str) -> frozenset[int]:
     """The opener lines of NORMALIZED Python, or none when it does not parse.
-
-    Source can tokenize and still not parse: syntax newer than this interpreter,
-    or a half-written edit. Its comments are still exact, and only the opener
-    lines, which need the tree, are lost."""
+    Source can tokenize and still not parse, and then only the opener lines are lost."""
     try:
         return python_opening_lines(normalized)
     except SyntaxError:
@@ -157,16 +126,9 @@ def _python_opens(normalized: str) -> frozenset[int]:
 def shell_comments(script: str) -> CommentMap:
     """1-based line -> comment text, for every bash ``comment`` node in SCRIPT.
 
-    Mandatory for the reason `.claude/rules/shell-lint-parsing.md` gives: "is
-    this a comment, or data a command prints?" is a question about the grammar.
-    Measured on this package's own two probes, the text heuristic reads a whole
-    HEREDOC BODY as comments — the documented false-positive class, since a
-    heredoc is data no shell executes and nobody authored as a claim about the
-    tree.
-
-    ``PathologicalInputError`` from ``parse`` propagates: a lint that degraded to
-    "no findings" on the one input an adversary controls would be exactly the
-    false green this pack exists to catch.
+    The grammar keeps a heredoc body out, because that body is data. A
+    ``PathologicalInputError`` from ``parse`` propagates, so no lint passes the
+    input that an adversary controls.
     """
     root = _parse_bash(script)
     return CommentMap(
@@ -182,12 +144,9 @@ def shell_comments(script: str) -> CommentMap:
 def js_comments(source: str, path: str) -> CommentMap:
     """1-based line -> comment text, for every JS/TS ``comment`` node in SOURCE.
 
-    Both comment shapes come from the grammar, so a `//` inside a string or a
-    template literal is not one, and every line of a `/* … */` block is — the two
-    the text heuristic inverts. PATH picks the grammar (see ``_cts_js_ast``); it is
-    never sniffed from the content, because a `.ts` file's type annotations parse
-    as ERROR nodes under the JavaScript grammar and would drop the comments
-    after them.
+    A `//` inside a string is no comment, and every line of a `/* … */` is one.
+    PATH picks the grammar. Under the JavaScript grammar, a `.ts` file's type
+    annotations become ERROR nodes and drop the comments after them.
     """
     root = _parse_js(source, path)
     return CommentMap(
@@ -203,31 +162,10 @@ def js_comments(source: str, path: str) -> CommentMap:
 def yaml_comments(text: str) -> CommentMap:
     """1-based line -> comment text, for a YAML document holding shell.
 
-    A YAML parser drops comments before it returns a document, so there is no
-    comment node to walk. PyYAML's SCANNER still reports where every scalar
-    starts and ends, and `yaml_comment_view` inverts that into the bytes no
-    scalar covers. A `#` inside a quoted scalar is a value the file's own author
-    writes, so it is not a comment: `name: "# allow-workflow-ref: x"` says
-    nothing about this tree. Reading it as one SUPPRESSED the lint, which is the
-    fail-open direction.
-
-    A workflow holds a second language. A `run:` value is a shell script, where
-    a `#` does open a comment, and PyYAML reports that value as one scalar. So
-    each `run:` scalar goes to ``shell_comments`` and the bash grammar answers
-    the same question inside it. The KEY picks those scalars, never the block
-    style `|`: a `run: 'git diff  # why'` is a script written on one line, and a
-    `description: |` body is prose. ``yaml_run_script`` blanks the YAML that
-    writes each scalar and keeps every offset, so a line number the bash grammar
-    reports is the file's own.
-
-    A text PyYAML cannot scan falls back to ``text_comments``, as the Python
-    branch of ``comment_lines`` does for source that will not tokenize. The
-    views above err the other way on such a text, and both directions are right
-    for what they read: a lost marker leaves a finding standing, but an
-    all-blank view reports a malformed workflow as having no comments at all,
-    which is the false green. The cost of the fallback is that a `#` inside a
-    quoted scalar reads as a comment again, so an opt-out written there
-    suppresses — on a file that does not parse, and only until it does.
+    The bytes outside every scalar that PyYAML's scanner reports are the comments,
+    so a `#` inside a quoted value is no comment. The KEY `run:`, never the `|`
+    style, picks the values that go to ``shell_comments``. A text that PyYAML
+    cannot scan falls back to ``text_comments``, so a malformed file is no false green.
     """
     if not yaml_scannable(text):
         return CommentMap(text_comments(text).items())
@@ -253,15 +191,8 @@ def yaml_comments(text: str) -> CommentMap:
 def text_comments(text: str) -> dict[int, str]:
     """1-based line -> comment text, scanned out of TEXT by delimiter.
 
-    Correct only where no grammar can answer, which is now Markdown, rst, and
-    whatever else a comment-reading lint is pointed at. Everything above
-    replaces this for the language it owns, so reaching for it is a statement
-    that the language has no parser here — never a default.
-
-    YAML used to land here, and that was the last fail-open of its class: the
-    scan read a `#` inside a quoted scalar as a comment, so an opt-out token
-    written in a `name:` value SUPPRESSED the lint. ``yaml_comments`` owns YAML
-    now.
+    Use it only for a language with no parser here, such as Markdown, or as the
+    fallback for a file that does not parse.
     """
     return {
         lineno: body
@@ -273,18 +204,10 @@ def text_comments(text: str) -> dict[int, str]:
 def marker_comments(text: str, path: str, *, prose: bool = False) -> CommentMap:
     """1-based line -> where an opt-out marker may sit on that line of PATH.
 
-    PROBLEM CLASS — which text may carry an opt-out. The answer differs from
-    ``comment_lines`` in two places, and a lint that took the wrong one either
-    honoured a marker a command prints or lost one an author wrote:
-
-      * a workflow takes ``yaml_marker_comments``: a real YAML comment, or a
-        real comment in a script GitHub hands to bash. A `#` inside a quoted
-        value, or inside a `pwsh` script, is not a marker;
-      * a PROSE document (Markdown, rst) takes the whole line. It has no
-        comment grammar here, and the `<!-- … -->` form an author writes is no
-        comment to ``comment_body``.
-
-    Every other language takes ``comment_lines``.
+    * A workflow takes ``yaml_marker_comments``. A `#` in a quoted value or a
+      `pwsh` script is no marker.
+    * A PROSE document takes the whole line, because ``comment_body`` reads no `<!-- -->`.
+    * Every other language takes ``comment_lines``.
     """
     if prose:
         return CommentMap(enumerate(text.split("\n"), 1))
@@ -294,14 +217,8 @@ def marker_comments(text: str, path: str, *, prose: bool = False) -> CommentMap:
 
 
 def comment_lines(text: str, path: str) -> CommentMap:
-    """1-based line -> the comment text on that line, using the grammar PATH's
-    language provides and falling back to ``text_comments`` when it has none.
-
-    A Python file that does not tokenize (a syntax error, a half-written edit)
-    falls back too rather than reporting no comments at all: "no findings" on an
-    unparseable file is the false green this pack exists to catch, and other
-    tooling owns the syntax error itself.
-    """
+    """1-based line -> the comment text on that line, from the grammar of PATH's
+    language, or from ``text_comments`` when the language has none here."""
     if is_python_source(path):
         return py_comments(text)
     if is_shell_source(path, text.split("\n", 1)[0]):

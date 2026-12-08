@@ -1,25 +1,8 @@
-"""Shared tree-sitter-bash parsing for the shell-analyzing lints.
+"""Shared tree-sitter-bash parsing for the shell lints.
 
-`check_workflow_pipefail` and `check_flag_arity` used to approximate bash with
-hand-rolled char-by-char quote/heredoc state machines and a stack-based
-`case…esac` scanner. Those approximations mis-parsed real shell — an escaped
-quote (`"a\\""`), a `$'…'` ANSI-C string, a nested `$()`/backtick command
-substitution, or a heredoc all desynced the quote state and hid (or invented) a
-pipe. This module hands both lints a REAL bash grammar instead, so what the lint
-sees is what bash would run.
-
-It also owns the node-reading helpers every shell lint needs once it is on the
-grammar. Each is one decision about what the grammar means — which children of a
-`command` are really its arguments, what a command's name is when it runs no
-program — and a lint holding its own copy of that decision is a lint answering a
-structural question differently from its siblings, silently. One copy, here.
-
-Fails LOUD when the grammar bindings are absent: a shell lint that silently
-degrades to "no findings" on a missing dependency would be exactly the false
-green this pack exists to catch, so the ImportError propagates rather than being
-swallowed. The bindings are pinned as a hook runtime dependency
-(pyproject `dependencies`, and each hook's `additional_dependencies`), so
-pre-commit and CI always have them.
+A quote scanner can hide a pipe in a heredoc or a nested `$()`. With the real
+grammar, a lint sees what bash runs. The node-reading helpers here keep every
+lint's reading of the grammar the same. A missing binding raises ImportError.
 """
 
 import re
@@ -32,109 +15,54 @@ from tree_sitter import Language, Node, Parser
 
 
 class PathologicalInputError(ValueError):
-    """Raised instead of feeding tree-sitter an input shape measured to allocate
-    quadratically. Deliberately LOUD: a lint that silently skipped the file
-    would false-green exactly the input an adversary controls."""
+    """Raised for an input shape that makes tree-sitter allocate quadratically.
+    A lint that skipped the file would pass the input an adversary controls."""
 
 
 class UnparseableShellError(ValueError):
-    """Raised when the grammar could not parse a file, so no lint over it can
-    claim the file is clean.
-
-    PROBLEM CLASS — a checker that cannot read its input reports the same empty
-    result as a checker that read it and found nothing. tree-sitter never raises
-    on malformed input; it recovers locally into `ERROR` nodes and keeps going,
-    and the recovery is NOT local in effect: one unparsed construct drops the
-    nodes a detector matches on for the rest of the file. Measured on
-    tree-sitter-bash 0.25.1, a single `${x%]*}` on line 2 made
-    `check_exit_suppression` miss a `|| true` on line 3 that it reports on line
-    3 of an otherwise identical file.
-
-    This refusal is what stops that empty result from reading as a pass. It is
-    the rule `_cts_linecheck.run_source_checks` already states for an unparseable
-    YAML workflow — "no findings" is a false-green on the very file under test —
-    applied to shell, which had been the exception.
-
-    Known collapse triggers in tree-sitter-bash 0.25.1, each with a
-    behaviour-identical spelling that parses:
+    """Raised when the grammar cannot parse a file. An `ERROR` node can hide the rest.
+    Known triggers in tree-sitter-bash 0.25.1, each with a spelling that parses:
       * `${x%]*}` / `${x%%]*}` — quote the bracket: `${x%"]"*}`.
-      * `$((10#$x))`, `((8#$m & 8#77))` — a base prefix inside arithmetic; hold
-        the value in a variable first, or drop the explicit base.
+      * `$((10#$x))`, `((8#$m & 8#77))` — hold the value in a variable, or drop the base.
       * `[^]]` written inline in `[[ =~ ]]` — hold the regex in a variable.
     """
 
 
-# tree-sitter-bash's GLR machinery allocates roughly QUADRATICALLY in the number
-# of chained pipeline stages: 5k `cmd |` stages cost ~330 MB, 20k cost ~3.3 GB,
-# 50k exhaust a 16 GB host (measured via resource.ru_maxrss on tree-sitter-bash
-# 0.25). A hostile or generated file can therefore take the whole process down
-# inside the C parser — an allocation-failure segfault, not a Python exception —
-# so `parse` refuses such inputs up front. Real shell sits orders of magnitude
-# below the cap (this repo's largest script carries a few dozen `|` bytes).
+# tree-sitter-bash allocates quadratically in chained pipeline stages: 20k
+# stages cost about 3.3 GB. The C parser then segfaults, so `parse` refuses the
+# input first. Real scripts hold a few dozen `|` bytes.
 _MAX_PIPE_BYTES = 2_000
 
-# tree-sitter-bash 0.25's external (C) scanner corrupts the heap when it lexes a
-# SUPPLEMENTARY-PLANE character (codepoint ≥ U+10000, a 4-byte UTF-8 sequence)
-# adjacent to certain word-opening tokens — e.g. a `{` immediately followed by an
-# astral char. The overrun is a memory-safety bug, not a Python exception: it
-# scribbles past a lexeme buffer and segfaults the whole process (SIGSEGV)
-# NON-DETERMINISTICALLY, depending on heap layout, so no input-level allowlist can
-# be proven exhaustive. The only safe posture is to never hand such a character to
-# the C parser. `parse` therefore folds every non-BMP codepoint down to U+FFFD
-# (the Unicode REPLACEMENT CHARACTER, a BMP char the scanner lexes safely) before
-# encoding. The substitution is one-char-for-one-char and touches no line
-# boundary, so line numbers and character indices stay aligned for callers; a
-# supplementary-plane char is a plain word byte to bash (never a metacharacter),
-# so collapsing it to another word byte cannot change any lint's verdict.
+# tree-sitter-bash 0.25's C scanner can segfault at random on a codepoint at or
+# above U+10000, so `parse` folds each one to U+FFFD. The fold keeps character
+# indices and lines. Bash reads both as word characters, so no verdict moves.
 _REPLACEMENT = "\ufffd"
 _SUPPLEMENTARY = re.compile("[\U00010000-\U0010ffff]")
 
 
 def _neutralize_supplementary(script: str) -> str:
-    """SCRIPT with every supplementary-plane (non-BMP) codepoint replaced by
-    U+FFFD, so tree-sitter-bash's scanner never lexes the 4-byte sequence that
-    corrupts its heap. One-to-one on characters (line count and character indices
-    preserved); idempotent (U+FFFD is BMP, so a second pass is a no-op).
-
-    A regex, not a per-character Python loop: every cache miss in `parse` runs
-    this over the whole script, and the loop was most of a shell lint's time."""
+    """SCRIPT with every codepoint at or above U+10000 replaced by U+FFFD,
+    one character for one character."""
     if _SUPPLEMENTARY.search(script) is None:
         return script
     return _SUPPLEMENTARY.sub(lambda _: _REPLACEMENT, script)
 
 
-# Building the Language once is cheap; reuse it across every parse in a run.
-# `lru_cache` rather than a module-level binding a function writes: the cache
-# carries its own `cache_clear`, so a caller that must not inherit a previous
-# run's parser can drop it.
+# `lru_cache` gives a caller `cache_clear` to drop the parser of an earlier run.
 @lru_cache(maxsize=1)
 def _parser() -> Parser:
     return Parser(Language(tree_sitter_bash.language()))
 
 
-# Big enough that a file's own tree survives the fragment parses its detector
-# makes — a `run:` block, a literal script, a `bash -c` argument all come
-# through here too, and a one-entry cache would let them evict the whole-file
-# tree between the two callers that share it.
+# A detector also parses fragments, such as a `bash -c` argument. The cache
+# must keep the whole-file tree across those parses.
 @lru_cache(maxsize=32)
 def parse(script: str) -> Node:
-    """The root node of SCRIPT parsed as bash.
+    """The root node of SCRIPT parsed as bash, memoized so every lint shares it.
 
-    Memoized on SCRIPT. `run_tier` hands one file to every member of a tier in
-    turn, and each member parsed it again: the check that asks whether the file
-    parses at all (`assert_parseable`) threw its tree away, and the detector
-    behind it parsed the same text a second time. A tree-sitter tree is read
-    only to these lints, so one parse serves every caller of it.
-
-    tree-sitter NEVER raises on malformed input — a syntax error surfaces as
-    ``ERROR`` nodes in the tree, so callers fail OPEN (treat unparseable spans as
-    benign) instead of crashing a pre-commit hook on an unrelated commit. The
-    exceptions are a pipe-byte count past ``_MAX_PIPE_BYTES`` and negated groups
-    nested past ``_MAX_NEGATION_ROUNDS``, which raise ``PathologicalInputError``
-    (loud, never a silent pass). Supplementary-plane characters, which segfault
-    that same C parser, are folded to U+FFFD up front (see
-    ``_neutralize_supplementary``), and a ``!`` the grammar cannot hold is
-    rewritten one byte for one byte (see ``_hold_negations``)."""
+    A syntax error becomes ``ERROR`` nodes, not an exception. Too many pipe
+    bytes or nested negations raise ``PathologicalInputError``. Callers only
+    read the tree."""
     if script.count("|") > _MAX_PIPE_BYTES:
         raise PathologicalInputError(
             f"input carries more than {_MAX_PIPE_BYTES} pipe bytes; "
@@ -154,20 +82,11 @@ _COMPOUND_OPENERS = frozenset({"{", "if", "while", "until", "for", "select", "ca
 
 
 def _hold_negations(source: bytearray, root: Node) -> Node:
-    """ROOT, or the tree of SOURCE (ROOT's text) rewritten so that each `!` before
-    a compound command gets its real tree. Every rewrite is one byte for one
-    byte, so every offset and line number stays true.
-
-    * `! { a; }` becomes `! ( a; )`: the grammar holds a subshell, so the tree
-      keeps its `negated_command`. A check that asks whether a group runs in
-      its own shell reads this one as if it did.
-    * Before `if`, `while`, `until`, `for`, `select` or `case`, the `!` itself
-      is blanked, because no spelling of the same length keeps it. A check that
-      asks about negation reads those statements as not negated.
-
-    A probe copy with every such `!` blanked shows the real brace structure,
-    which is where each `{` finds its own `}`. When the rewrite holds a syntax
-    error that ROOT did not, such as a here-string after a group, ROOT stands."""
+    """ROOT, or the tree of SOURCE rewritten so each `!` before a compound command
+    gets its real tree. Each rewrite keeps every byte offset, and ROOT stands when
+    the rewrite adds a syntax error.
+    * `! { a; }` becomes `! ( a; )`, so a check reads that group as a subshell.
+    * A `!` before `if`, `while`, `until`, `for`, `select` or `case` becomes a blank."""
     found, probe, tree = [], bytearray(source), root
     for _ in range(_MAX_NEGATION_ROUNDS + 1):
         unheld = _unheld_negations(tree, probe)
@@ -220,12 +139,9 @@ def _unheld_negations(root: Node, probe: bytearray) -> list[tuple[int, int]]:
 def assert_parseable(script: str) -> None:
     r"""Raise `UnparseableShellError` when the grammar cannot read SCRIPT.
 
-    Call this only where a lint claims a whole FILE of real shell is clean.
-    `parse` itself stays permissive on purpose, because two callers legitimately
-    hand it text the bash grammar cannot read and must not be refused: a
-    fragment taken out of its file (a `cat <<EOF` opener, a trailing `\`
-    continuation), and a workflow `run:` block carrying `${{ … }}`, which is
-    GitHub Actions syntax rather than bash.
+    Call this only where a lint claims that a whole FILE of shell is clean.
+    `parse` also reads fragments and `run:` blocks with `${{ … }}`, which do
+    not parse, so `parse` does not refuse.
     """
     root = parse(script)
     if root.has_error:
@@ -241,16 +157,9 @@ def assert_parseable(script: str) -> None:
 
 
 def _first_error_location(root: Node, script: str) -> tuple[int, int]:
-    """1-based line and 0-based byte offset, both in the ORIGINAL SCRIPT, of the
-    earliest ERROR or missing node — the one construct a reader has to rewrite.
-
-    `root` was parsed from `_neutralize_supplementary(script)`, so a node's own
-    `start_byte` indexes the astral-folded string's UTF-8 bytes, not SCRIPT's: a
-    folded char is 3 bytes (U+FFFD) where the original was 4, so the two byte
-    streams diverge after the first supplementary-plane char. `_neutralize_
-    supplementary` is one-to-one on CHARACTERS, so a byte offset is mapped to a
-    character index in the folded string first, then re-encoded against SCRIPT
-    up to that same character index to land back on SCRIPT's own bytes."""
+    """1-based line and 0-based byte offset in SCRIPT of the first ERROR or
+    missing node. ROOT's byte offsets index the folded text, where U+FFFD is 3
+    bytes and the original was 4. The map goes through the character index."""
     candidates = [
         (node.start_point[0] + 1, node.start_byte)
         for node in iter_nodes(root, "ERROR")
@@ -276,9 +185,8 @@ def _char_index_at_byte(safe: str, byte_offset: int) -> int:
 
 
 def _walk_missing(node: Node):
-    """Every `is_missing` descendant: tree-sitter marks an omitted token that way
-    rather than as an ERROR node, so a scan for ERROR alone can find nothing on a
-    tree that `has_error` reports as broken."""
+    """Every `is_missing` descendant. tree-sitter marks an omitted token this
+    way, not as an ERROR node."""
     stack = [node]
     while stack:
         current = stack.pop()
@@ -288,13 +196,8 @@ def _walk_missing(node: Node):
 
 
 def code_children(node: Node) -> list[Node]:
-    """NODE's children without its comment nodes.
-
-    A comment on its own line inside a `||` chain is a child of the `list` node,
-    between the operator and the operand it introduces. A check that pairs an
-    operator with the next sibling then reads the comment as the operand, and
-    the finding behind the comment disappears.
-    """
+    """NODE's children without its comment nodes. In a `||` chain, a comment can
+    sit between the operator and its operand, and hide the operand from a check."""
     return [child for child in node.children if child.type != "comment"]
 
 
@@ -329,15 +232,9 @@ def is_arithmetic_command(node: Node) -> bool:
     )
 
 
-# Child types of a `command` that carry an argument VALUE. A `file_redirect`, a
-# `variable_assignment` prefix and heredoc plumbing are the children this leaves
-# out on purpose — that exclusion is what keeps a `>&2` out of an argument list.
-#
-# The substitution types (`command_substitution`, `process_substitution`,
-# `arithmetic_expansion`) are absent, so a bare `$(pwd)` argument is not in the
-# list either. That is the set the lints have always used, and each of them is a
-# separate judgement about whether a value only the shell can compute should be
-# read as an argument at all; widening it is a behaviour change, not a spelling.
+# Child types of a `command` that carry an argument VALUE. The absence of
+# `file_redirect` keeps a `>&2` out of an argument list. The substitution types
+# are absent too, so a bare `$(pwd)` is no argument. An addition changes verdicts.
 ARGUMENT_TYPES = frozenset(
     {
         "word",
@@ -360,9 +257,7 @@ def opening_lines(root: Node) -> frozenset[int]:
     """The 1-based lines whose last token opens a construct that continues
     onto the next line (see ``_cts_linecheck.CommentMap``).
 
-    The construct a token belongs to is its parent node. `if` belongs to the
-    `if` statement, `&&` to its list, and `{` to its block. Works on any
-    tree-sitter tree, so the JavaScript grammar uses it too.
+    A token belongs to its parent node. The JavaScript grammar uses it too.
     """
     last: dict[int, Node] = {}
     stack = [root]
@@ -390,11 +285,9 @@ def node_text(node: Node) -> str:
 
 
 def unquote(raw: str) -> str:
-    """RAW after bash's quote removal, so a quoted token compares equal to its
-    bare spelling: `'/dev/null'`, `"/dev/null"`, `\\/dev/null` and `/dev/"null"`
-    all read `/dev/null`. An expansion keeps its text (`"$HOME"` reads `$HOME`).
-    RAW that is not one shell word (`a b`, `>&2`) loses only one layer of
-    matching surrounding quotes."""
+    """RAW after bash's quote removal: `'/dev/null'`, `\\/dev/null` and `/dev/"null"`
+    all read `/dev/null`. An expansion keeps its text, so `"$HOME"` reads `$HOME`.
+    RAW that is not one shell word, such as `a b`, loses only one pair of quotes."""
     # A word with no quote and no backslash is its own value, so it needs no parse.
     if not any(char in raw for char in "\"'\\"):
         return raw
@@ -411,10 +304,8 @@ def unquote(raw: str) -> str:
 @lru_cache(maxsize=4096)
 def _word(raw: str) -> Node | None:
     """The node that spells RAW when the grammar reads RAW as one argument word,
-    or None. RAW is parsed after `: `, so `x=1` and `while` read as arguments,
-    not as an assignment or a keyword. The node text must be RAW itself, so RAW
-    is not folded as `parse` folds it. RAW that crashes the C parser, or that
-    `parse` refuses, is None."""
+    or None. RAW is parsed after `: `, so `x=1` and `while` read as arguments.
+    RAW that would crash the C parser, or that `parse` refuses, is None."""
     if _SUPPLEMENTARY.search(raw) is not None or raw.count("|") > _MAX_PIPE_BYTES:
         return None
     root = _parser().parse(f": {raw}".encode("utf-8")).root_node
@@ -459,9 +350,9 @@ def _quote_removed(node: Node) -> str:
 
 
 def _string_removed(node: Node) -> str:
-    """The text of the `"…"` string NODE after quote removal. The grammar
-    leaves a newline and a lone `$` out of every child, so the literal text is
-    read from the gaps between the expansions, never from the children."""
+    """The text of the `"…"` string NODE after quote removal. The grammar leaves a
+    newline and a lone `$` out of every child. So the literal text comes from the
+    gaps between the expansions."""
     raw = node.text or b""
     base = node.start_byte
     pieces = []
@@ -481,9 +372,8 @@ def _literal(text: bytes) -> str:
 
 
 class RedirectParts(NamedTuple):
-    """A `file_redirect`'s pieces: the descriptor it points (None for the
-    operator's default), the operator token, and the destination after quote
-    removal ("" when the redirect names none)."""
+    """A `file_redirect`'s pieces. The descriptor is None for the operator's
+    default. The destination is after quote removal, and "" when there is none."""
 
     descriptor: "str | None"
     operator: str
@@ -497,9 +387,9 @@ _BRACE_DESCRIPTOR = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
 def _argument_descriptor(redirect: Node) -> "str | None":
     """The descriptor the grammar hands to the command as its last argument.
 
-    Two forms parse that way: `{name}>…`, a word, and the `0` of `0>…`, a
-    `number`. Each one ends where the redirect starts. Bash allows no space there, so
-    `cmd 0 >f` passes `0` as an argument and redirects stdout."""
+    Two forms parse that way: the word `{name}>…` and the `number` `0` of
+    `0>…`. Each ends where the redirect starts. With a space, `cmd 0 >f`
+    passes `0` as an argument."""
     before = redirect.prev_sibling
     if before is not None and before.type == "command" and before.children:
         before = before.children[-1]
@@ -514,9 +404,8 @@ def _argument_descriptor(redirect: Node) -> "str | None":
 def redirect_parts(redirect: Node) -> RedirectParts:
     """(descriptor, operator, destination) of a ``file_redirect``.
 
-    The destination is the token right AFTER the operator, not the node's last
-    child: the grammar folds a following argument into the same `file_redirect`
-    (`foo >/dev/null "a;b"` parks the string there)."""
+    The destination is the token right AFTER the operator. The grammar can put a
+    later argument in the same node: `foo >/dev/null "a;b"` holds the string."""
     children = redirect.children
     index = next((i for i, c in enumerate(children) if not c.is_named), None)
     descriptor = next(
@@ -546,9 +435,8 @@ def apply_redirect(streams: dict[str, str], redirect: RedirectParts) -> None:
     """Point the descriptors in STREAMS where bash points them after REDIRECT.
 
     Bash applies redirects from left to right, so a caller replays them in source
-    order. A target of "" is the stream the shell inherited, and "-" is a closed
-    one. A `>&` with no descriptor and a target that is not a number moves stdout
-    and stderr together, the same as `&>`."""
+    order. A target of "" is the inherited stream, and "-" is a closed one. A `>&`
+    with no descriptor and a target that is no number acts as `&>`."""
     descriptor, operator, destination = redirect
     duplicate = operator in (">&", "<&") and destination.isdigit()
     default = "0" if operator.startswith("<") else "1"
@@ -612,17 +500,11 @@ def is_lookup(words: Sequence[str]) -> bool:
 
 
 def unprefixed(words: Sequence[str]) -> list[str]:
-    """The words of the command that WORDS runs, after each `command` or
-    `builtin` word before it: `command cd sub` runs `cd sub`. The result is []
-    when WORDS runs nothing:
-    - `command -v` and `command -V` only print how the shell reads a name;
-    - bash fails `command` and `builtin` on an option that it does not know,
-      and `command -p` still runs the command;
-    - `builtin` runs only a shell builtin, so `builtin make` fails.
-
-    Only a shell reads a bare `command` or `builtin` word this way. A wrapper
-    runs a program with that name (`env command make`, `./builtin cd`), so call
-    this on the words of a shell command, never on the words after a wrapper."""
+    """The words of the command that WORDS runs, past each `command` or `builtin`
+    word: `command cd sub` runs `cd sub`. The result is [] when WORDS runs nothing,
+    as for `command -v`, an unknown option, or `builtin make`. Call this only on a
+    shell command's words, because a wrapper runs a program with that name
+    (`env command make`)."""
     rest = list(words)
     while rest and unquote(rest[0]) in ("command", "builtin"):
         name = unquote(rest[0])
@@ -635,15 +517,10 @@ def unprefixed(words: Sequence[str]) -> list[str]:
 
 
 def command_name(node: Node) -> str | None:
-    """The command word of NODE, or None when NODE is not a `command` at all.
+    """The command word of NODE, or None when NODE is not a `command`.
 
-    The type check is here because callers reach this one while WALKING (a `||`
-    operand that may be a pipeline, a sibling statement); `command_arguments` and
-    `command_words` take a `command` they already have and so do not repeat it.
-
-    A `command` that runs no program (`FOO=1 >out`, all prefix and redirect) still
-    carries a ZERO-WIDTH `command_name` in the grammar, so this returns `""` there:
-    a name that matches nothing, which is the right answer, rather than None."""
+    A `command` that runs no program, such as `FOO=1 >out`, has a zero-width
+    `command_name`. The result there is `""`, a name that matches nothing."""
     if node.type != "command":
         return None
     for child in node.children:
@@ -655,10 +532,8 @@ def command_name(node: Node) -> str | None:
 def command_arguments(command: Node) -> list[Node]:
     """A `command` node's name and argument nodes, in order.
 
-    The name is yielded as its CHILDREN, so a name the shell assembles
-    (`"$tool"`, `bin/foo`) is read at the same granularity as an argument. Every
-    non-argument child is skipped, so only real arguments can be read as a flag, a
-    package spec, or an output target."""
+    The name comes as its CHILDREN, so a name like `"$tool"` reads at the same
+    granularity as an argument. A redirect or an assignment is no argument."""
     args: list[Node] = []
     for child in command.children:
         if child.type == "command_name":
@@ -671,9 +546,7 @@ def command_arguments(command: Node) -> list[Node]:
 def command_words(command: Node) -> list[str]:
     """COMMAND's name followed by its argument words, as written.
 
-    The name stays ONE word here, unlike `command_arguments`, which is what a
-    caller wants when it is about to strip wrapper prefixes (`sudo`, `command`,
-    `env`) off the front and read the program name off the head."""
+    The name stays ONE word, so a caller can strip a wrapper such as `sudo`."""
     return [node_text(child) for child in word_nodes(command)]
 
 
@@ -771,11 +644,8 @@ def _inside_definition(node: Node, top: Node) -> bool:
     return False
 
 
-# Every character `str.splitlines()` treats as a line boundary. A comment blanked
-# for a line-oriented lint must keep these intact, or `strip_comments(text)` would
-# have a different line count than `text` and desync a caller's line indexing (a
-# bash comment ends only at `\n`, so it can legitimately contain a bare `\r`, `\v`,
-# or a Unicode LS/PS that Python still splits on).
+# Every character that `str.splitlines()` splits on. A bash comment ends only at
+# `\n`, so it can hold the others. Blanking keeps them, so line numbers agree.
 _LINE_BOUNDARIES = frozenset("\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029")
 _NOT_LINE_BOUNDARY = re.compile(
     "[^" + re.escape("".join(sorted(_LINE_BOUNDARIES))) + "]"
@@ -784,18 +654,10 @@ _NOT_LINE_BOUNDARY = re.compile(
 
 def comment_spans(script: str) -> list[tuple[int, int]]:
     """(start, end) CHARACTER offsets in SCRIPT of every bash ``comment`` node,
-    in source order.
-
-    PROBLEM CLASS — where does a shell comment start and end, as offsets a
-    caller can slice with. tree-sitter reports UTF-8 BYTE offsets into the
-    astral-folded text ``parse`` lexed, so every caller that blanks or keeps a
-    comment by position must map them back. One mapping, here.
-    """
-    # `parse` folds supplementary-plane chars to U+FFFD before lexing, so the
-    # tree's byte offsets index the NEUTRALIZED string, not `script`. The fold
-    # is one-char-for-one-char, so character index i in it is index i in
-    # `script`. Comments never nest, so with the spans sorted one forward pass
-    # decodes each byte gap exactly once.
+    in source order. tree-sitter gives byte offsets into the folded text, and
+    this is the one map back to SCRIPT."""
+    # The fold keeps character indices. Comments never nest, so one forward pass
+    # over the sorted spans decodes each byte gap once.
     safe = _neutralize_supplementary(script)
     encoded = safe.encode("utf-8")
     spans: list[tuple[int, int]] = []
@@ -811,14 +673,10 @@ def comment_spans(script: str) -> list[tuple[int, int]]:
 
 
 def strip_comments(script: str) -> str:
-    """SCRIPT with every bash ``comment`` node blanked to spaces, leaving every
-    line-boundary character in place so ``strip_comments(script).splitlines()`` is
-    index-aligned with ``script.splitlines()`` (same count, same line numbers).
+    """SCRIPT with every bash ``comment`` node blanked to spaces.
 
-    This lets a line-oriented lint match a token only in executed code, never in a
-    ``#`` comment — and, because the grammar (not a naive ``#`` split) decides what
-    a comment is, a ``#`` inside a quoted string or word (``curl -o "a#b" url``) is
-    correctly left as code."""
+    Line boundaries stay, so the lines of the result align with SCRIPT's. The
+    grammar decides what a comment is, so the ``#`` in ``"a#b"`` stays code."""
     pieces: list[str] = []
     char = 0
     for start, end in comment_spans(script):
