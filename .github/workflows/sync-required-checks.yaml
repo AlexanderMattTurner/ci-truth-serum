@@ -1,19 +1,10 @@
 name: Sync required status checks
 
-# Apply half of the check-required-reporter pair this repo ships (and
-# dogfoods): the pre-commit hook forces every always() reporter to carry a
-# `# required-check: true|false` annotation; ci_truth_serum/sync_required_checks reads
-# those annotations (the SSOT), expands each required job's name across its
-# own matrix, and rewrites the branch-protection ruleset's
-# required_status_checks to exactly that set — so a reporter's classification
-# and the gate that actually blocks merges can never silently drift apart.
-# Unlike consumers, this repo runs the tool straight from its own checkout, so
-# the sync always uses the parser version that linted the annotations.
-#
-# Runs only post-merge on main (and on demand). It mutates branch protection, so
-# it needs a token with `administration: write`; the stock GITHUB_TOKEN cannot
-# edit rulesets. Provide it as the RULESET_SYNC_TOKEN_ORG secret — the job fails loud
-# if it is absent. Not a required check itself (no pull_request trigger).
+# The apply half of check-required-reporter. ci_truth_serum/sync_required_checks reads each
+# `# required-check: true|false` annotation and expands each required job across its matrix.
+# It sets the ruleset's required_status_checks to that set. This repo runs the tool from its own
+# checkout, so the parser that linted the annotations applies them. It runs after a merge to
+# main, with RULESET_SYNC_TOKEN_ORG (`administration: write`), and fails loud without it.
 on:
   push:
     branches: [main]
@@ -31,9 +22,8 @@ permissions:
   contents: read
 
 concurrency:
-  # Serialize ruleset writes so two back-to-back merges can't race the PATCH.
-  # Static group is intentional and safe here: this workflow has no pull_request
-  # trigger, so it never backs a required check that a cancelled run could hang.
+  # Serialize ruleset writes, so two merges cannot race the PATCH. The static group is safe:
+  # with no pull_request trigger, this workflow never backs a required check.
   group: sync-required-checks
   cancel-in-progress: false
   # static-concurrency-ok: not a required check (push/dispatch only)

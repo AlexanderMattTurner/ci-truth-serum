@@ -1,18 +1,10 @@
 name: Release canary
 
-# Daily cross-check that the release pipeline actually released: the max version
-# published to npm, the latest v* git tag, and CHANGELOG.md's top dated heading
-# must all name the same release. Two real incidents (a silently no-op'd publish
-# loop and a silently degraded changelog promotion) rotted unseen for days —
-# this converts that failure mode into a same-day alert. On mismatch the run
-# fails; the "Build/publish failure notify" (ntfy) and "CI failure notify"
-# (tracking issue) workflow_run listeners turn that failure into a notification.
-#
-# A repo that does not publish to npm is a no-op, not a daily red alert:
-# release-canary.sh skips (exit 0 with "disable me" guidance) when package.json
-# is "private": true (e.g. the template itself) OR when the package was never
-# published and declares no "publishConfig". It only fails when a repo that
-# genuinely publishes is out of sync — the failure mode this canary exists for.
+# Daily cross-check: the max npm version, the latest v* tag and the top dated CHANGELOG.md
+# heading must name the same release. On a mismatch the run fails, and the ntfy and
+# "CI failure notify" listeners send the alert. release-canary.sh exits 0 with "disable me"
+# guidance for a "private": true package, or for a package that was never published and
+# declares no "publishConfig".
 
 on:
   schedule:
@@ -20,9 +12,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # Serialize canary runs; never cancel — a dropped run is a dropped alert. The
-  # static group (no per-ref key) is intentional and safe: no pull_request
-  # trigger, so this never backs a required check that a cancelled run could hang.
+  # Serialize canary runs, and never cancel: a dropped run is a dropped alert. The static
+  # group is safe, because with no pull_request trigger this never backs a required check.
   group: release-canary
   cancel-in-progress: false
   # static-concurrency-ok: not a required check (schedule/dispatch only)
@@ -44,17 +35,13 @@ jobs:
           filter: "${{ !github.event.repository.private && 'blob:none' || '' }}"
           persist-credentials: false
 
-      # Sets up Node and runs `pnpm install`, so npm-max-stable.mjs can resolve
-      # the `semver` package it uses to order published versions.
+      # Sets up Node and runs `pnpm install`, so npm-max-stable.mjs can resolve `semver`.
       - name: Setup base environment
         uses: ./.github/actions/setup-base-env
         with:
           node-version: 22
 
       # The canary is a `uv run` console script, so the job must install uv.
-      # Without this step the script died with `uv: command not found` on every
-      # scheduled fire. tag-release.yaml runs the same script behind the same
-      # action.
       - name: Install uv
         uses: ./.github/actions/setup-uv
         with:

@@ -1,41 +1,10 @@
 name: Claude
 
-# General-purpose @claude responder. Fires whenever someone mentions @claude in
-# an issue, a PR/issue comment, or a PR review, and hands the request to
-# claude-code-action, which acts on it (answers, edits code, resolves conflicts)
-# and pushes to the branch.
-#
-# WHY THIS EXISTS — template-sync linkage:
-#   template-sync.yaml opens a sync PR and, when a sync hits merge conflicts,
-#   posts an "@claude ..." comment asking for help.
-#   Without a listener, that comment lands in the void, so a human has to
-#   remember to open a Claude session and resolve the conflicts by hand. This
-#   workflow IS that listener — it turns the existing @claude comment into a
-#   hands-off resolution, leaving only human review + merge.
-#
-#   IMPORTANT — comment author matters: GitHub does NOT deliver issue_comment
-#   events for comments authored by GITHUB_TOKEN (the github-actions[bot]); it's
-#   a recursion guard. So for sync auto-resolution to fire, template-sync.yaml's
-#   @claude comment must be posted by a real identity — set the
-#   TEMPLATE_SYNC_TOKEN secret (a fine-grained PAT) so it doesn't fall back to
-#   github.token. The sync flow already needs TEMPLATE_SYNC_TOKEN for its PR to
-#   trigger downstream CI, so this is the same existing requirement.
-#
-# AUTH — two credentials, both already documented in the README secrets table:
-#   - Model side: the CLAUDE_CODE_OAUTH_TOKEN_FALLBACK rungs authenticate the
-#     Claude Code action, with CLAUDE_CODE_OAUTH_TOKEN as the ladder's last rung.
-#     The same tokens the other Claude workflows use; the GitHub App does not cover them.
-#   - GitHub side: github_token is TEMPLATE_SYNC_TOKEN (a fine-grained PAT) when
-#     set, falling back to GITHUB_TOKEN. The PAT matters because commits pushed
-#     under GITHUB_TOKEN are suppressed by the recursion guard above and will NOT
-#     re-trigger CI on the PR; a PAT-authored push does. Same pattern as
-#     template-sync / phone-home / auto-version.
-#
-# SETUP (per downstream repo, one time): install the Claude GitHub App
-# (https://github.com/apps/claude) and set CLAUDE_CODE_OAUTH_TOKEN (plus
-# TEMPLATE_SYNC_TOKEN for CI re-triggering). Access is gated by
-# claude-code-action's built-in check — it only acts for commenters with write
-# access, so a drive-by "@claude" from an outsider is ignored.
+# Answers each @claude mention through claude-code-action, which can edit code and push.
+# It resolves the conflicts that template-sync.yaml asks @claude about. Setup: install the
+# Claude GitHub App, and set CLAUDE_CODE_OAUTH_TOKEN and TEMPLATE_SYNC_TOKEN, a fine-grained PAT.
+# A GITHUB_TOKEN comment or push starts no run, except workflow_dispatch and repository_dispatch.
+# So the sync's comment, and a push that must re-run CI, need the PAT. Only writers can trigger.
 
 on:
   issue_comment:
@@ -70,11 +39,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      # A local `uses: ./…` action resolves against the workspace, so without this
-      # checkout the next step dies with "Can't find action.yml". The ref is the
-      # DEFAULT branch on every event: a PR review event would otherwise check out
-      # the PR's merge ref, and this job's secrets would run the PR author's copy
-      # of the action.
+      # A local `uses: ./…` action needs this checkout. The ref is the DEFAULT branch, because
+      # a PR review event would check out the merge ref, and run the PR's copy with secrets.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
@@ -94,9 +60,7 @@ jobs:
           fallback_oauth_token_5: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_FALLBACK_6 }}
           fallback_oauth_token_6: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           model: sonnet
-          # TEMPLATE_SYNC_TOKEN is optional (see the AUTH note above) — repos
-          # that haven't configured it still get a working responder under
-          # GITHUB_TOKEN, just without the recursion-guard-evading push identity
-          # downstream sync-conflict auto-resolution needs.
+          # TEMPLATE_SYNC_TOKEN is optional: without it, the responder runs under GITHUB_TOKEN,
+          # and its pushes start no CI run.
           # token-fallback-ok: designed graceful degradation, not an accident.
           github_token: ${{ secrets.TEMPLATE_SYNC_TOKEN || secrets.GITHUB_TOKEN }}

@@ -1,34 +1,26 @@
 name: PR review advisory
 
-# Uploads the PR's raw diff data (numstat + patch) as an artifact. A separate
-# workflow (pr-review-advisory-comment.yaml, on: workflow_run) analyzes it into
-# the partition / review-order / risk-tier advisory and posts the sticky comment
-# plus the risk:* label — the split is what lets the advisory work on FORK PRs,
-# whose GITHUB_TOKEN is forced read-only and so cannot comment or label from
-# this pull_request context. This half runs fork code, so it emits DATA only;
-# the trusted consumer does all the analysis and rendering. Advisory only —
-# heuristics (see .github/scripts/pr-review-advisory.mjs), never a gate.
+# Uploads the PR's raw diff data (numstat + patch) as an artifact. pr-review-advisory-comment.yaml
+# (on: workflow_run) turns it into the advisory comment and the risk:* label. The split lets
+# the advisory work on FORK PRs, whose read-only GITHUB_TOKEN cannot comment or label here.
+# This half runs fork code, so it emits DATA only. Advisory heuristics only, never a gate.
 
 on:
-  # Advisory comment/label only, never a required status check, so it needs no
-  # decide gate or always() summary job.
-  # `synchronize` and `edited` are included because the partitions, order, and
-  # risk tier all track the diff and the body's declared tier; the sticky
-  # comment is edited in place, so re-runs cause no notification churn.
+  # Advisory only, never a required status check, so it needs no decide gate or summary job.
+  # `synchronize` and `edited` are included, because the advisory tracks the diff and the
+  # body's declared tier. The sticky comment is edited in place, with no notification churn.
   pull_request:
     types: [opened, edited, reopened, synchronize, ready_for_review]
 
-# Read-only on purpose: a fork PR's token is read-only regardless of what we ask
-# for, so this workflow never writes. The comment and label are applied by the
-# workflow_run consumer, which runs in the base-repo context with write scope.
+# Read-only on purpose: a fork PR's token is read-only anyway. The workflow_run consumer
+# applies the comment and label from the base-repo context.
 permissions:
   contents: read
 
 concurrency:
-  # One run per branch, and never cancelling a running compute. The job takes
-  # seconds, and a cancelled job posts a CANCELLED check run on the PR head that
-  # the merge box counts as failing. A newer event (a push, a body edit) still
-  # drops a superseded QUEUED run before any job starts, which posts nothing.
+  # One run per branch, and never cancel a running compute: a CANCELLED check run on the PR
+  # head counts as failing. A newer event still drops a superseded QUEUED run, which posts
+  # nothing.
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: false
 
