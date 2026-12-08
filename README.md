@@ -168,7 +168,15 @@ A variable is a pin only when its name says so (`*VERSION*`, `*SHA*`) or when th
 
 A fetcher can look in a cache directory before it downloads. The `actions/cache` step that restores that directory covers the fetcher when the key of that step names the pin or hashes the fetcher. The check cannot read where a Python fetch writes, so a `path:` alone does not cover a Python fetch.
 
-A moving install has no version (`pip install ruff`, `pkg@latest`). Its bytes change, so the cost is availability, not waste: a slow or dead package host turns the job red, and no diff caused it. Measured: the Ubuntu mirrors degraded, and a required job that ran `apt-get install` went red on every open pull request at once. A cache covers a moving install when it restores before the install, its `path:` holds the store of the installer, and its key can restore and refresh. A key that hashes a file that holds the install can do both. A key with a per-run value (`github.run_id`) can do both when the step also has `restore-keys`. On the host, the rule reads apt, pip, pipx, `uv tool` and global npm, as `check-versionless-install` reads them. A `# pin-exempt:` reason excuses the missing pin in `check-versionless-install`, but it does not excuse the missing store here.
+A moving install has no version (`pip install ruff`, `pkg@latest`). Its bytes change, so the cost is availability, not waste: a slow or dead package host turns the job red, and no diff caused it. Measured: the Ubuntu mirrors degraded, and a required job that ran `apt-get install` went red on every open pull request at once.
+
+A cache covers a moving install when all of these conditions are true:
+
+- The cache restores before the install.
+- Its `path:` holds the store of the installer.
+- Its key can restore and refresh. A key that hashes a file that holds the install can do both. A key with a per-run value (`github.run_id`) can do both when the step also has `restore-keys`.
+
+On the host, the rule reads apt, pip, pipx, `uv tool` and global npm, as `check-versionless-install` reads them. A `# pin-exempt:` reason excuses the missing pin in `check-versionless-install`, but it does not excuse the missing store here.
 
 The check also reads an install in a machine that the job starts: an image built from a repo Dockerfile (`cache-from` is its store), the `provision:` scripts of a Lima guest, and a `docker run IMAGE sh -c BODY`. In a machine, the rule also reads apk, dnf, yum, zypper and pacman. On the host it reads apt alone, because a `dnf` branch there may never run. A cache whose `env:` path starts with `~/` never fills, because bash does not expand the `~` there.
 
