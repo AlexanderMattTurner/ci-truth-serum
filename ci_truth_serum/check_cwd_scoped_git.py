@@ -1,31 +1,19 @@
 #!/usr/bin/env python3
-"""Fail when a Python module builds a ``git`` command line that names no
-repository — the argv then acts on whatever directory the process is in.
+"""Fail when a Python module builds a ``git`` command line that names no repository.
 
-Real incident: a helper ran ``subprocess.run(["git", *args])`` and one caller
-passed ``["merge", "--abort"]``. A test driving that helper IN-PROCESS (no
-``cwd=`` set) aborted the developer's own merge — staged work gone, nothing
-printed that reads as damage.
+Such an argv acts on whatever directory the process is in. A helper that ran
+``subprocess.run(["git", *args])`` with ``["merge", "--abort"]`` aborted a
+developer's own merge from inside a test.
 
-The rule: a git call names its repository, either as the argv's FIRST option
-(``["git", "-C", repo, ...]``) or as the call's own ``cwd=``, unless every
-subcommand it can run only reads. ``["git", "merge", "--abort"]`` is flagged,
-and so is ``["git", *args]``, whose subcommand can be anything — an
-unclassified or unresolvable subcommand is treated as able to write, so a new
-git verb, or an argv this check cannot read, fails closed.
-
-The argv is found through Python's own grammar (``ast``), so a ``git`` string
-that is data (a docstring, a log message) is never mistaken for a call, and a
-call spelled with the ``args=`` keyword is read the same as a positional one.
+A git call names its repository with ``-C`` as the argv's first option, or with
+the call's own ``cwd=``. The check exempts a call whose every possible subcommand
+only reads. An unknown or unreadable subcommand, as in ``["git", *args]``, counts
+as a writer. The check finds the argv with ``ast``, so a ``git`` string in a log
+message is data. It misses an argv built before the call (``cmd = [...]``).
 
 Opt out with ``# cwd-git-ok: <reason>`` on the call's line or the line above.
-``--read-only-subcommand NAME`` (repeatable) extends the built-in read-only
-verb set with one this repository trusts.
-
-Known gap: the argv must be a literal AT the call, so ``cmd = [...]`` then
-``subprocess.run(cmd)`` needs dataflow this check does not do, and is not seen.
-
-Invoked by pre-commit with the staged Python files as arguments.
+``--read-only-subcommand NAME`` (repeatable) adds a read-only verb that this
+repository trusts.
 """
 
 import argparse
@@ -44,11 +32,8 @@ from _cts_comments import py_comments  # noqa: E402,I001  # pylint: disable=wron
 
 OPT_OUT = "cwd-git-ok"
 
-# Subcommands that only READ. Anything outside this set — and anything this
-# check cannot resolve to a literal — must name its repository. The list is
-# deliberately a floor: a subcommand nobody has classified is treated as able
-# to write, so a new git verb fails closed. ``--read-only-subcommand`` extends
-# it; it never replaces it.
+# Subcommands that only READ. Any other subcommand must name its repository.
+# ``--read-only-subcommand`` adds to this set and never replaces it.
 READ_ONLY = frozenset(
     {
         "cat-file",
@@ -77,26 +62,17 @@ READ_ONLY = frozenset(
     }
 )
 
-# Git's own global options that take their value as the NEXT argv element.
-# Reading that value as the subcommand is what would make
-# `git -c http.sslCAInfo=<f-string> ls-remote <url>` unresolvable, and so
-# flagged, though every subcommand it can run only reads.
+# Git's own global options that take their value as the NEXT argv element. That
+# value, as in `git -c k=<f-string> ls-remote`, is not the subcommand.
 _VALUE_TAKING_GLOBALS = frozenset({"-c", "--config-env"})
 
-# Stands for a subcommand slot this check cannot read — a splat, a variable, an
-# f-string. It is not a git verb, so it matches no name below, which is how an
-# unresolvable subcommand fails closed. Kept apart from the ``None`` an argv
-# with NO subcommand returns: ``["git"]`` and ``["git", "--bare"]`` run nothing
-# and touch no repository.
+# A subcommand slot that the check cannot read, such as a splat. It matches no
+# verb, so it fails closed. ``None`` means no subcommand, as in ``["git"]``.
 _UNRESOLVED = "\0unresolved"
 
 
 def _argv_node(node: ast.Call) -> ast.expr | None:
-    """The first positional argument of a call, however it was spelled.
-
-    ``subprocess.run(args=["git", …])`` passes the argv as a keyword, and
-    reading only ``node.args`` would let that spelling through unchecked.
-    """
+    """The first positional argument of a call, also when spelled ``args=``."""
     if node.args:
         return node.args[0]
     for keyword in node.keywords:
@@ -119,9 +95,8 @@ def _git_argv(node: ast.Call) -> ast.List | ast.Tuple | None:
 def _names_a_repo(node: ast.Call, argv: ast.List | ast.Tuple) -> bool:
     """Whether the call names the repository it acts on.
 
-    Either as the argv's first option — a later ``-C`` sits after a
-    subcommand that has already chosen its repository — or as the subprocess
-    call's own ``cwd=``, which sets the child's working directory outright.
+    Only a ``-C`` as the first option counts, because a later one follows the
+    subcommand.
     """
     if any(keyword.arg == "cwd" for keyword in node.keywords):
         return True
@@ -134,9 +109,6 @@ def _names_a_repo(node: ast.Call, argv: ast.List | ast.Tuple) -> bool:
 def _subcommand(argv: ast.List | ast.Tuple) -> str | None:
     """The git subcommand this argv runs, :data:`_UNRESOLVED`, or ``None`` for
     none at all.
-
-    An ``--option=value`` carries its own value, so only the separated
-    spelling skips the element after it.
     """
     skip = False
     for element in argv.elts[1:]:
@@ -156,15 +128,10 @@ def _subcommand(argv: ast.List | ast.Tuple) -> str | None:
 
 
 def _creates_its_own_repo(argv: ast.List | ast.Tuple) -> bool:
-    """Whether this argv CREATES a repository somewhere other than the process
-    directory, which is what makes naming one unnecessary.
+    """Whether this argv CREATES a repository outside the process directory.
 
-    ``git clone`` always writes into a new directory and refuses a
-    destination that already holds files, so it can never act on the ambient
-    repository. ``git init`` can, unless the argv ends in a path the code
-    BUILT — a trailing string LITERAL is not enough, because
-    ``git init -b main`` ends in a branch name and initializes the process
-    directory.
+    ``git clone`` always writes a new directory. ``git init`` counts only when
+    the argv ends in a built path, because ``git init -b main`` ends in a literal.
     """
     subcommand = _subcommand(argv)
     if subcommand == "clone":

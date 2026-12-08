@@ -1,33 +1,19 @@
 #!/usr/bin/env python3
 """Keep a SHA-pinned GitHub Action pinned to ONE SHA repo-wide.
 
-That an action is pinned to a SHA at all is a job for a per-reference audit
-(zizmor's `unpinned-uses`, or this pack's own scan of the same lines). This
-check covers what a per-reference audit cannot: two references to the SAME
-action carrying DIFFERENT SHAs. Both refs are validly pinned, so nothing about
-either reference alone is wrong — divergence is a property of the whole set. It
-means a version bump updated some call sites and missed others, which also
-makes at least one inline `# vX.Y` comment a lie about which release its SHA
-names.
+A per-reference audit, such as zizmor's `unpinned-uses`, checks that each
+reference has a SHA. This check finds two references to the SAME action with
+DIFFERENT SHAs. Then a version bump missed a call site, and at least one
+`# vX.Y` comment names the wrong release. A `./`-relative action and a tag or
+branch ref are skipped.
 
-A `./`-relative action has no upstream release to diverge from and is skipped;
-an unpinned (tag/branch) ref is a different lint's finding and is skipped here
-too, or the same ref would be reported twice.
+The check reads `uses:` from a composed YAML tree, so a `uses:` line inside a
+`run: |` block is data and a quoted value still counts.
 
-`uses:` is read from a real YAML parse (a composed node tree), not a line
-regex: a `uses:` line inside a `run: |` block scalar is DATA, not a reference,
-and a quoted value (`uses: "actions/checkout@<sha>"`) is still one reference.
-Composing (rather than fully constructing) the document walks only mapping and
-sequence nodes, so a multi-line string's contents are a scalar LEAF the walk
-never descends into — a `uses:` string typed inside one is never visited.
-
-Opt out with a same-line `# divergent-pin-ok: <reason>` — the reason is
-REQUIRED, matching the sibling `check_exit_suppression` /
-`check_substitution_exit_swallow` contract. Opting out ONE occurrence does not
-exempt the action: divergence is still computed from every occurrence (opted
-out or not), so an unannotated stale pin next to an annotated one is still
-reported. Annotating every occurrence of a genuinely deliberate split is what
-silences the group.
+Opt out with a same-line `# divergent-pin-ok: <reason>`. The reason is required.
+Each occurrence still takes part in the comparison. So an unannotated stale pin
+beside an annotated one is still reported, and only annotating every occurrence
+silences a deliberate split.
 """
 
 import re
@@ -52,18 +38,13 @@ from check_pin_comment_truth import (  # noqa: E402,I001  # pylint: disable=wron
 
 OPT_OUT = "divergent-pin-ok"
 
-# A resolved `uses:` scalar naming a SHA-pinned Action: `owner/repo@<40-hex>`,
-# possibly with a `/sub/path` segment. A `./`-relative action (no `/…@` split
-# an upstream release could diverge from) and a tag/branch ref (no 40-hex SHA)
-# both simply fail this match, which is the skip — no separate branch needed.
+# A `uses:` value that names a SHA-pinned Action: `owner/repo[/path]@<40-hex>`.
+# A `./`-relative action and a tag or branch ref fail this match, which skips them.
 _SHA_PIN = re.compile(r"^(?P<ref>[\w.-]+/[\w./-]+)@(?P<sha>[0-9a-f]{40})$")
 
 
 def _iter_uses_nodes(node):
-    """Yield every YAML scalar VALUE node bound to a `uses:` key anywhere under
-    NODE — a composed (not constructed) tree, so a `run: |` block scalar is a
-    leaf this never opens, and a quoted scalar's resolved value is already
-    unquoted."""
+    """Yield every scalar VALUE node bound to a `uses:` key under the composed NODE."""
     if isinstance(node, yaml.MappingNode):
         for key_node, value_node in node.value:
             if (
@@ -90,8 +71,7 @@ class ActionPin(NamedTuple):
 
 
 class ActionPinRecord(NamedTuple):
-    """An `ActionPin` with its source file attached, so divergence can be
-    compared across every file at once."""
+    """An `ActionPin` with its source file attached."""
 
     path: str
     line: int
@@ -103,8 +83,7 @@ class ActionPinRecord(NamedTuple):
 def pin_records(text: str) -> list[ActionPin]:
     """(1-based line, action, sha, opted_out) for every SHA-pinned `uses:`
     reference composed from TEXT."""
-    # The COMMENTS of each line, not the lines: a `#` inside a quoted scalar is
-    # content, so `name: "x # divergent-pin-ok: why"` suppresses nothing.
+    # Read each line's real comment, so a `#` inside a quoted scalar suppresses nothing.
     raw = yaml_comment_view(text)
     records: list[ActionPin] = []
     for value_node in _iter_uses_nodes(compose(text)):
@@ -120,14 +99,10 @@ def pin_records(text: str) -> list[ActionPin]:
 
 
 def check_files(texts: list[tuple[str, str]]) -> list[Violation]:
-    """(path, line, message) for every divergent pin across TEXTS ((path,
-    content) pairs) — divergence is a property of the whole tree, so every
-    reference (opted out or not) must be compared against every other one.
+    """(path, line, message) for every divergent pin across the (path, content) TEXTS.
 
-    A file that cannot be parsed as YAML is itself reported as a violation
-    (line 1) rather than silently passed as clean — matching the sibling
-    workflow lints (`check_always_reporter` &c.) — and does not stop the
-    remaining files from being checked against each other."""
+    A file that is not valid YAML is a violation at line 1, and the other files
+    are still compared."""
     all_records: list[ActionPinRecord] = []
     parse_errors: list[Violation] = []
     for path, text in texts:
