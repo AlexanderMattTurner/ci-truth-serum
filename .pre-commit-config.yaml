@@ -47,7 +47,7 @@ repos:
   # `orphan-table-row` rule. Prettier owns whitespace and wrapping, so
   # .markdownlint-cli2.jsonc turns off each rule that Prettier touches.
   - repo: https://github.com/DavidAnson/markdownlint-cli2
-    rev: v0.23.1
+    rev: v0.24.2
     hooks:
       - id: markdownlint-cli2
         args: [--fix]
