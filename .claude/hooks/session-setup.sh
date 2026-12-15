@@ -57,28 +57,8 @@ webi_install_if_missing() {
   fi
 }
 
-<<<<<<< local
 # A hook with a syntax error exits non-zero, and Claude Code reads that as a block.
 # Report broken hooks here, before the first tool call fails with no reason.
-||||||| base
-#######################################
-# Hook syntax validation
-#######################################
-
-# A hook script with a syntax error (e.g. unresolved merge conflict markers)
-# exits non-zero before any logic runs, which Claude Code treats as a block.
-# Surface broken hooks at session start so they can be fixed before the first
-# tool call dies with no explanation.
-=======
-#######################################
-# Hook syntax validation
-#######################################
-
-# A hook script with a syntax error (e.g. unresolved merge conflict markers)
-# fails before any logic runs: a bash one exits 2, which Claude Code treats as a
-# block, and a python one exits 1, which lets the tool call through unchecked.
-# Surface broken hooks at session start so they are fixed before either happens.
->>>>>>> template
 _check_hook_syntax() {
   local dir file out
   for dir in "$PROJECT_DIR/.claude/hooks" "$PROJECT_DIR/.hooks"; do
