@@ -1,5 +1,5 @@
 #!/bin/bash
-# Shared fail-closed helper for the git hooks in .hooks/.
+# Shared helpers for the git hooks in .hooks/.
 #
 # A gate that cannot run its tool must FAIL the git operation. A silent exit 0
 # lets unchecked work reach the branch with no signal. The hooks source this
@@ -11,4 +11,13 @@ gate_die_missing_tool() {
   echo "$hook: required tool '$tool' not found — REFUSING to continue rather than skip its checks." >&2
   echo "$hook: $hint" >&2
   exit 1
+}
+
+# gate_path_add_venv <git-root>: put the project's .venv/bin first on PATH. Git
+# hooks run in a bare shell that never sourced the session's PATH edits, so the
+# Python tools uv installed there are otherwise missing.
+gate_path_add_venv() {
+  if [[ -d "$1/.venv/bin" ]]; then
+    export PATH="$1/.venv/bin:$PATH"
+  fi
 }

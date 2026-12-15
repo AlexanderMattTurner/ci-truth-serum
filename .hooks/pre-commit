@@ -15,9 +15,7 @@ if ! git diff --cached --check; then
   exit 1
 fi
 
-if [[ -d "$git_root/.venv/bin" ]]; then
-  export PATH="$git_root/.venv/bin:$PATH"
-fi
+gate_path_add_venv "$git_root"
 
 # lint-staged hides UNSTAGED edits in a stash, and a failed run can drop it.
 # So snapshot them first: `git stash create` writes a commit and leaves the tree
