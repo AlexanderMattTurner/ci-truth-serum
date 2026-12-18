@@ -147,6 +147,15 @@ BASH4_BAD = {
         'n="${#lines[-1]}"',
         'x="${arr[ -1 ]}"',
     ],
+    # Bash 3.2 reads each of these comments as code, so the file fails to parse.
+    "A quote or `(` in a comment inside a double-quoted `$(…)`": [
+        'names="$(\n  # The list globs only a path\'s last part.\n  echo x\n)"',
+        'echo "$(\n  # say "hi\n  echo x\n)"',
+        'echo "a $(\n  echo x # a `tick\n)"',
+        'x="$(\n  # call (it\n  echo x\n)"',
+        'x="${y:-$(\n  # it\'s\n  echo x\n)}"',
+        'x="$(\n  y=$(\n    # it\'s\n    echo x\n  )\n)"',
+    ],
 }
 
 
@@ -181,6 +190,11 @@ def test_a_bash4_construct_is_flagged(label: str, src: str) -> None:
         "exec ${fd}>&-",  # closing an fd held in a variable
         "for x in {a,b}; do :; done",
         "export -n FOO",  # bash 3.2 has export -n
+        # Bash 3.2 parses these comments as comments.
+        "x=$(\n  # it's\n  echo x\n)",  # the `$(…)` is not inside double quotes
+        'x="`\n  # it\'s\n  echo x\n`"',  # backticks, not `$(…)`
+        'x="$(\n  # call f() first\n  echo x\n)"',  # each `(` is closed
+        "# it's a comment outside any substitution",
     ],
 )
 def test_bash32_safe_syntax_passes(src: str) -> None:
