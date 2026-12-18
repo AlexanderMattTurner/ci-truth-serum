@@ -1,0 +1,1 @@
+- `check-bash32-portability`: the `bash32` set now flags a quote, a backtick or an unclosed `(` in a comment inside a double-quoted `$(…)`. macOS's /bin/bash 3.2 reads that comment as code, so the whole script fails to parse. Bash 5 on a Linux runner parses it.
