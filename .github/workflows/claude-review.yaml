@@ -47,7 +47,7 @@ jobs:
       statuses: write # a caller's post-review command re-posts the head's verdict
       actions: read # the owed-review re-check lists this workflow's in-flight runs
       checks: read # the reviewer's jobs may read another check run on the head
-    uses: AlexanderMattTurner/agent-review/.github/workflows/review.yaml@26e95455702925c13e09d89c40d6a155429bccb3 # pin-comment-ok: agent-review cuts no release yet; re-pin at its first vX.Y
+    uses: AlexanderMattTurner/agent-review/.github/workflows/review.yaml@26e95455702925c13e09d89c40d6a155429bccb3 # pin-comment-ok: agent-review cuts no release yet; re-pin at its first vX.Y.Z
     with:
       reviewer-repository: AlexanderMattTurner/agent-review
       # Required: GitHub leaves `github.job_workflow_sha` empty on a cross-repo call.

@@ -74,7 +74,7 @@ After completing any non-trivial task, briefly reflect on how you could have ite
 ## CI / GitHub Actions
 
 - **Extract significant inline scripts** to `.github/scripts/`—inline `run:` blocks are invisible to shellcheck, `@ts-check`, and tests. Rule of thumb: >~10 lines or branching logic → extract. Keep trivial glue (single commands, simple output-setting) inline.
-- **Pin all third-party GitHub Actions to commit SHAs** (with a `# vX.Y` comment). Mutable version tags let a compromised maintainer silently replace code. Example: `uses: actions/checkout@de0fac2...dd # v6`.
+- **Pin all third-party GitHub Actions to commit SHAs** (with a `# vX.Y.Z` comment that names the exact release). Mutable version tags let a compromised maintainer silently replace code. A `# v6` comment names a tag that moves to each new release, so it goes false while the SHA stays the same. Example: `uses: actions/checkout@de0fac2...dd # v6.0.2`.
 - Add the `ci:full-tests` label to PRs that modify Playwright tests or interaction behavior, so CI actually runs Playwright on the PR.
 - **`paths` filter pitfall**: if a workflow uses `paths` on one trigger (e.g., `push`) but not the other (e.g., `pull_request`), the triggers fire on different sets of changes, leading to confusing behavior. Always keep `paths` filters consistent across both `push` and `pull_request` triggers.
 - **Autofix workflow pitfalls**: When building a workflow that auto-fixes CI failures:

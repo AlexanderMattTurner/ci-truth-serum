@@ -29,7 +29,7 @@ jobs:
       contents: read # the called job reads the severity config
       statuses: write # post the verdict on the head
       pull-requests: write # read the threads, remove the re-check label
-    uses: AlexanderMattTurner/agent-review/.github/workflows/review-findings-gate.yaml@26e95455702925c13e09d89c40d6a155429bccb3 # pin-comment-ok: agent-review cuts no release yet; re-pin at its first vX.Y
+    uses: AlexanderMattTurner/agent-review/.github/workflows/review-findings-gate.yaml@26e95455702925c13e09d89c40d6a155429bccb3 # pin-comment-ok: agent-review cuts no release yet; re-pin at its first vX.Y.Z
     with:
       reviewer-repository: AlexanderMattTurner/agent-review
       # Same sha as `uses:`; tests/cts/test_reviewer_ref_pin.py checks it.
