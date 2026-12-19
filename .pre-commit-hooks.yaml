@@ -461,8 +461,8 @@
   types_or: [yaml, text]
 
 - id: check-pin-comment-truth
-  name: "opinionated: keep `# vX.Y` comments on SHA-pinned uses: present and consistent"
-  description: The version comment is the only human-readable part of a SHA pin; the same SHA annotated `# v6` here and `# v7.0.0` there means at most one is true.
+  name: "opinionated: keep `# vX.Y.Z` comments on SHA-pinned uses: present, exact and consistent"
+  description: The version comment is the only human-readable part of a SHA pin. The same SHA marked `# v6.0.2` here and `# v7.0.0` there means at most one is true, and a `# v6` comment goes false when upstream moves the tag.
   entry: python -m ci_truth_serum.check_pin_comment_truth
   language: python
   pass_filenames: false

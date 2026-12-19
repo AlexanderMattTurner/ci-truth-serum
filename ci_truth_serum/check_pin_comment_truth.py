@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Keep the human-readable `# vX.Y` comment on SHA-pinned `uses:` lines honest.
+"""Keep the human-readable `# vX.Y.Z` comment on SHA-pinned `uses:` lines honest.
 
 A SHA pin is unreadable without its version comment, so reviewers trust the
-comment. A bump that misses one line leaves one SHA marked `# v6` there and
+comment. A bump that misses one line leaves one SHA marked `# v6.0.2` there and
 `# v7.0.0` elsewhere. The check works offline, so it judges the comments for
 consistency and not against the SHA's real tag. It flags:
 
-  (a) a SHA-pinned `uses:` with no version comment;
+  (a) a SHA-pinned `uses:` with no version comment, or one that does not
+      start with `# v<digits>`;
   (b) each occurrence of one `owner/repo@sha` that carries two different
       comments anywhere under `.github/`;
-  (c) a comment that does not match `# v<digits>[.<digits>[.<digits>]]`.
-      Text after the version is fine.
+  (c) a comment that names a major or minor tag, such as `# v3` or `# v3.1`.
+      Upstream moves that tag to each release, so the comment goes false.
+Text after the version is fine.
 
 Opt out with `# pin-comment-ok` on the line. The check ignores the passed file
 list and reads every workflow and composite action.
@@ -125,10 +127,21 @@ def check_files(
                     line,
                     f"SHA-pinned `{pin.split('@')[0]}` has no wellformed version "
                     "comment — the SHA is unreadable without one. Append "
-                    "`# v<major>[.<minor>[.<patch>]]` (or `# pin-comment-ok`).",
+                    "`# v<major>.<minor>.<patch>` (or `# pin-comment-ok`).",
                 )
             )
             continue
+        if version.count(".") < 2:
+            found.append(
+                Violation(
+                    path,
+                    line,
+                    f"SHA-pinned `{pin.split('@')[0]}` carries `# {version}`, a tag "
+                    "that moves to each new release, so the comment goes false "
+                    "while the SHA stays the same. Write the exact release the SHA "
+                    "is tagged with, `# v<major>.<minor>.<patch>` (or `# pin-comment-ok`).",
+                )
+            )
         versions = comments_by_pin[pin]
         if len(versions) > 1:
             found.append(
@@ -158,8 +171,8 @@ def main() -> int:
     if violations:
         print(f"\nERROR: {len(violations)} pin-comment violation(s) found.")
         print(
-            "The `# vX.Y` comment is the only human-readable part of a SHA pin; "
-            "a missing or contradictory one leaves reviewers guessing."
+            "The `# vX.Y.Z` comment is the only human-readable part of a SHA pin; "
+            "a missing, moving or contradictory one leaves reviewers guessing."
         )
         return 1
     return 0
