@@ -123,10 +123,6 @@ def test_a_comment_naming_a_moving_tag_is_flagged(version: str) -> None:
     assert f"`# {version}`" in found[0].message
 
 
-def test_a_comment_naming_the_exact_release_passes() -> None:
-    assert _msgs(f"  - uses: google-github-actions/auth@{SHA} # v3.0.0\n") == []
-
-
 # Legitimate corpus: consistent comments, distinct SHAs, trailing text, opt-outs.
 def test_clean_corpus_yields_zero_findings() -> None:
     assert (

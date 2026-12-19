@@ -6,8 +6,8 @@ comment. A bump that misses one line leaves one SHA marked `# v6.0.2` there and
 `# v7.0.0` elsewhere. The check works offline, so it judges the comments for
 consistency and not against the SHA's real tag. It flags:
 
-  (a) a SHA-pinned `uses:` with no version comment, or one that does not
-      start with `# v<digits>`;
+  (a) a SHA-pinned `uses:` with no version comment, or one not shaped
+      `# v1`, `# v1.2` or `# v1.2.3`;
   (b) each occurrence of one `owner/repo@sha` that carries two different
       comments anywhere under `.github/`;
   (c) a comment that names a major or minor tag, such as `# v3` or `# v3.1`.
@@ -41,7 +41,7 @@ OPT_OUT = "pin-comment-ok"
 _USES_SHA = re.compile(
     r"^\s*-?\s*uses:\s*(?P<ref>[\w.-]+/[\w./-]+)@(?P<sha>[0-9a-f]{40})\b(?P<rest>.*)$"
 )
-# The version comment: `# v1`, `# v1.2` or `# v1.2.3`, with optional trailing text.
+# Parses `# v1` to `# v1.2.3`; `check_files` refuses fewer than three parts.
 _VERSION_COMMENT = re.compile(r"#\s*(?P<version>v\d+(?:\.\d+){0,2})(?:\s|$|#)")
 _ANY_COMMENT = re.compile(r"#\s*(?P<text>.*)$")
 
@@ -120,12 +120,13 @@ def check_files(
     for path, line, pin, version, opted in all_records:
         if opted:
             continue
+        action = pin.split("@")[0]
         if version is None:
             found.append(
                 Violation(
                     path,
                     line,
-                    f"SHA-pinned `{pin.split('@')[0]}` has no wellformed version "
+                    f"SHA-pinned `{action}` has no wellformed version "
                     "comment — the SHA is unreadable without one. Append "
                     "`# v<major>.<minor>.<patch>` (or `# pin-comment-ok`).",
                 )
@@ -136,7 +137,7 @@ def check_files(
                 Violation(
                     path,
                     line,
-                    f"SHA-pinned `{pin.split('@')[0]}` carries `# {version}`, a tag "
+                    f"SHA-pinned `{action}` carries `# {version}`, a tag "
                     "that moves to each new release, so the comment goes false "
                     "while the SHA stays the same. Write the exact release the SHA "
                     "is tagged with, `# v<major>.<minor>.<patch>` (or `# pin-comment-ok`).",
