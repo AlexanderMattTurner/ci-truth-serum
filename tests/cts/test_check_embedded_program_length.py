@@ -140,8 +140,10 @@ def test_a_wrapper_with_no_command_behind_it_is_not_an_interpreter() -> None:
     assert mod.violations("#!/bin/bash\nenv -i\n") == []
 
 
-def test_an_unknown_wrapper_hides_the_call_until_it_is_registered() -> None:
-    source = f"#!/bin/bash\nas_root python3 -c '{LONG_BODY}'\n"
+def test_an_unknown_wrapper_hides_a_stdin_program_until_it_is_registered() -> None:
+    # A `-c` program is found at any word; only a program read from stdin needs the
+    # interpreter at the head, so only that shape needs the wrapper named.
+    source = f"#!/bin/bash\nas_root python3 - <<'PY'\n{LONG_BODY}\nPY\n"
     assert mod.violations(source) == []
     limits = mod.Limits(wrappers=mod.TRANSPARENT_PREFIXES | {"as_root"})
     assert mod.violations(source, limits) == [2]
@@ -475,7 +477,9 @@ def test_main_takes_the_thresholds_from_the_command_line(
 
 
 def test_main_takes_a_wrapper_from_the_command_line(tmp_path: Path) -> None:
-    path = _write(tmp_path / "w.sh", f"#!/bin/bash\nas_root python3 -c '{LONG_BODY}'\n")
+    path = _write(
+        tmp_path / "w.sh", f"#!/bin/bash\nas_root python3 - <<'PY'\n{LONG_BODY}\nPY\n"
+    )
     assert mod.main([path]) == 0
     assert mod.main(["--wrapper", "as_root", path]) == 1
 
@@ -558,3 +562,63 @@ def test_a_flagged_pwsh_step_can_carry_its_opt_out() -> None:
     assert mod.workflow_violations(step.format(body, ""), _SMALL) == [4]
     marked = step.format(body, f"  # {mod.OPT_OUT}: generated upstream")
     assert mod.workflow_violations(marked, _SMALL) == []
+
+
+# --- shell programs: shellcheck reads `sh -c` text as one word ---
+
+LONG_SHELL = "\n".join(f"echo step_{n}" for n in range(9))
+
+
+@pytest.mark.parametrize("shell", ["sh", "bash", "/bin/dash", "zsh"])
+def test_a_long_shell_c_argument_reds(shell: str) -> None:
+    assert mod.violations(f"#!/bin/bash\n{shell} -c '{LONG_SHELL}'\n") == [2]
+
+
+def test_a_short_shell_c_argument_passes() -> None:
+    assert (
+        mod.violations("#!/bin/bash\nsh -c 'cd \"$1\" && exec git status' sh /repo\n")
+        == []
+    )
+
+
+def test_a_long_shell_program_bound_to_a_variable_reds_at_its_use() -> None:
+    source = f"#!/bin/bash\nland='{LONG_SHELL}'\nsh -c \"$land\" land /repo\n"
+    assert mod.violations(source) == [11]
+
+
+def test_a_shell_running_a_script_file_passes() -> None:
+    assert mod.violations("#!/bin/bash\nbash ./scripts/build.bash --release\n") == []
+
+
+def test_a_long_shell_program_read_from_a_file_passes() -> None:
+    source = '#!/bin/bash\nland="$(<"$lib/land.sh")"\nsh -c "$land" land /repo\n'
+    assert mod.violations(source) == []
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "setsid ",
+        "setpriv --pdeathsig TERM ",
+        "tmux new-session -- ",
+        "kubectl exec pod -- ",
+    ],
+)
+def test_a_long_program_after_any_command_word_reds(prefix: str) -> None:
+    assert mod.violations(f"#!/bin/bash\n{prefix}bash -c '{LONG_SHELL}'\n") == [2]
+
+
+def test_a_long_program_held_in_an_array_reds() -> None:
+    source = (
+        f"#!/bin/bash\nenter='{LONG_SHELL}'\ncommand=(sh -c \"$enter\" enter /repo)\n"
+    )
+    assert mod.violations(source) == [11]
+
+
+def test_an_interpreter_named_as_plain_data_passes() -> None:
+    assert mod.violations("#!/bin/bash\napt-get install -y python3 perl\n") == []
+
+
+def test_one_command_with_two_long_programs_reports_once() -> None:
+    source = f"#!/bin/bash\nsetsid bash -c '{LONG_SHELL}' -- python3 -c '{LONG_BODY}'\n"
+    assert mod.violations(source) == [2]

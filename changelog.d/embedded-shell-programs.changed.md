@@ -1,0 +1,1 @@
+- **`check-embedded-program-length`** now reads shell programs too. A long program that a script passes to `sh -c`, `bash -c` or another shell as a string fails the check. Shellcheck reads that string as one word, so it did not check the program. Move the program to its own file, or annotate `# allow-inline-program: <reason>`.

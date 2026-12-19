@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Cap the length of a program written as a shell string.
 
-No linter reads a python, node, perl or ruby program that the shell passes as a
-string, so it ships unchecked. The check finds three shapes:
+No linter reads a python, node, perl, ruby or shell program that the shell passes
+as a string, so it ships unchecked. Shellcheck reads `sh -c '…'` text as one word. The check finds three shapes:
 
   - ``python3 -c '<program>'``;
   - ``python3 - <<'PY' … PY``, unless ``-m`` or a FILE operand makes it input data;
   - ``read -r -d '' VAR <<'PY'`` or ``VAR='…'``, then ``python3 -c "$VAR"``.
 
-It reads a quoted heredoc that starts with a shebang one level deep. A workflow
+An interpreter word counts wherever it sits in a command or an array, as in
+``setsid bash -c '…'`` or ``cmd=(sh -c "$VAR")``. It reads a quoted heredoc that
+starts with a shebang one level deep. A workflow
 or composite action passes as its YAML path, and the check reads each `run:`
 value that `check-inline-run-length` does not already report. Tune `--max-lines`
 and `--max-chars`. Opt out with `# allow-inline-program: <reason>` on the call
@@ -52,8 +54,12 @@ OPT_OUT = "allow-inline-program"
 DEFAULT_MAX_LINES = 5
 DEFAULT_MAX_CHARS = 200
 
-# Interpreters whose language has a linter, type checker or coverage tool.
-INTERPRETERS = frozenset({"python", "python3", "node", "perl", "ruby", "deno", "bun"})
+# Interpreters whose language has a linter, type checker or coverage tool. A shell
+# is one: shellcheck reads a script file, but not the text of `sh -c '…'`.
+INTERPRETERS = frozenset(
+    {"python", "python3", "node", "perl", "ruby", "deno", "bun"}
+    | {"sh", "bash", "dash", "ksh", "zsh"}
+)
 
 # Options whose VALUE is the program.
 PROGRAM_OPTIONS = frozenset({"-c", "-e", "--eval", "-ne", "-pe"})
@@ -220,27 +226,67 @@ def _program(args: list[Node], command: Node) -> Node | None:
     return None
 
 
+def _inner_programs(words: list[Node]) -> Iterator[Node]:
+    """The value of each program option that follows an interpreter word in WORDS.
+
+    The interpreter can sit anywhere: after `setsid` or `setpriv`, after a remote
+    command's `--`, or inside an array that a later line runs.
+    """
+    for index, word in enumerate(words):
+        if program_name(unquote(node_text(word))) not in INTERPRETERS:
+            continue
+        rest = words[index + 1 :]
+        for position, option in enumerate(rest[:-1]):
+            text = unquote(node_text(option))
+            if text in PROGRAM_OPTIONS:
+                yield rest[position + 1]
+            if not text.startswith("-") or text in PROGRAM_OPTIONS:
+                break
+
+
+def _word_lists(root: Node) -> Iterator[tuple[Node, list[Node]]]:
+    """Each command and array in ROOT, with its words."""
+    for node in iter_nodes(root, "command", "array"):
+        words = [
+            child
+            for child in node.children
+            if child.type == "command_name" or child.type in ARGUMENT_TYPES
+        ]
+        yield node, words
+
+
+def _is_long_program(program: Node, limits: Limits, bound: set[str]) -> bool:
+    """True when PROGRAM's text is long, or it expands a name bound to a long program."""
+    text = node_text(program)
+    if program.type != "heredoc_body":
+        text = unquote(text)
+    return _is_long(text, limits) or bool(_referenced_names(program) & bound)
+
+
 def _sites(script: str, limits: Limits, depth: int) -> Iterator[tuple[int, int]]:
     """(first line, last line) for each long program in SCRIPT."""
     root = parse(script)
     bound = _long_bindings(root, limits)
-    for command in iter_nodes(root, "command"):
-        span = (command.start_point[0] + 1, command.end_point[0] + 1)
-        args = _arguments(command, limits)
-        if args is None:
-            body = _heredoc_body(command) if depth < _MAX_SHELL_DEPTH else None
-            if body is not None and node_text(body).lstrip().startswith("#!"):
-                inner = _violations(node_text(body), limits, depth + 1)
-                yield from [span] * len(inner)
-            continue
-        program = _program(args, command)
-        if program is None:
-            continue
-        text = node_text(program)
-        if program.type != "heredoc_body":
-            text = unquote(text)
-        if _is_long(text, limits) or _referenced_names(program) & bound:
+    for node, words in _word_lists(root):
+        span = (node.start_point[0] + 1, node.end_point[0] + 1)
+        args = _arguments(node, limits) if node.type == "command" else None
+        head = _program(args, node) if args is not None else None
+        if head is not None and _is_long_program(head, limits, bound):
             yield span
+            continue
+        inner = [
+            program
+            for program in _inner_programs(words)
+            if program != head and _is_long_program(program, limits, bound)
+        ]
+        if inner:
+            yield span
+            continue
+        if args is None and node.type == "command" and depth < _MAX_SHELL_DEPTH:
+            body = _heredoc_body(node)
+            if body is not None and node_text(body).lstrip().startswith("#!"):
+                nested = _violations(node_text(body), limits, depth + 1)
+                yield from [span] * len(nested)
 
 
 def _violations(text: str, limits: Limits, depth: int) -> list[int]:

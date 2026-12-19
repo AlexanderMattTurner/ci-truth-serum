@@ -638,7 +638,7 @@
 
 - id: check-embedded-program-length
   name: "opinionated: cap a program written as a shell string"
-  description: "A python/node/perl/ruby program passed as -c/-e text or fed from a heredoc is a string to every linter, so it ships unchecked. Tune --max-lines/--max-chars."
+  description: "A python/node/perl/ruby/shell program passed as -c/-e text or fed from a heredoc is a string to every linter, so it ships unchecked. Tune --max-lines/--max-chars."
   entry: python -m ci_truth_serum.check_embedded_program_length
   language: python
   additional_dependencies: [PyYAML, tree-sitter, tree-sitter-bash]
