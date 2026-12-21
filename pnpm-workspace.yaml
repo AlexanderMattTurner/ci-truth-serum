@@ -1,0 +1,7 @@
+overrides:
+  # GHSA-r7fv-28h4-cvq7, GHSA-gfr2-rv44-r23c, GHSA-vfgh-jcmw-g37q: quadratic-time
+  # DoS in markdown-it <15.0.3 via markdownlint-cli2 (dev-only)
+  markdown-it: ">=15.0.3"
+  # GHSA-r4xh-jqrq-34v2: quadratic-time parse() in smol-toml <=1.8.0
+  # via markdownlint-cli2 (dev-only)
+  smol-toml: ">=1.8.1"
