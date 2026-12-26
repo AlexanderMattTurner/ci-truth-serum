@@ -193,6 +193,15 @@ def test_main_ignores_untracked_files(tmp_path, monkeypatch):
     assert es.main(["--prefix", "GLOVEBOX_"]) == 0
 
 
+def test_main_ignores_the_changelog(tmp_path, monkeypatch):
+    """A CHANGELOG.md line that names `GLOVEBOX_OLD=1` is history, not a write."""
+    init_test_repo(tmp_path)
+    (tmp_path / "CHANGELOG.md").write_text("- set GLOVEBOX_OLD=1\n", encoding="utf-8")
+    commit_all(tmp_path)
+    monkeypatch.setattr(es, "REPO_ROOT", tmp_path)
+    assert es.main(["--prefix", "GLOVEBOX_"]) == 0
+
+
 def test_main_requires_prefix(tmp_path, monkeypatch, capsys):
     init_test_repo(tmp_path)
     commit_all(tmp_path)
