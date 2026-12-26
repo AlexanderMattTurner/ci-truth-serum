@@ -7,8 +7,8 @@ tools and bash 5, so `grep -P` or `${v,,}` passes CI and then aborts on a Mac.
 Two rule sets, each a node shape in the bash grammar (``_cts_bash_ast``):
   * bsd: a GNU-only flag that BSD `tail`/`head`/`grep`/`find`/`date`/`sort`/
     `sha256sum` rejects. A row exists only where BSD aborts, not where it ignores.
-  * bash32: bash-4+ syntax — `declare -A`/`-n`, `mapfile`, `${v,,}`, `exec {fd}<`
-    and `${a[-1]}`. A file that reads `BASH_VERSINFO` checks its own bash version,
+  * bash32: bash-4+ syntax — `declare -A`/`-n`, `mapfile`, `${v,,}`, `exec {fd}<`,
+    `${a[-1]}`, and a quote in a comment inside a double-quoted `$(…)`. A file that reads `BASH_VERSINFO` checks its own bash version,
     so this set skips that file.
 
 The check judges every file it gets, so the CONSUMER names its macOS scripts with
@@ -342,6 +342,29 @@ def _allocates_fd(redirect: Node) -> bool:
     return False
 
 
+# Bash 3.2 reads a comment inside a double-quoted `$(…)` as code when it looks for the
+# closing `)`. A quote or a backtick there opens a string, and an unclosed `(` opens
+# a group, so the script fails to parse. Bash 4.0 parses the comment as a comment.
+_COMMENT_QUOTES = frozenset("'\"`")
+
+
+def _misread_comment(comment: Node) -> bool:
+    """True when bash 3.2 reads COMMENT as code: it holds a quote, a backtick or an
+    unclosed `(`, inside a `$(…)` inside double quotes."""
+    text = node_text(comment)
+    if not (_COMMENT_QUOTES & set(text) or text.count("(") > text.count(")")):
+        return False
+    in_substitution = False
+    parent = comment.parent
+    while parent is not None:
+        if parent.type == "command_substitution" and node_text(parent).startswith("$("):
+            in_substitution = True
+        elif parent.type == "string" and in_substitution:
+            return True
+        parent = parent.parent
+    return False
+
+
 def _bash4_hit(node: Node, label: str, fix: str) -> _Hit:
     return _Hit(
         *_span(node),
@@ -391,6 +414,15 @@ def _bash4_hits(root: Node) -> list[_Hit]:
                     expansion,
                     "`${a[-1]}` negative index",
                     "Index from `${#a[@]}` instead.",
+                )
+            )
+    for comment in iter_nodes(root, "comment"):
+        if _misread_comment(comment):
+            hits.append(
+                _bash4_hit(
+                    comment,
+                    "A quote or `(` in a comment inside a double-quoted `$(…)`",
+                    "Reword the comment, or move it out of the `$(…)`.",
                 )
             )
     for redirect in iter_nodes(root, "file_redirect"):
