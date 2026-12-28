@@ -11,34 +11,9 @@ export const REQUIRED_SKILL = "explore-plan";
 /** Prose extensions only, so plan-building code stays out. */
 const PLAN_EXTENSIONS = new Set(["", "md", "markdown", "txt"]);
 
-<<<<<<< local
-const WRITE_TOOLS = new Set(["Write", "Edit"]);
-
-/** Suffix-matched for any MCP mount point. */
-||||||| base
-/** The tools that write a file's contents. */
-const WRITE_TOOLS = new Set(["Write", "Edit"]);
-
 /** Suffix-matched: the same tool arrives under any mount point the server takes. */
-=======
-/** Suffix-matched: the same tool arrives under any mount point the server takes. */
->>>>>>> template
 const ISSUE_MCP_TOOL_RE = /^mcp__.*(?:issue_write|create_issue)$/;
 
-<<<<<<< local
-/** The anchor keeps a quoted MENTION out. */
-const GH_ISSUE_CREATE_RE = new RegExp(
-  GH_AT_COMMAND_POSITION + String.raw`issue\s+create\b`,
-);
-
-||||||| base
-/** The CLI spelling of the same issue. The anchor keeps a quoted MENTION out. */
-const GH_ISSUE_CREATE_RE = new RegExp(
-  GH_AT_COMMAND_POSITION + String.raw`issue\s+create\b`,
-);
-
-=======
->>>>>>> template
 /**
  * Whether the text has "plan" as a WORD, so `explanation` does not match.
  * @param {unknown} text @returns {boolean}
@@ -65,28 +40,8 @@ export function isPlanFile(filePath) {
 }
 
 /**
-<<<<<<< local
  * Whether the payload creates a plan issue. Only `create` counts.
- * @param {any} payload @returns {boolean}
-||||||| base
- * Does this payload open a plan issue, by either spelling? A terminal session
- * takes the CLI route and a web session the MCP route, so covering one moves the
- * session to the other.
- *
- * Only `create`: an issue that already exists already passed the gate. The CLI arm reads the whole
- * command rather than the `--title` argument, which needs no shell parser and
- * errs toward the reminder rather than the miss.
- * @param {any} payload @returns {boolean}
-=======
- * Does this payload open a plan issue, by either spelling? A terminal session
- * takes the CLI route and a web session the MCP route, so covering one moves the
- * session to the other.
- *
- * Only `create`: an issue that already exists already passed the gate. The CLI
- * arm looks for "plan" in the whole command rather than in the `--title`
- * argument, which errs toward the reminder rather than the miss.
  * @param {any} payload @returns {Promise<boolean>}
->>>>>>> template
  */
 async function createsPlanIssue(payload) {
   const command = bashCommand(payload);
@@ -99,15 +54,7 @@ async function createsPlanIssue(payload) {
 }
 
 /**
-<<<<<<< local
- * @param {any} payload @returns {boolean}
-||||||| base
- * Does this payload write a formal plan, by any covered route?
- * @param {any} payload @returns {boolean}
-=======
- * Does this payload write a formal plan, by any covered route?
  * @param {any} payload @returns {Promise<boolean>}
->>>>>>> template
  */
 export async function writesFormalPlan(payload) {
   if (typeof payload?.tool_name !== "string") return false;

@@ -21,25 +21,8 @@ export const TEST_FILE_PATTERNS = Object.freeze([
   { name: "test harness module", re: /(?:^|\/)tests\/_[^/]*\.py$/ },
 ]);
 
-<<<<<<< local
-/** No `NotebookEdit`: no convention names one. */
-const WRITE_TOOLS = new Set(["Write", "Edit"]);
-
-/**
-||||||| base
-/**
- * The tools that write a file's contents. `NotebookEdit` is deliberately absent:
- * no convention above names a `.ipynb`, and this repo tracks no notebooks, so
- * including it would advertise coverage the gate does not have.
- */
-const WRITE_TOOLS = new Set(["Write", "Edit"]);
-
 /**
  * Is this path one of the repo's test files?
-=======
-/**
- * Is this path one of the repo's test files?
->>>>>>> template
  * @param {unknown} filePath @returns {boolean}
  */
 export function isTestFile(filePath) {

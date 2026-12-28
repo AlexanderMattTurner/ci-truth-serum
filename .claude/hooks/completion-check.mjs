@@ -4,23 +4,6 @@
  * stop until it answers. It ARMS at a random moment after the first push, or at a random
  * k-th stop (k <= ARMING_STOPS_MAX), whichever comes first.
  *
-<<<<<<< local
- * `.claude/settings.json` RECORDS the push with `--record-push` on PreToolUse under the
- * `Bash(git push:*)` matcher. `COMPLETION_CHECK_MAX` caps the pings (default 3), and
- * `COMPLETION_CHECK=0` disables the check. A turn with no tool, or only empty
- * `ReadNotifications` polls, does not spend the one shot.
- * Advisory: a malformed event or a state failure allows the stop. No dependencies.
-||||||| base
- * The push is RECORDED, never parsed: `.claude/settings.json` runs this file with
- * `--record-push` on PreToolUse under the `Bash(git push:*)` matcher, the same
- * matcher pre-push-check.sh trusts, so Claude Code decides what a push is and no
- * shell text is read here. The pings are bounded (default 3, `COMPLETION_CHECK_MAX`)
- * and the check is one-shot, so a session can never be trapped; `COMPLETION_CHECK=0`
- * disables it. An armed stop with nothing to certify — a turn that called no tool,
- * or whose only tool calls were empty `ReadNotifications` polls — is allowed WITHOUT
- * spending the one shot. Advisory posture: malformed events and state failures allow
- * the stop. Dependency-free on purpose: the template ships no node_modules.
-=======
  * The push is RECORDED by `push-gate.mjs`, which calls {@link recordPush} once its
  * checks let a push through, so this file reads no shell text. The pings are
  * bounded (default 3, `COMPLETION_CHECK_MAX`) and the check is one-shot, so a session can never be trapped; `COMPLETION_CHECK=0`
@@ -28,7 +11,6 @@
  * or whose only tool calls were empty `ReadNotifications` polls — is allowed WITHOUT
  * spending the one shot. Advisory posture: malformed events and state failures allow
  * the stop. Dependency-free on purpose: the template ships no node_modules.
->>>>>>> template
  */
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -241,20 +223,10 @@ function save(path, state) {
 }
 
 /**
-<<<<<<< local
- * The PreToolUse arm: stamp the time of the first push.
- * @param {string} path
-||||||| base
- * The PreToolUse arm: record when this session first ran a push. The matcher in
- * settings.json is what decided the command IS a push; this only stamps the time.
- * Later pushes leave the first stamp alone, so the arming window opens once.
- * @param {string} path the session's state file
-=======
  * Record when this session first ran a push. `push-gate.mjs` decided the command
  * IS a push; this only stamps the time. Later pushes leave the first stamp alone,
  * so the arming window opens once.
- * @param {string} path the session's state file
->>>>>>> template
+ * @param {string} path
  * @param {number} now epoch milliseconds
  * @returns {boolean} whether this call recorded the first push
  */
@@ -265,23 +237,9 @@ export function recordPush(path, now) {
 }
 
 /**
-<<<<<<< local
  * One Stop event: a block with the question, or null. An affirmation or the ping cap ends it.
- * @param {{session_id?: unknown, transcript_path?: unknown}} payload
-||||||| base
- * One Stop event: the response that blocks it with the question, or null to allow
- * it. The arming draw is taken once, from the recorded push, and persists — so a
- * redraw on every event cannot keep it out of reach. Only an affirmation or a spent
- * ping budget ends the check; a stop allowed for any other reason leaves it armed.
- * @param {{session_id?: unknown, transcript_path?: unknown}} payload the Stop payload
-=======
- * One Stop event: the response that blocks it with the question, or null to allow
- * it. The arming draw is taken once, from the recorded push, and persists — so a
- * redraw on every event cannot keep it out of reach. Only an affirmation or a spent
- * ping budget ends the check; a stop allowed for any other reason leaves it armed.
  * @param {{session_id?: unknown, transcript_path?: unknown,
- *   hook_event_name?: unknown}} payload the Stop payload
->>>>>>> template
+ *   hook_event_name?: unknown}} payload
  * @param {{stateDir?: string, maxPings?: number, now?: () => number,
  *   random?: () => number}} [options] test overrides
  * @returns {{decision: string, reason: string}|null}

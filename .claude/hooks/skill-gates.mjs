@@ -12,18 +12,8 @@ import { judgeTestsSkill } from "./gate-tests-skill.mjs";
 import { denyToolCall, isMain, readStdinJson } from "./lib-hook-io.mjs";
 
 /**
-<<<<<<< local
  * The gates, in the order a reason is taken from.
- * @type {ReadonlyArray<(payload: any) => string|null>}
-||||||| base
- * Every gate, in the order a reason is taken from. A payload triggers at most one
- * in practice, since their predicates name disjoint tools and paths.
- * @type {ReadonlyArray<(payload: any) => string|null>}
-=======
- * Every gate, in the order a reason is taken from. A payload triggers at most one
- * in practice, since their predicates name disjoint tools and paths.
  * @type {ReadonlyArray<(payload: any) => Promise<string|null>>}
->>>>>>> template
  */
 export const GATES = Object.freeze([
   judgePrSkill,
@@ -32,20 +22,8 @@ export const GATES = Object.freeze([
 ]);
 
 /**
-<<<<<<< local
  * Every gate runs, because each gate also records the skill call it sees.
- * @param {any} payload @returns {string|null}
-||||||| base
- * The first deny reason any gate returns, or null to allow. Every gate runs even
- * once one has denied, because a gate also RECORDS the skill invocation it sees —
- * stopping early would drop the marker for the others.
- * @param {any} payload @returns {string|null}
-=======
- * The first deny reason any gate returns, or null to allow. Every gate runs even
- * once one has denied, because a gate also RECORDS the skill invocation it sees —
- * stopping early would drop the marker for the others.
  * @param {any} payload @returns {Promise<string|null>}
->>>>>>> template
  */
 export async function judge(payload) {
   let denial = null;
@@ -57,17 +35,7 @@ export async function judge(payload) {
 }
 
 /**
-<<<<<<< local
- * @param {any} payload @returns {string}
-||||||| base
- * The hook response for a payload: a deny decision, or nothing at all when the
- * call is allowed.
- * @param {any} payload @returns {string}
-=======
- * The hook response for a payload: a deny decision, or nothing at all when the
- * call is allowed.
  * @param {any} payload @returns {Promise<string>}
->>>>>>> template
  */
 export async function response(payload) {
   const reason = await judge(payload);

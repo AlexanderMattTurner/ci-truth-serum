@@ -57,16 +57,6 @@ for file in "$@"; do
     errors=$((errors + 1))
   fi
 
-<<<<<<< local
-  # `tr -dc` keeps only '.', so zero periods give an empty string, not a pipefail error.
-  desc_block=$(awk '/^---$/{n++; next} n==1' "$file" | sed -n '/^description:/,/^[a-z]/p')
-||||||| base
-  # Check description is multi-sentence (at least 2 periods).
-  # Extract description from frontmatter only (not body content).
-  # `tr -dc` strips everything except '.', so a description with zero periods
-  # still produces an empty (not failing) result — required under `pipefail`.
-  desc_block=$(awk '/^---$/{n++; next} n==1' "$file" | sed -n '/^description:/,/^[a-z]/p')
-=======
   # Check description is multi-sentence (at least 2 periods): its line plus any
   # continuation lines, stopping BEFORE the next top-level key so that key's
   # periods are not counted. `tr -dc` strips everything except '.', so a
@@ -76,7 +66,6 @@ for file in "$@"; do
     indesc && /^[A-Za-z][A-Za-z0-9_-]*:/ { indesc = 0 }
     indesc { print }
   ' <<<"$frontmatter")
->>>>>>> template
   periods=$(printf '%s' "$desc_block" | tr -dc '.')
   if [[ "${#periods}" -lt 2 ]]; then
     echo "ERROR: $file description too short — use 2-3 sentences with specific activation triggers" >&2

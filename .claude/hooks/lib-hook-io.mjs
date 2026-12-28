@@ -144,30 +144,14 @@ export function hookStateDir(envVar, name) {
 }
 
 /**
-<<<<<<< local
- * The state file of one session, or null for an unsafe id: a rewrite could merge two sessions.
-||||||| base
- * The state file a hook keeps for one session, or null when the session id is not
- * already a safe filename. The file sits in a shared `$TMPDIR`, so the id is a path
- * segment here and is validated rather than rewritten: a rewrite is many-to-one, so
- * two sessions could share one file and one session's state would drive the other's.
-=======
- * The state file a hook keeps for one session, or null when the session id is not
- * already a safe filename.
+ * The state file a hook keeps for one session, or null for an unsafe id.
  *
- * PROBLEM CLASS — a session id used as a path segment in a shared `$TMPDIR`. The id
- * is validated rather than rewritten: a rewrite is many-to-one, so two sessions
- * could share one file and one session's state would drive the other's.
->>>>>>> template
+ * PROBLEM CLASS — a session id used as a path segment in a shared `$TMPDIR`; a
+ * rewrite is many-to-one, so two sessions could share one file and one
+ * session's state would drive the other's.
  * @param {unknown} sessionId
  * @param {string} dir
-<<<<<<< local
- * @param {string} suffix
-||||||| base
- * @param {string} suffix the file extension, `.segment` or `.json`
-=======
  * @param {string} suffix the rest of the filename, such as `.json`
->>>>>>> template
  * @returns {string|null}
  */
 export function sessionStatePath(sessionId, dir, suffix) {

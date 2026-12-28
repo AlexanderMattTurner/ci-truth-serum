@@ -4,15 +4,6 @@ Used by safe-launch.sh when the wrapped hook fails to parse, to decide
 whether the in-flight tool call is a self-repair edit on a hook file.
 
 Reads the PreToolUse JSON from stdin and prints two lines: tool_name,
-<<<<<<< local
-then the absolute file path (or an empty line if none). On bad JSON or
-a non-object, it exits 0 with no output. Then safe-launch falls through
-to the fail-safe "ask" default.
-||||||| base
-then the absolute file path (or an empty line if none). On any parse
-failure, or if the parsed JSON is not an object, exits 0 with empty
-output so safe-launch falls through to the fail-safe "ask" default.
-=======
 then the absolute file path (or an empty line if none). safe-launch reads
 those BY LINE, so a value holding a newline would split into fields of its
 own: a Write to ".claude/hooks/x\\n/../../../target" would hand safe-launch
@@ -20,7 +11,6 @@ the hook-dir half as the path. Such a value, or one that is not a string,
 prints nothing. On any parse failure, or if the parsed JSON is not an
 object, it also prints nothing, so safe-launch falls through to the
 fail-safe "ask" default.
->>>>>>> template
 """
 
 import json

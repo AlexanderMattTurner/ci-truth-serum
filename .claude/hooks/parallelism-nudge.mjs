@@ -184,18 +184,8 @@ export function nudgeSentinel(sessionId, segmentKey, dir) {
  * @param {any} payload
  * @param {{ readTranscript: (path: string) => string,
  *   alreadyNudged: (sessionId: string, segmentKey: string) => boolean,
-<<<<<<< local
  *   recordNudged: (sessionId: string, segmentKey: string) => void }} deps
- * @returns {{ hookSpecificOutput: { hookEventName: string, additionalContext: string } } | null}
-||||||| base
- *   recordNudged: (sessionId: string, segmentKey: string) => void,
- * }} deps
- * @returns {{ hookSpecificOutput: { hookEventName: string, additionalContext: string } } | null}
-=======
- *   recordNudged: (sessionId: string, segmentKey: string) => void,
- * }} deps
  * @returns {ReturnType<typeof hookSpecificOutput> | null}
->>>>>>> template
  */
 export function judgeParallelism(payload, deps) {
   if (typeof payload !== "object" || payload === null) return null;
@@ -220,30 +210,12 @@ if (isMain(import.meta.url)) {
       readTranscript: (path) => readTranscriptTail(path),
       alreadyNudged: (sessionId, segmentKey) =>
         existsSync(nudgeSentinel(sessionId, segmentKey, sentinelDir)),
-<<<<<<< local
-      recordNudged: (sessionId, segmentKey) => {
-        try {
-          writeFileSync(nudgeSentinel(sessionId, segmentKey, sentinelDir), "");
-        } catch {
-          // A read-only /tmp only lets the note repeat.
-        }
-      },
-||||||| base
-      recordNudged: (sessionId, segmentKey) => {
-        try {
-          writeFileSync(nudgeSentinel(sessionId, segmentKey, sentinelDir), "");
-        } catch {
-          // A read-only /tmp just means the note may repeat — never a reason to fail.
-        }
-      },
-=======
       // A failed write just means the note may repeat — never a reason to fail.
       recordNudged: (sessionId, segmentKey) =>
         writeFileNoFollow(
           nudgeSentinel(sessionId, segmentKey, sentinelDir),
           "",
         ),
->>>>>>> template
     });
     if (response !== null) process.stdout.write(JSON.stringify(response));
   } catch {
