@@ -57,8 +57,9 @@ webi_install_if_missing() {
   fi
 }
 
-# A hook with a syntax error exits non-zero, and Claude Code reads that as a block.
-# Report broken hooks here, before the first tool call fails with no reason.
+# A hook with a syntax error fails before any logic runs: a bash one exits 2, which Claude Code
+# treats as a block, and a python one exits 1, which lets the tool call through unchecked.
+# Report broken hooks here, before either happens.
 _check_hook_syntax() {
   local dir file out
   for dir in "$PROJECT_DIR/.claude/hooks" "$PROJECT_DIR/.hooks"; do

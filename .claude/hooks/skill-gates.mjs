@@ -9,11 +9,11 @@
 import { judgePlanSkill } from "./gate-plan-skill.mjs";
 import { judgePrSkill } from "./gate-pr-skill.mjs";
 import { judgeTestsSkill } from "./gate-tests-skill.mjs";
-import { isMain, readStdinJson } from "./lib-hook-io.mjs";
+import { denyToolCall, isMain, readStdinJson } from "./lib-hook-io.mjs";
 
 /**
  * The gates, in the order a reason is taken from.
- * @type {ReadonlyArray<(payload: any) => string|null>}
+ * @type {ReadonlyArray<(payload: any) => Promise<string|null>>}
  */
 export const GATES = Object.freeze([
   judgePrSkill,
@@ -23,35 +23,28 @@ export const GATES = Object.freeze([
 
 /**
  * Every gate runs, because each gate also records the skill call it sees.
- * @param {any} payload @returns {string|null}
+ * @param {any} payload @returns {Promise<string|null>}
  */
-export function judge(payload) {
+export async function judge(payload) {
   let denial = null;
   for (const gate of GATES) {
-    const reason = gate(payload);
+    const reason = await gate(payload);
     if (reason !== null && denial === null) denial = reason;
   }
   return denial;
 }
 
 /**
- * @param {any} payload @returns {string}
+ * @param {any} payload @returns {Promise<string>}
  */
-export function response(payload) {
-  const reason = judge(payload);
-  if (reason === null) return "";
-  return JSON.stringify({
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      permissionDecision: "deny",
-      permissionDecisionReason: reason,
-    },
-  });
+export async function response(payload) {
+  const reason = await judge(payload);
+  return reason === null ? "" : JSON.stringify(denyToolCall(reason));
 }
 
 if (isMain(import.meta.url)) {
   try {
-    const out = response(await readStdinJson());
+    const out = await response(await readStdinJson());
     if (out) process.stdout.write(out);
   } catch {
     // Fail open: see the header.

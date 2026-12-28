@@ -3,22 +3,16 @@
  * It covers a plan FILE and a plan ISSUE. It is a reminder, not a boundary: it knows a
  * plan only by its NAME.
  */
-import { createSkillGate, GH_AT_COMMAND_POSITION } from "./lib-skill-gate.mjs";
+import { createSkillGate, WRITE_TOOLS } from "./lib-skill-gate.mjs";
+import { bashCommand, runsGh } from "./lib-shell-intent.mjs";
 
 export const REQUIRED_SKILL = "explore-plan";
 
 /** Prose extensions only, so plan-building code stays out. */
 const PLAN_EXTENSIONS = new Set(["", "md", "markdown", "txt"]);
 
-const WRITE_TOOLS = new Set(["Write", "Edit"]);
-
-/** Suffix-matched for any MCP mount point. */
+/** Suffix-matched: the same tool arrives under any mount point the server takes. */
 const ISSUE_MCP_TOOL_RE = /^mcp__.*(?:issue_write|create_issue)$/;
-
-/** The anchor keeps a quoted MENTION out. */
-const GH_ISSUE_CREATE_RE = new RegExp(
-  GH_AT_COMMAND_POSITION + String.raw`issue\s+create\b`,
-);
 
 /**
  * Whether the text has "plan" as a WORD, so `explanation` does not match.
@@ -47,17 +41,12 @@ export function isPlanFile(filePath) {
 
 /**
  * Whether the payload creates a plan issue. Only `create` counts.
- * @param {any} payload @returns {boolean}
+ * @param {any} payload @returns {Promise<boolean>}
  */
-function createsPlanIssue(payload) {
-  if (payload.tool_name === "Bash") {
-    const command = payload.tool_input?.command;
-    return (
-      typeof command === "string" &&
-      GH_ISSUE_CREATE_RE.test(command) &&
-      namesAPlan(command)
-    );
-  }
+async function createsPlanIssue(payload) {
+  const command = bashCommand(payload);
+  if (command !== null)
+    return namesAPlan(command) && runsGh(command, "issue", "create");
   if (!ISSUE_MCP_TOOL_RE.test(payload.tool_name)) return false;
   const { method, title } = payload.tool_input ?? {};
   if (typeof method === "string" && method !== "create") return false;
@@ -65,9 +54,9 @@ function createsPlanIssue(payload) {
 }
 
 /**
- * @param {any} payload @returns {boolean}
+ * @param {any} payload @returns {Promise<boolean>}
  */
-export function writesFormalPlan(payload) {
+export async function writesFormalPlan(payload) {
   if (typeof payload?.tool_name !== "string") return false;
   if (WRITE_TOOLS.has(payload.tool_name))
     return isPlanFile(payload?.tool_input?.file_path);

@@ -1,35 +1,19 @@
 /**
  * PreToolUse reminder: opening a PR requires the `pr-creation` skill in this session.
  *
- * It covers `gh pr create` and any MCP `create_pull_request` tool, because a gate on
- * one route sends the agent to the other. It is a reminder, not a boundary. Other
- * HTTP clients and the web UI are out of scope.
+ * Covers both routes an agent actually reaches for: the `gh pr create` CLI and any
+ * MCP `create_pull_request` tool, whatever server it is mounted under. Locking one of
+ * two equivalent doors just routes the agent through the other, which is what a
+ * Bash-only matcher did in a web session where the MCP tool is the default route.
+ *
+ * A REMINDER, not a containment boundary — which is what bounds its scope. It checks
+ * that the Skill tool was called, not that the compress-critique-fix loop ran, and it
+ * covers only the routes `opensPullRequest` names. The deny text claims only those.
  */
-import { createSkillGate, GH_AT_COMMAND_POSITION } from "./lib-skill-gate.mjs";
+import { createSkillGate } from "./lib-skill-gate.mjs";
+import { opensPullRequest } from "./lib-shell-intent.mjs";
 
 export const REQUIRED_SKILL = "pr-creation";
-
-/** Suffix match: the server prefix can change. */
-const PR_MCP_TOOL_RE = /^mcp__.*create_pull_request$/;
-
-/** `create\b` matches `create-draft` but not `creates`. */
-const GH_PR_CREATE_RE = new RegExp(
-  GH_AT_COMMAND_POSITION + String.raw`pr\s+create\b`,
-);
-
-/**
- * @param {any} payload @returns {boolean}
- */
-export function createsPullRequest(payload) {
-  if (typeof payload?.tool_name !== "string") return false;
-  if (PR_MCP_TOOL_RE.test(payload.tool_name)) return true;
-  const command = payload?.tool_input?.command;
-  return (
-    payload.tool_name === "Bash" &&
-    typeof command === "string" &&
-    GH_PR_CREATE_RE.test(command)
-  );
-}
 
 /**
  * The deny text names only the next step. A way around the gate would help the
@@ -51,6 +35,6 @@ export function denyReason(toolName) {
  */
 export const judgePrSkill = createSkillGate({
   skill: REQUIRED_SKILL,
-  triggered: createsPullRequest,
+  triggered: opensPullRequest,
   reason: denyReason,
 });

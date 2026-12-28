@@ -14,6 +14,8 @@ target="${1:-}"
 
 # Print an "ask" verdict; the caller exits 0. A non-zero exit or empty stdout does not
 # block, so the tool would run UNGUARDED. Escape the reason so the JSON stays valid.
+# The bash sibling of lib-hook-io.mjs's hookSpecificOutput: this path runs when a
+# hook file may be broken, so it cannot load one.
 emit_ask() {
   local esc="${1//\\/\\\\}"
   esc="${esc//\"/\\\"}"

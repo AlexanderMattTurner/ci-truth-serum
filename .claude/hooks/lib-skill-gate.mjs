@@ -3,28 +3,34 @@
  * judge denies the gated action until that call.
  */
 import { mkdirSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 
-import { writeFileNoFollow } from "./lib-hook-io.mjs";
-
-const SAFE_NAME_RE = /^[\w-]+$/;
+import {
+  hookStateDir,
+  SAFE_NAME_RE,
+  sessionStatePath,
+  writeFileNoFollow,
+} from "./lib-hook-io.mjs";
 
 /**
- * Anchors `gh` at a command start, so a quoted mention passes. `\s*` here causes ReDoS.
+ * The tools that write a file's contents. `NotebookEdit` is deliberately absent:
+ * no gate's path convention names a `.ipynb`, and this repo tracks no notebooks,
+ * so including it would advertise coverage the gates do not have.
  */
-export const GH_AT_COMMAND_POSITION = String.raw`(?:^|[\n;|&()])[ \t]*gh\s+`;
+export const WRITE_TOOLS = new Set(["Write", "Edit"]);
 
 /**
  * Null for an unsafe name, so `a/b` and `a_b` never collide.
  * @param {unknown} sessionId @param {string} skill @returns {string|null}
  */
-export function markerPath(sessionId, skill) {
-  if (typeof sessionId !== "string" || !SAFE_NAME_RE.test(sessionId))
-    return null;
+function markerPath(sessionId, skill) {
   if (!SAFE_NAME_RE.test(skill)) return null;
-  const dir = process.env.CLAUDE_SKILL_GATE_DIR || join(tmpdir(), "skill-gate");
-  return join(dir, `${sessionId}.${skill}.marker`);
+  // Per skill, not per session: one gate's invocation must not satisfy another's.
+  return sessionStatePath(
+    sessionId,
+    hookStateDir("CLAUDE_SKILL_GATE_DIR", "skill-gate"),
+    `.${skill}.marker`,
+  );
 }
 
 /**
@@ -47,11 +53,11 @@ function markerSays(path, skill) {
 }
 
 /**
- * @param {{skill: string, triggered: (p: any) => boolean, reason: (t: string) => string}} spec
- * @returns {(payload: any) => string|null}
+ * @param {{skill: string, triggered: (p: any) => boolean|Promise<boolean>, reason: (t: string) => string}} spec
+ * @returns {(payload: any) => Promise<string|null>}
  */
 export function createSkillGate({ skill, triggered, reason }) {
-  return function judge(payload) {
+  return async function judge(payload) {
     const path = markerPath(payload?.session_id, skill);
     if (invokesSkill(payload, skill)) {
       // No-follow blocks a planted symlink. A failed write costs only a reminder.
@@ -64,7 +70,7 @@ export function createSkillGate({ skill, triggered, reason }) {
         }
       return null;
     }
-    if (!triggered(payload)) return null;
+    if (!(await triggered(payload))) return null;
     // With no session key, nothing can satisfy the gate, so it passes.
     if (path === null || markerSays(path, skill)) return null;
     return reason(payload.tool_name);
