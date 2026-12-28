@@ -1,0 +1,3 @@
+overrides:
+  markdown-it: ">=15.0.3"
+  smol-toml: ">=1.8.1"
