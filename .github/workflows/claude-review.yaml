@@ -138,7 +138,7 @@ jobs:
     permissions:
       contents: read # the review job checks out the trusted default branch
       pull-requests: write # the publish job posts the advisory comment
-    uses: AlexanderMattTurner/agent-resolve-merge-conflicts/.github/workflows/merge-delta-review.yaml@e27fc19940b08d95527ae8d55a040cc4fa400eee # v1.48.5
+    uses: AlexanderMattTurner/agent-resolve-merge-conflicts/.github/workflows/merge-delta-review.yaml@31e1594660d3d278c4c4d01906f09849bae7bff3 # v1.48.13
     with:
       pr: ${{ github.event.pull_request.number }}
       # Advisory: the cheaper model.
