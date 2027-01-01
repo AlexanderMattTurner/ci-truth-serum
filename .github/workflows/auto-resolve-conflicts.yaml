@@ -183,7 +183,7 @@ jobs:
     # back from `job.workflow_sha`, and resolver-ref.py parses it for `discover`.
     # A `with:` key the pinned copy does not declare ends the run in `startup_failure`,
     # so move the pin before passing a new input.
-    uses: AlexanderMattTurner/agent-resolve-merge-conflicts/.github/workflows/auto-resolve.yaml@e27fc19940b08d95527ae8d55a040cc4fa400eee # v1.48.5
+    uses: AlexanderMattTurner/agent-resolve-merge-conflicts/.github/workflows/auto-resolve.yaml@31e1594660d3d278c4c4d01906f09849bae7bff3 # v1.48.13
     with:
       pr: ${{ matrix.pr.number }}
       # The same literal as `env:`. Change both together.
