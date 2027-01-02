@@ -41,13 +41,8 @@ NO_WITH = _wf("uses: anthropics/claude-code-action@abc123")
 
 
 # ── USES_LINE, matched against RAW source lines ──────────────────────────
-# The pattern must be correct standalone, not correct-because-of-its-caller: the
-# optional block-sequence `-` used to sit BEFORE the indent run (`^-?\s*`), so the
-# ordinary `  - uses: …` step form did not match at all and the lint only worked
-# because `_uses_line` pre-stripped the line. Every prefix form is listed
-# separately so a re-broken prefix reds by the form it lost, and the documented
-# property — a commented-out or example `# uses: …` line NEVER matches, because
-# nothing in the prefix consumes a `#` — is asserted member by member too.
+# The pattern must match without a caller that strips the line first. A
+# commented-out `# uses: …` never matches, because no prefix consumes a `#`.
 @pytest.mark.parametrize(
     "line, matches",
     [
@@ -197,10 +192,7 @@ def test_check_file_finds_step_in_composite_action(tmp_path):
 
 
 def test_check_file_line_points_at_real_step_not_a_comment(tmp_path):
-    # A commented-out example `uses:` line for the action precedes the real
-    # unpinned step. The old positional zip against a raw text grep of every
-    # `uses:` line paired the step with the COMMENT's line number (misreport /
-    # suppression); the LineLoader-anchored line must point at the real step.
+    # The reported line must be the real step, not the commented-out example.
     body = (
         "on:\n  push:\njobs:\n  j:\n    steps:\n"
         "      # uses: anthropics/claude-code-action@example  (do not use)\n"

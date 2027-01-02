@@ -1,13 +1,11 @@
 """Behavior tests for .github/scripts/install-mergiraf.sh.
 
-The script reads its pinned version and digest from `.github/tool-versions.sh`,
-a sibling of its own directory. That file is what the auto-resolve workflow's
-conflict resolver depends on, and the failure it produces when absent is silent
-in the only place anyone looks: the resolver dies before it merges anything, so
-a conflicted pull request simply stays conflicted with no comment on it.
+The script reads its pins from `.github/tool-versions.sh`. Without that file the
+conflict resolver dies silently, and a conflicted pull request stays conflicted with no
+comment.
 
-These drive the real script at its real path, so the `source` of the pins
-resolves against the real repository tree. A stub `curl` keeps them offline.
+The tests run the real script at its real path, so its `source` resolves against the real
+tree. A stub `curl` keeps them offline.
 """
 
 import os
@@ -48,7 +46,6 @@ def _curl_stub(bindir: Path, payload: bytes) -> None:
 
 
 def _run(tmp_path: Path) -> subprocess.CompletedProcess:
-    """Run the real installer with a stub curl, installing into TMP_PATH."""
     bindir = tmp_path / "bin"
     _curl_stub(bindir, b"not the pinned tarball")
     dest = tmp_path / "dest"
@@ -68,11 +65,8 @@ def test_the_pins_the_installer_sources_are_present_and_non_empty(
 ) -> None:
     """The installer reaches its digest check.
 
-    Two earlier failures are what this rules out: the sourced pins file missing
-    from the tree, and the file present but naming no mergiraf version. Both
-    stop the script before it ever compares a digest, and both leave the
-    conflict resolver dead for every pull request in the repository.
-    """
+    A missing pins file, or one that names no mergiraf version, stops the script before
+    that point."""
     result = _run(tmp_path)
     assert "No such file or directory" not in result.stderr, (
         "install-mergiraf.sh could not source .github/tool-versions.sh"
@@ -80,8 +74,7 @@ def test_the_pins_the_installer_sources_are_present_and_non_empty(
     assert "refusing to install an unverified binary" not in result.stderr, (
         "the pins file is present but names no mergiraf version or digest"
     )
-    # The stub serves bytes no pin names, so reaching the digest check means
-    # refusing them — the fail-closed behavior, and proof the pins were read.
+    # No pin names the stub's bytes, so the digest check must refuse them.
     assert result.returncode != 0
     assert "sha256sum" in result.stderr or "FAILED" in result.stdout + result.stderr
 

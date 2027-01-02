@@ -1,10 +1,6 @@
-"""Tests for ci_truth_serum/check_stderr_merge_parse.py — the lint that flags `2>&1`-
-merged output being PARSED (piped into head/tail/grep/… inside a substitution,
-or a merged capture later piped/compared), while leaving diagnostic captures
-(`out=$(cmd 2>&1)` + echo) alone.
-
-Drives ``violations()`` for both rules and ``main()`` for the shell-vs-workflow
-argv routing and the exit-code contract.
+"""Tests for ci_truth_serum/check_stderr_merge_parse.py, the lint that flags
+`2>&1`-merged output being PARSED, either inside one substitution (rule a) or after
+a merged capture (rule b). A diagnostic capture that is only echoed is fine.
 """
 
 import pytest
@@ -60,8 +56,7 @@ def test_capture_then_arithmetic_is_flagged() -> None:
 
 
 def test_capture_and_use_on_one_line_is_flagged() -> None:
-    """A `;` separates two commands without starting a new line, so the read is
-    governed by the capture beside it — the grammar sees both."""
+    """A `;` separates two commands without starting a new line."""
     assert _lines('out=$(tool 2>&1); echo "$out" | grep x\n') == [1]
 
 
@@ -84,7 +79,7 @@ def test_reassignment_without_merge_clears_tracking() -> None:
 @pytest.mark.parametrize(
     "src",
     [
-        # capture then echo/printf/log only — the dominant legit use
+        # capture then print only
         'out=$(cmd 2>&1)\necho "$out"\n',
         'err=$(bash -n "$f" 2>&1)\nprintf "%s\\n" "$err" >&2\n',
         # capture then branch on exit code, not content
@@ -97,7 +92,7 @@ def test_reassignment_without_merge_clears_tracking() -> None:
         "./setup.sh 2>&1 | tee log.txt\n",
         # discard-into-null check, no substitution at all
         "if command -v jq >/dev/null 2>&1; then\n  :\nfi\n",
-        # parse WITHOUT a merge — stdout-only parsing is the fix, never flagged
+        # parse WITHOUT a merge, which is the fix
         "v=$(npm view pkg version | tail -1)\n",
         # merge without substitution or parse
         "make build 2>&1\n",
@@ -110,28 +105,24 @@ def test_diagnostic_corpus_yields_zero_findings(src: str) -> None:
 
 
 # ── text that only DEPICTS the idiom is not code ─────────────────────────
-# The grammar rewrite's reason for existing: each of these carries the banned
-# idiom verbatim, and none of them runs it as a value.
 @pytest.mark.parametrize(
     "src",
     [
-        # interpolated into a message a command prints — the substitution's
-        # output is spliced between literal text, not taken as a value
+        # a substitution inside a printed message is not taken as a value
         'gb_warn "v=$(cmd 2>&1 | tail -1) parses noise"\n',
         'echo "version: $(cmd 2>&1 | tail -1)"\n',
-        # single quotes: no substitution at all, just characters
+        # single quotes: no substitution at all
         "gb_warn 'v=$(cmd 2>&1 | tail -1)'\n",
         # a quoted-delimiter heredoc body is data written to a file
         "cat <<'EOF' > doc.txt\nv=$(cmd 2>&1 | tail -1)\nEOF\n",
         # `2>&1` as the literal text of an argument, not a redirection
         "grep -F '2>&1 | tail -1' notes.md | head -1\n",
-        # capture whose EXIT STATUS is what the script branches on: the merge
-        # feeds the failure path, so the success-path read is not the defect
+        # the script branches on the capture's EXIT STATUS, so the merge feeds the
+        # failure path
         'if ! h=$(curl -sSf -I url 2>&1); then\n  echo "$h" >&2\n  exit 1\nfi\n'
         'echo "$h" | grep -qi "^x-scopes:"\n',
         'h=$(curl -sSf -I url 2>&1) || exit 1\necho "$h" | grep -qi "^x-scopes:"\n',
-        # a group exits with its last statement's status, so its test is the
-        # capture's test, with or without a `!`
+        # a group exits with its last statement's status
         'if ! { h=$(curl -sSf url 2>&1); }; then exit 1; fi\necho "$h" | jq .\n',
         'if ( h=$(curl -sSf url 2>&1) ); then :; fi\necho "$h" | jq .\n',
     ],
@@ -143,15 +134,11 @@ def test_depicted_or_guarded_idiom_yields_zero_findings(src: str) -> None:
 @pytest.mark.parametrize(
     ("src", "expected"),
     [
-        # The incident in the module docstring: an npm stderr warning merged into
-        # "the version". The positive marker for the whole rewrite.
+        # an npm stderr warning merges into "the version"
         ("v=$(npm view pkg version 2>&1 | tail -1)\n", [1]),
-        # An UNQUOTED heredoc delimiter really does expand its body, so the same
-        # idiom there is executed code — the twin that proves the quoted-heredoc
-        # case above is not passing vacuously.
+        # bash expands the body of an UNQUOTED heredoc, so this one is executed code
         ("cat <<EOF > doc.txt\nv=$(cmd 2>&1 | tail -1)\nEOF\n", [2]),
-        # The twin of the exit-status-tested cases: the same read of the same
-        # merged capture, written as a plain statement, still fires.
+        # the same read fires when nothing tests the capture's exit status
         ('h=$(curl -sSf -I url 2>&1)\necho "$h" | grep -qi "^x-scopes:"\n', [2]),
     ],
 )
@@ -171,9 +158,7 @@ def test_opt_out_on_line_above() -> None:
 
 
 def test_opt_out_on_a_later_physical_line_of_the_flagged_command() -> None:
-    """The annotation is accepted on ANY physical line of the command it
-    excuses — the grammar reports one node for a `\\`-continued command, so the
-    line the reader annotates need not be the one the finding names."""
+    """The annotation counts on ANY physical line of a `\\`-continued command."""
     src = (
         "status=$(curl -s -o /dev/null \\\n"
         '  -w "%{http_code}" 2>&1 |\n'
@@ -230,8 +215,7 @@ def test_main_clean_files_pass(tmp_path) -> None:
     ],
 )
 def test_merge_pipe_into_parser_is_flagged(line: str) -> None:
-    """`cmd |& parser` is defined as `cmd 2>&1 | parser`, so it merges the same
-    two streams into the same parser and is the same defect."""
+    """Bash defines `cmd |& parser` as `cmd 2>&1 | parser`."""
     assert _lines(line + "\n") == [1]
 
 
@@ -245,11 +229,11 @@ def test_merge_pipe_capture_read_later_is_flagged() -> None:
     [
         # a plain pipe merges nothing, whatever it feeds
         "v=$(cmd | tail -1)\n",
-        # `|&` into a non-parser is a diagnostic capture, exactly as `2>&1` is
+        # `|&` into a non-parser is a diagnostic capture
         "v=$(cmd |& cat)\n",
         # the operator written as argument text is data, not a pipe
         'gb_warn "never write cmd |& tail -1"\n',
-        # …and so is a `|&` inside a quoted-delimiter heredoc body
+        # so is a `|&` inside a quoted-delimiter heredoc body
         "cat <<'EOF'\nv=$(cmd |& tail -1)\nEOF\n",
     ],
 )
@@ -266,8 +250,8 @@ def test_merge_pipe_opt_out_is_honored() -> None:
 @pytest.mark.parametrize(
     "src",
     [
-        # stderr is pointed at the stream first, then stdout is sent away, so
-        # the stream carries stderr ALONE — a value, not stderr mixed into one
+        # stderr takes the stream first, then stdout leaves it, so the stream carries
+        # stderr ALONE
         'x="$(cmd 2>&1 >/dev/null | tail -n 3)"\n',
         "x=$(cmd 2>&1 1>/dev/null | grep -c err)\n",
         'x=$(cmd 2>&1 >"$log" | tail -1)\n',

@@ -1,12 +1,8 @@
-"""Tests for ci_truth_serum/check_echo_fallback.py — the lint that bans `|| echo` /
-`|| printf` fallbacks which convert a failure into a benign parseable string
-(inside command substitutions, and as unaborted bare statements).
+"""Tests for ci_truth_serum/check_echo_fallback.py, the lint that bans a `|| echo`
+or `|| printf` fallback that turns a failure into a parseable string.
 
-Drives ``violations()`` for the rules and ``main()`` for the argv/exit-code
-contract. The detector reads the bash grammar, so the cases below pin the
-STRUCTURAL verdicts a text scan gets wrong: the idiom quoted inside a message
-string, written in a heredoc body, or captured only to be handed to another
-command is not executed code that fakes a value.
+The detector reads the bash grammar, so the cases pin the verdicts that a text
+scan gets wrong.
 """
 
 import pytest
@@ -115,31 +111,25 @@ def test_main_reports_pathological_input_loudly(tmp_path, capsys) -> None:
     "printer", ["gb_warn", "log_warn", "notice", "my::report", "echo"]
 )
 def test_idiom_quoted_in_a_message_string_is_not_code(printer: str) -> None:
-    """A `string` argument holds no commands, so the printing command needs no
-    enumeration — which is the point, since a project's own logger names are
-    unenumerable."""
+    """A `string` argument holds no commands, so the lint lists no logger names."""
     assert mod.violations(f'{printer} "cmd || echo failed fakes a value"\n') == []
 
 
 def test_the_same_idiom_outside_the_message_string_still_fires() -> None:
-    """Positive marker for the case above: the string is what excuses it, not the
-    words inside it."""
+    """Non-vacuity for the case above."""
     assert mod.violations('gb_warn "msg"\ncmd || echo "failed"\n') == [2]
 
 
 # ── a heredoc body is data ────────────────────────────────────────────────
 @pytest.mark.parametrize("delimiter", ["'EOF'", '"EOF"', "\\EOF"])
 def test_idiom_in_a_quoted_heredoc_body_is_not_code(delimiter: str) -> None:
-    """A quoted delimiter makes the body literal data — bash expands nothing in
-    it, so the text is written to the file as written."""
+    """A quoted delimiter makes the body literal data."""
     src = f'cat <<{delimiter} > doc.txt\nv=$(cmd || echo "error")\nEOF\n'
     assert mod.violations(src) == []
 
 
 def test_unquoted_heredoc_body_expands_so_the_fallback_still_fires() -> None:
-    """Positive marker AND a verdict the grammar earns: with an UNQUOTED
-    delimiter bash really runs the substitution and the fallback text lands in
-    the file, so the body is code."""
+    """With an UNQUOTED delimiter bash runs the substitution, so the body is code."""
     src = 'cat <<EOF > doc.txt\nv=$(cmd || echo "error")\nEOF\n'
     assert mod.violations(src) == [2]
 
@@ -248,8 +238,7 @@ def test_abort_on_a_later_line_does_not_excuse_the_fallback() -> None:
 
 def test_a_comment_inside_the_or_chain_hides_no_fallback() -> None:
     """A comment line between `||` and the next operand is a child of the `list`
-    node. Paired with the operator, it read as the operand and the fallback went
-    unseen. The shape is agent-glovebox's `app_watch_summary.sh` probe."""
+    node, so the lint must not read it as the operand."""
     src = (
         'awk 1 "$1" 2>/dev/null ||\n'
         "  # a guest with no awk still gets a report\n"

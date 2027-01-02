@@ -1,10 +1,7 @@
-"""Example-based tests for ci_truth_serum/_cts_comments.py.
+"""Example-based tests for ci_truth_serum/_cts_comments.py, which tells the
+comment-reading lints which lines carry narration.
 
-The comment-reading lints ask that module which lines carry narration.
-
-The tests compare each extractor with the text scan that it replaces. In each
-case, "looks like a comment" and "is a comment" disagree, in one direction or the
-other. ``test_fuzz_comments.py`` holds the property and fuzz invariants.
+``test_fuzz_comments.py`` holds the property and fuzz invariants.
 """
 
 import tokenize
@@ -18,31 +15,27 @@ comments = load_hook("_cts_comments.py", "check_comments")
 
 # ── python_comments ──────────────────────────────────────────────────────
 def test_python_comments_reads_tokens_not_text() -> None:
-    """A `#` inside a string literal is a character, not a comment; a real
-    trailing comment is one whatever spacing precedes it. The text heuristic
-    gets both backwards."""
+    """A `#` inside a string literal is not a comment. A real trailing comment is
+    one, whatever spacing precedes it."""
     src = 'MSG = "run # canonical, mirrored"\nx = 1  # a real comment\ny = 2 #tight\n'
     assert comments.python_comments(src) == {2: "# a real comment", 3: "#tight"}
 
 
 def test_python_comments_ignores_a_docstring() -> None:
-    """A docstring is a value the module builds, so `#` inside one is not
-    narration about the tree — the shape every lint's own fixtures produce."""
+    """A docstring is a value the module builds, so a `#` inside one is data."""
     src = 'def f():\n    """add a # allow-history: <reason> comment"""\n    return 1\n'
     assert comments.python_comments(src) == {}
 
 
 def test_python_comments_raises_on_source_that_does_not_tokenize() -> None:
-    """Loud at this layer; ``comment_lines`` is where the fallback decision is
-    made and stated."""
+    """``comment_lines`` owns the fallback, so this layer raises."""
     with pytest.raises(tokenize.TokenError):
         comments.python_comments("# narration\nx = (\n")
 
 
 # ── shell_comments ───────────────────────────────────────────────────────
 def test_shell_comments_reads_the_grammar() -> None:
-    """Quoted `#` and heredoc bodies are not comments, and the reported line
-    numbers are the real ones."""
+    """Quoted `#` and heredoc bodies are not comments."""
     script = (
         "# a real comment\n"
         "cat <<'EOF' > d.txt\n"
@@ -60,10 +53,8 @@ def test_shell_comments_reads_the_grammar() -> None:
     [
         ("// a line comment", {1: "// a line comment"}),
         ("run();  // trailing", {1: "// trailing"}),
-        # No ` // ` delimiter on the line, so the text scan read it as pure code.
         ("run(); /* trailing block */", {1: "/* trailing block */"}),
-        # A block comment is ONE node over many lines; every line of it is
-        # narration, including the first and last, which carry no ` * `.
+        # A block comment is ONE node, and every line of it is narration.
         (
             "/** one\n * two\n */",
             {1: "/** one", 2: " * two", 3: " */"},
@@ -72,10 +63,9 @@ def test_shell_comments_reads_the_grammar() -> None:
         ('const m = "see // not a comment";', {}),
         ("const t = `a // b`;", {}),
         ('const u = "https://x/y";', {}),
-        # A comment inside a template substitution is still a comment.
         ("const t = `a ${/* real */ 1} b`;", {1: "/* real */"}),
-        # Two comments on one line are joined, so a phrase is matched within one
-        # comment rather than across the pair.
+        # Two comments on one line are joined by a newline, so a phrase never matches
+        # across the pair.
         ("/*a*/ x; /*b*/", {1: "/*a*/\n/*b*/"}),
         ("", {}),
     ],
@@ -85,15 +75,14 @@ def test_js_comments(source: str, expected: dict[int, str]) -> None:
 
 
 def test_js_comments_uses_the_typescript_grammar_for_ts() -> None:
-    """Under the JavaScript grammar the annotation is a syntax error and the
-    comment after it is lost — the recall hole a single default grammar has."""
+    """Under the JavaScript grammar the type annotation is a syntax error, and the
+    comment after it is lost."""
     source = "const rows: Record<string, number> = load();\n// narration\n"
     assert comments.js_comments(source, "a.ts") == {2: "// narration"}
 
 
 def test_js_comments_survives_malformed_source() -> None:
-    """A half-written suite yields a partial tree, so the comments before the
-    error are still read rather than the hook dying on an unrelated commit."""
+    """A partial tree still yields the comments before the error."""
     assert comments.js_comments("// keep me\nfunction ( {\n", "a.js") == {
         1: "// keep me"
     }
@@ -107,37 +96,33 @@ def test_text_comments_scans_by_delimiter() -> None:
 
 # ── yaml_comments: PyYAML's scanner, plus bash inside a `run:` body ──────
 def test_yaml_comments_reads_a_quoted_scalar_as_a_value() -> None:
-    """The fail-open this closed: an opt-out token inside a `name:` value
-    SUPPRESSED the lint, and the file's own author writes that value."""
+    """The file's own author writes a `name:` value, so an opt-out token inside one
+    must not suppress the lint."""
     text = 'name: "see x.yaml  # allow-workflow-ref: fake"\nkey: 1  # real\n'
     assert comments.yaml_comments(text) == {2: "# real"}
-    # Non-vacuity: the delimiter scan this replaced honoured that value.
+    # Non-vacuity: the delimiter scan honours that value.
     assert 1 in comments.text_comments(text)
 
 
 def test_yaml_comments_reads_a_run_body_with_the_bash_grammar() -> None:
-    """A `run: |` body is shell, where a `#` does open a comment — but only
-    where bash says it does. Line numbers stay the file's own."""
+    """In a `run: |` body, bash decides which `#` opens a comment. Line numbers stay
+    the file's own."""
     text = 'jobs:\n  a:\n    steps:\n      - run: |\n          echo "# no"\n          echo hi  # yes\n'
     assert comments.yaml_comments(text) == {6: "# yes"}
 
 
 def test_yaml_comments_reads_a_quoted_one_line_run_as_shell() -> None:
-    """A `run:` written on one line is still a script, and the quotes around it
-    are YAML rather than shell. Leave them in and bash reads the whole value as
-    ONE STRING, so the comment in it disappears."""
+    """The quotes around a one-line `run:` are YAML, not shell. If bash saw them, the
+    whole value would be ONE STRING with no comment in it."""
     text = "jobs:\n  a:\n    steps:\n      - run: 'git diff  # yes'\n"
     assert comments.yaml_comments(text) == {4: "# yes "}
 
 
 def test_yaml_comments_falls_back_on_an_untokenizable_file() -> None:
-    """A file PyYAML cannot scan falls back to the delimiter scan, as the Python
-    branch does for source that will not tokenize. The views err the other way,
-    and both directions are right for what they read: a lost marker leaves a
-    finding standing, but an empty comment map reports a malformed workflow as
-    having no narration at all, which is the false green."""
+    """A file PyYAML cannot scan falls back to the delimiter scan, because an empty
+    comment map would report a malformed workflow as having no narration."""
     assert comments.yaml_comments('key: "unterminated\n# kept\n') == {2: "# kept"}
-    # Non-vacuity: the scanner, not the fallback, answers a file it can read.
+    # Non-vacuity: the scanner answers a file it can read.
     assert comments.yaml_comments('key: "# value"\n') == {}
 
 
@@ -145,20 +130,17 @@ def test_yaml_comments_falls_back_on_an_untokenizable_file() -> None:
 @pytest.mark.parametrize(
     "path, source, expected",
     [
-        # Python: the string literal is not a comment.
         ("a.py", 'S = "# no"\n# yes\n', {2: "# yes"}),
         ("stubs/a.pyi", "# yes\n", {1: "# yes"}),
-        # Shell by suffix, and shell by shebang on an extensionless path.
+        # The second path has no suffix, so its shebang picks shell.
         ("a.sh", "cat <<'EOF'\n# no\nEOF\n# yes\n", {4: "# yes"}),
         (
             ".hooks/pre-commit",
             "#!/usr/bin/env bash\ncat <<'EOF'\n# no\nEOF\n# yes\n",
             {1: "#!/usr/bin/env bash", 5: "# yes"},
         ),
-        # JS/TS by suffix.
         ("a.test.mjs", 'const m = "// no";\n// yes\n', {2: "// yes"}),
         ("a.ts", "let x: number = 1; // yes\n", {1: "// yes"}),
-        # YAML by suffix: the quoted scalar's `#` is a value, not a comment.
         ("a.yaml", 'name: "# no"\nkey: 1  # yes\n', {2: "# yes"}),
         ("a.yml", "key: 1  # yes\n", {1: "# yes"}),
         ("a.md", "# yes\n", {1: "# yes"}),
@@ -178,15 +160,14 @@ def test_comment_lines_picks_the_grammar_the_path_names(
     ],
 )
 def test_comment_lines_falls_back_when_python_does_not_tokenize(tail: str) -> None:
-    """ "No findings" on an unparseable file is the false green this pack exists
-    to catch, so an unfinished edit keeps the lint running on the text scan;
-    other tooling owns the syntax error itself."""
+    """An unfinished edit keeps the lint running on the text scan, because "no
+    findings" on a file that does not parse is a false green."""
     assert comments.comment_lines("# narration\n" + tail, "a.py") == {1: "# narration"}
 
 
 def test_python_comments_hands_each_caller_its_own_map() -> None:
-    """The tokenize pass is shared across callers, so a caller that edits the
-    map it got must not change what the next caller reads."""
+    """Callers share the tokenize pass, so one caller's edit to its map must not
+    change what the next caller reads."""
     source = "x = 1  # one\n# two\n"
     first = comments.python_comments(source)
     first[99] = "added"
@@ -196,8 +177,8 @@ def test_python_comments_hands_each_caller_its_own_map() -> None:
 def test_yaml_comments_falls_back_on_a_workflow_that_scans_but_will_not_compose() -> (
     None
 ):
-    """An undefined alias scans and fails only at compose time. The reader of
-    what a line says must still answer, not crash, and not report nothing."""
+    """An undefined alias scans and fails only at compose time. The reader must
+    still answer."""
     assert comments.yaml_comments("a: *nope  # hi\nrun: x  # y\n") == {
         1: "# hi",
         2: "# y",
@@ -239,16 +220,15 @@ def test_python_that_does_not_parse_opens_nothing() -> None:
 
 
 def test_python_that_tokenizes_but_does_not_parse_keeps_its_exact_comments() -> None:
-    # A `#` inside a string is not a comment. The delimiter fallback, which
-    # is only for source that will not tokenize, would read it as one.
+    # The delimiter fallback would read the `#` in the string as a comment. It is
+    # only for source that will not tokenize.
     found = comments.py_comments("x = = 1  # m\nt = 'a # formerly z'\n")
     assert (dict(found), found.opens) == ({1: "# m"}, frozenset())
 
 
 def test_python_opener_lines_are_computed_once_and_only_when_read(monkeypatch):
-    """Most files have no finding, so no opt-out lookup reads `opens`. Computing it
-    is a second tokenize, parse and tree walk, which tripled the comment readers'
-    cost over a large tree, so a reader defers it to the first read."""
+    """Computing `opens` is a second tokenize, parse and tree walk, and most files
+    never need it, so a reader defers it to the first read."""
     calls = []
 
     def _counted(source):

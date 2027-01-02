@@ -1,11 +1,7 @@
-"""Example-based tests for ci_truth_serum/_cts_js_ast.py.
+"""Example-based tests for ci_truth_serum/_cts_js_ast.py, the tree-sitter wrapper that
+the JS and TS lints parse through.
 
-That module wraps tree-sitter, and the lints that read JS and TS parse through it.
-
-The tests pin the exact contract of ``is_js_source`` and ``parse``. They check
-which suffixes have a grammar and which grammar each suffix gets. They also check
-that a malformed file still gives a tree. ``test_fuzz_comments.py`` holds the
-property and fuzz invariants.
+``test_fuzz_comments.py`` holds the property and fuzz invariants.
 """
 
 import pytest
@@ -26,8 +22,7 @@ js_ast = load_hook("_cts_js_ast.py", "check_js_ast")
         ("a.mts", True),
         ("a.cts", True),
         ("a.tsx", True),
-        # The suffix is read off the basename, so a dotted name and a Windows
-        # separator both still resolve.
+        # A dotted name and a Windows separator both resolve.
         ("dir/sub/chars.test.mjs", True),
         (r"dir\sub\chars.test.mjs", True),
         ("A.MJS", True),
@@ -35,7 +30,7 @@ js_ast = load_hook("_cts_js_ast.py", "check_js_ast")
         ("a.sh", False),
         ("a.json", False),
         ("a.md", False),
-        # No suffix at all — the `name.rindex(".")` path must not be taken.
+        # No suffix, so `name.rindex(".")` must not run.
         ("hooks/pre-commit", False),
         # A name that only LOOKS like it carries one of our suffixes.
         ("a.mjs.bak", False),
@@ -53,8 +48,7 @@ def test_parse_returns_the_program_root() -> None:
 
 
 def test_parse_is_reusable_across_calls_and_grammars() -> None:
-    # The cached parsers must keep working on a second input, and the JS one must
-    # not be handed a TypeScript file (or vice versa) by the cache key.
+    # The parser cache must not hand the JS parser a TypeScript file, or the reverse.
     assert js_ast.parse("const a = 1;", "a.js").type == "program"
     assert js_ast.parse("let b: string;", "b.ts").type == "program"
     assert js_ast.parse("const c = 2;", "c.mjs").type == "program"
@@ -73,22 +67,19 @@ def test_parse_is_reusable_across_calls_and_grammars() -> None:
 def test_each_suffix_gets_a_grammar_that_accepts_its_syntax(
     path: str, source: str
 ) -> None:
-    """The reason the suffix picks the grammar rather than a single default: a
-    file parsed by the wrong one is a tree of ERROR nodes, and every comment
-    after the first error is lost."""
+    """The wrong grammar gives a tree of ERROR nodes and loses every comment after the
+    first error."""
     assert not js_ast.parse(source, path).has_error
 
 
 def test_parse_rejects_a_path_it_has_no_grammar_for() -> None:
-    """Loud, not a default: silently parsing a `.py` file as JavaScript would
-    report comments that are not there and miss the ones that are."""
+    """A `.py` file parsed as JavaScript would report comments that are not there."""
     with pytest.raises(ValueError, match="not a JavaScript/TypeScript path"):
         js_ast.parse("x = 1", "a.py")
 
 
 def test_parse_yields_a_tree_for_malformed_source() -> None:
-    """tree-sitter never raises on bad input — a half-written file is a partial
-    tree, so a hook cannot die on an unrelated commit."""
+    """tree-sitter never raises on bad input, so a half-written file cannot stop a hook."""
     root = js_ast.parse("function ( { const // ", "a.js")
     assert root.type == "program"
     assert root.has_error

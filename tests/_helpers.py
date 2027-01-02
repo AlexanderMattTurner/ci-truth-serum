@@ -164,11 +164,8 @@ def copy_script_with_imports(script: Path, dest_dir: Path) -> None:
 def unscanned_note(err: str) -> str:
     """Just the `did not run` note out of ERR.
 
-    A caller asking whether a member is named AS UNSCANNED must read the note,
-    not all of stderr. Searching the whole stream answered the same question
-    only while the note was the only thing in it: `run_tier` and
-    `run_selection` also print a start marker naming every member they run, so
-    a member that RAN appears in stderr too.
+    Read the note, not all of stderr: `run_tier` and `run_selection` also print
+    a start marker that names every member they run.
     """
     lines = err.split("\n")
     start = next(i for i, line in enumerate(lines) if "did not run" in line)

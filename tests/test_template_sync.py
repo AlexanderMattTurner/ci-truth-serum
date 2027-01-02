@@ -1,8 +1,7 @@
 """Tests for .github/scripts/template-sync.sh.
 
-Each test stands up a tiny in-memory "template" git repo plus a "child" git
-repo, runs the sync script with controlled inputs, and asserts on the
-resulting file contents + GITHUB_OUTPUT entries.
+Each test builds a small "template" git repo and a "child" git repo, runs the script, and
+asserts on the file contents and the GITHUB_OUTPUT entries.
 """
 
 import os
@@ -46,9 +45,8 @@ def parse_outputs(github_output: Path) -> dict[str, str]:
 
 @pytest.fixture
 def workdir(tmp_path: Path) -> Path:
-    """Sandbox with a child repo and a sibling template repo. Tests access
-    them as `workdir / "child"` and `workdir / "template"`; run_sync() copies
-    the template into `child/_template` so the script's relative paths line up."""
+    """A child repo and a sibling template repo. run_sync() copies the template into
+    `child/_template`, where the script's relative paths expect it."""
     init_test_repo(tmp_path / "child")
     init_test_repo(tmp_path / "template")
     return tmp_path
@@ -137,16 +135,13 @@ def test_3way_merge_outcomes(
     else:
         assert "<<<<<<<" in body and ">>>>>>>" in body
         assert "config/a.txt" in outputs["conflict_files"]
-        # The markers on the branch are the record; the retired sidecar is gone.
         assert not (child / ".template-sync-conflicts").exists()
 
 
 def test_clean_3way_merge_records_auto_merged(workdir: Path) -> None:
-    """Case 6a: base/local/template each change a DIFFERENT non-adjacent line, so
-    `git merge-file` produces a clean 3-way merge (no conflict markers). This is
-    the only path that appends to AUTO_MERGED_FILES, so it must surface both the
-    merged content and the `auto_merged_files` output — untested by the
-    `auto-merge` parametrize case above, which hits Case 5 (adopt template)."""
+    """Case 6a: each side changes a DIFFERENT non-adjacent line, so `git merge-file` merges
+    with no conflict markers. Only this path appends to AUTO_MERGED_FILES. The
+    `auto-merge` case above hits Case 5 (adopt template)."""
     child = workdir / "child"
     template = workdir / "template"
 
@@ -167,7 +162,6 @@ def test_clean_3way_merge_records_auto_merged(workdir: Path) -> None:
 
     outputs = parse_outputs(output_file)
     assert outputs["has_conflicts"] == "false"
-    # Both sides' non-adjacent edits survive the merge.
     assert (child / "config" / "a.txt").read_text(encoding="utf-8") == (
         "LOCAL-alpha\nbeta\ngamma\ndelta\nTEMPLATE-epsilon\n"
     )
@@ -198,8 +192,8 @@ def test_no_changes_when_files_identical(workdir: Path) -> None:
     write(template / "config" / "a.txt", "same\n")
     sha = commit_all(template)
     write(child / "config" / "a.txt", "same\n")
-    # The sync script writes the SHA with a trailing newline; match it here so
-    # rewriting the file doesn't itself count as a change.
+    # The script writes the SHA with a trailing newline, so match it here. Otherwise the
+    # rewrite itself counts as a change.
     (child / ".template-version").write_text(f"{sha}\n", encoding="utf-8")
     commit_all(child)
 
@@ -249,10 +243,8 @@ def test_no_base_conflict_when_local_differs_without_prev_sha(workdir: Path) -> 
     outputs = parse_outputs(output_file)
     assert outputs["has_conflicts"] == "true"
     assert "config/a.txt" in outputs["conflict_files"]
-    # The script keeps both versions as conflict markers, so the template can
-    # never silently replace the local file, and emits a diff in
-    # conflict_report for human review — the report content is load-bearing
-    # for the downstream PR template.
+    # The script keeps both versions, so the template never silently replaces the local
+    # file. The downstream PR template needs the diff in conflict_report.
     assert (child / "config" / "a.txt").read_text(encoding="utf-8") == (
         "<<<<<<< local\nlocal version\n||||||| base\n"
         "=======\ntemplate version\n>>>>>>> template\n"
@@ -262,11 +254,10 @@ def test_no_base_conflict_when_local_differs_without_prev_sha(workdir: Path) -> 
 
 
 def test_conflict_report_is_capped_for_many_no_base_files(workdir: Path) -> None:
-    """Many no-merge-base files must not produce an unbounded PR body. The report
-    becomes the create-pull-request body (passed through the environment); an
-    oversized body aborts PR creation with E2BIG ("Argument list too long"). The
-    report is capped, and the uncapped conflict_files output plus the markers
-    in each file keep every conflicted path, so nothing load-bearing is lost."""
+    """The report becomes the pull request body, which passes through the environment. An
+    oversized body aborts PR creation with E2BIG ("Argument list too long").
+
+    The uncapped conflict_files output still lists every conflicted path."""
     child = workdir / "child"
     template = workdir / "template"
     big_local = "".join(f"local line {i}\n" for i in range(700))
@@ -283,12 +274,10 @@ def test_conflict_report_is_capped_for_many_no_base_files(workdir: Path) -> None
     outputs = parse_outputs(output_file)
     assert outputs["has_conflicts"] == "true"
     report = outputs["conflict_report"]
-    # Capped well under the exec arg/env limit (60 KB budget + a short note).
-    # Uncapped this would be ~120 KB (12 files x head -500 of the per-file diff).
+    # A 60 KB budget plus a short note. Uncapped, this report would be ~120 KB.
     assert len(report.encode()) <= 62000, len(report.encode())
     assert "truncated" in report
     assert "markers on the `template-sync` branch" in report
-    # The complete conflicted-file list is preserved out-of-band, uncapped.
     listed = outputs["conflict_files"].split()
     assert sorted(listed) == sorted(f"config/f{n}.txt" for n in range(12))
     for n in range(12):
@@ -384,8 +373,7 @@ def test_per_file_exclude_suppresses_deletion_report(workdir: Path) -> None:
 
 
 def test_writes_template_version_with_trailing_newline(workdir: Path) -> None:
-    """The .template-version file MUST end with a trailing newline; the
-    `test_no_changes_when_files_identical` invariant depends on it."""
+    """`test_no_changes_when_files_identical` depends on the trailing newline."""
     child = workdir / "child"
     template = workdir / "template"
     write(template / "config" / "a.txt", "x\n")
@@ -423,18 +411,11 @@ def test_fails_loudly_without_github_output(workdir: Path) -> None:
 
 
 def test_survives_self_overwrite_with_longer_file(workdir: Path) -> None:
-    """The script lives under a synced path, so a sync overwrites its own file
-    mid-run. When the replacement is LONGER than the running file, a bash that
-    keeps reading the on-disk script resumes at a stale byte offset and dies
-    with "unexpected EOF". The script must re-exec from an immutable copy so
-    self-overwrite (even with a longer, deliberately broken tail) is harmless.
+    """A sync can overwrite the script that runs it. When the replacement is LONGER, bash
+    resumes at a stale byte offset and dies with "unexpected EOF", so the script must
+    re-exec from an immutable copy.
 
-    Runs the CHILD's own committed copy (relative path), not the repo SCRIPT,
-    because only overwriting the file bash is executing triggers the bug. CI runs
-    the template's copy, but the script still ships under a synced path, so a
-    consumer that runs its own copy by hand hits this. Removing the re-exec guard
-    flips this test red.
-    """
+    The test runs the CHILD's own copy, because only that overwrite triggers the bug."""
     child = workdir / "child"
     template = workdir / "template"
     script_rel = ".github/scripts/template-sync.sh"
@@ -447,9 +428,8 @@ def test_survives_self_overwrite_with_longer_file(workdir: Path) -> None:
     (child / ".template-version").write_text(prev_sha, encoding="utf-8")
     commit_all(child)
 
-    # Template advances to an identical prefix + a longer, broken tail. Because
-    # the prefix is byte-identical, an unguarded bash resuming past `main "$@"`
-    # lands exactly on the broken tail and crashes.
+    # An identical prefix plus a longer, broken tail. An unguarded bash that resumes past
+    # `main "$@"` lands exactly on that tail.
     broken_tail = '\n# padding past original EOF\necho "unterminated quote\n'
     write(template / script_rel, script_bytes + broken_tail)
     commit_all(template)
@@ -473,5 +453,4 @@ def test_survives_self_overwrite_with_longer_file(workdir: Path) -> None:
         ["bash", script_rel], cwd=child, env=env, capture_output=True, text=True
     )
     assert result.returncode == 0, result.stderr
-    # The child's on-disk copy was overwritten with the longer template version.
     assert (child / script_rel).read_text(encoding="utf-8").endswith(broken_tail)

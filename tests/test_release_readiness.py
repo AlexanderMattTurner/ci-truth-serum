@@ -1,21 +1,16 @@
 """Behavior tests for .github/scripts/release-readiness.sh.
 
-The script cuts a release by pushing the release commit straight to the branch it
-checked out. Two properties hold that path honest, and both are asserted here from
-observable behavior: the process exit code, stdout and stderr, the
-GITHUB_STEP_SUMMARY file, the argv the stubbed `gh` recorded, and the state of a
-REAL bare git repository the script pushes to.
+The script cuts a release by pushing the release commit straight to the branch it checked
+out.
 
-1. A model verdict is required. Every rung of the credential ladder in
-   bin/lib/release-model-call.bash can be missing or rejected. The run then cuts
-   nothing and fails, because nobody reviews this cut before it ships.
-2. A push the branch rules refuse is a configuration error. The script says which
-   credential needs which grant, and it does not retry the identical refusal.
+1. A model verdict is required, because nobody reviews the cut before it ships. When every
+   rung of the credential ladder in bin/lib/release-model-call.bash is missing or
+   rejected, the run cuts nothing and fails.
+2. A push the branch rules refuse is a configuration error. The script names the missing
+   grant and does not retry.
 
-`curl` is stubbed because the Anthropic API is paid. `gh` is stubbed because the
-GitHub API needs a credential. Git is real: origin is a bare repository in the
-test's own tmp_path, so every claim about what the release pushed is read back
-from it.
+`curl` and `gh` are stubs. Git is real: origin is a bare repository in tmp_path, and the
+tests read each claim about the push back from it.
 """
 
 import os
@@ -56,8 +51,7 @@ CHANGELOG = """# Changelog
 - Initial release.
 """
 
-# A well-formed Anthropic tool_use response: exactly the shape release-readiness.sh
-# digs `should_release` / `recommended_bump` / `rationale` out of.
+# A well-formed Anthropic tool_use response, the shape release-readiness.sh reads.
 MODEL_RATIONALE = "Six user-facing fixes have piled up since the last tag."
 
 
@@ -90,10 +84,9 @@ def _write_stub(path: Path, body: str) -> None:
 
 
 def _install_gh_stub(bin_dir: Path, gh_log: Path, open_release_pr: str = "") -> None:
-    """A `gh` that records every invocation's argv (NUL-delimited, invocations
-    separated by \\x01) and answers the two calls the release path makes: the
-    `release` label create, and the concurrent-release probe. OPEN_RELEASE_PR is
-    what `gh pr list` prints, so "" means no release PR is open."""
+    """A `gh` that records every argv (NUL-delimited, invocations separated by \\x01).
+
+    OPEN_RELEASE_PR is what `gh pr list` prints, so "" means no release PR is open."""
     _write_stub(
         bin_dir / "gh",
         f'printf "%s\\0" "$@" >> "{gh_log}"\n'
@@ -106,8 +99,8 @@ def _install_gh_stub(bin_dir: Path, gh_log: Path, open_release_pr: str = "") -> 
 
 
 def _install_curl_stub(bin_dir: Path, status: str, body: str) -> None:
-    """A `curl` honouring `-o <file>` (where the response body lands) and printing
-    the HTTP status on stdout — exactly what `-w "%{http_code}"` yields."""
+    """A `curl` that writes the body to `-o <file>` and prints the HTTP status, as
+    `-w "%{http_code}"` does."""
     body_file = bin_dir / "curl_body.json"
     body_file.write_text(body, encoding="utf-8")
     _write_stub(
@@ -136,9 +129,8 @@ def _git(repo: Path, *args: str) -> str:
 def _make_repo(
     tmp_path: Path, fragments: dict[str, str], open_release_pr: str = ""
 ) -> tuple[Path, Path, Path, Path]:
-    """A sandbox repo carrying real copies of the script under test and everything
-    it sources/executes, plus a real bare origin the seed commit is pushed to.
-    Returns (repo, origin, gh_log, bin_dir)."""
+    """A sandbox repo with real copies of the script and everything it sources, plus a
+    real bare origin that holds the seed commit. Returns (repo, origin, gh_log, bin_dir)."""
     repo = tmp_path / "repo"
     init_test_repo(repo)
 
@@ -162,8 +154,7 @@ def _make_repo(
     shutil.copy2(REPO_ROOT / "scripts" / "assemble-changelog.mjs", repo / "scripts")
     shutil.copy2(REPO_ROOT / "scripts" / "pin-readme-rev.mjs", repo / "scripts")
 
-    # A README with a consumer `rev:` pin, so the release path's pin step runs
-    # for real here rather than taking its missing-file exit.
+    # A consumer `rev:` pin, so the pin step runs for real and not its missing-file exit.
     (repo / "README.md").write_text(
         "# x\n\n```yaml\n- repo: x\n  rev: v1.0.0\n```\n", encoding="utf-8"
     )
@@ -197,12 +188,9 @@ def _run(
     ref_name: str = "",
 ) -> subprocess.CompletedProcess:
     env = git_env()
-    # git_env() carries the whole process environment, and a GitHub runner always
-    # sets these two. release-readiness.sh reads GITHUB_REF_NAME to pick the branch
-    # it pushes the release to, so the runner's own ref decides where the release
-    # lands: `main` on a push to main, which happens to match this sandbox repo's
-    # branch, and `<n>/merge` on a pull request, which does not. The release then
-    # goes to a ref no assertion reads. Drop both before the explicit values below.
+    # git_env() carries the whole environment, and a GitHub runner sets GITHUB_REF_NAME.
+    # The script pushes the release to that ref, which is `<n>/merge` on a pull request,
+    # so drop the runner's own value before the explicit ones below.
     for var in (*CREDENTIAL_VARS, "GITHUB_REF_NAME", "GITHUB_TOKEN"):
         env.pop(var, None)
     if ref_name:
@@ -215,7 +203,7 @@ def _run(
     env["ANTHROPIC_MAX_ATTEMPTS"] = "1"
     env["ANTHROPIC_RETRY_DELAY"] = "0"
     env["RELEASE_PUSH_RETRY_DELAY"] = "0"
-    # Never a real endpoint even if the stub were somehow bypassed.
+    # Not a real endpoint, in case something bypasses the stub.
     env["ANTHROPIC_API_URL"] = "https://api.invalid/v1/messages"
     return subprocess.run(
         ["bash", ".github/scripts/release-readiness.sh"],
@@ -259,10 +247,8 @@ WITH_ADDED = {"1.fixed.md": "- Fixed a crash.\n", "3.added.md": "- Added a flag.
 def test_a_model_verdict_cuts_the_release_onto_the_checked_out_branch(
     tmp_path: Path,
 ) -> None:
-    """The whole release path, driven for real against a bare origin. The commit
-    the run pushes carries the bumped version, the rolled CHANGELOG, the deleted
-    fragments and the pinned README — and it lands on the branch the run checked
-    out, with no branch and no pull request in between."""
+    """The pushed commit carries the bumped version, the rolled CHANGELOG, the deleted
+    fragments and the pinned README, and lands on the branch the run checked out."""
     repo, origin, gh_log, bin_dir = _make_repo(tmp_path, FIXED_ONLY)
     _install_curl_stub(bin_dir, "200", HEALTHY_BODY)
     summary = tmp_path / "summary.md"
@@ -282,7 +268,7 @@ def test_a_model_verdict_cuts_the_release_onto_the_checked_out_branch(
         p for p in _origin_paths(origin, branch) if p.startswith("changelog.d/")
     ] == []
 
-    # No release branch, and no pull request: the commit IS the release.
+    # No release branch and no pull request.
     assert _git(repo, "branch", "--list", "auto-release/v1.0.1") == ""
     assert [
         argv for argv in _gh_invocations(gh_log) if argv[:2] == ["pr", "create"]
@@ -296,10 +282,8 @@ def test_a_model_verdict_cuts_the_release_onto_the_checked_out_branch(
 def test_a_detached_checkout_pushes_to_the_branch_actions_names(
     tmp_path: Path,
 ) -> None:
-    """actions/checkout can leave the runner on a detached HEAD, where
-    `git rev-parse --abbrev-ref HEAD` answers the literal "HEAD" and the push
-    would name the bogus ref HEAD:HEAD. GITHUB_REF_NAME carries the real branch,
-    so the release still lands on it."""
+    """On a detached HEAD, `git rev-parse --abbrev-ref HEAD` answers the literal "HEAD".
+    GITHUB_REF_NAME carries the real branch, so the release still lands on it."""
     repo, origin, _, bin_dir = _make_repo(tmp_path, FIXED_ONLY)
     _install_curl_stub(bin_dir, "200", HEALTHY_BODY)
     summary = tmp_path / "summary.md"
@@ -344,8 +328,7 @@ def test_the_cut_version_follows_the_models_bump(
 
 
 def test_a_no_release_verdict_pushes_nothing(tmp_path: Path) -> None:
-    """Non-vacuity for every test above: the same healthy path with
-    `should_release=false` leaves origin exactly where the seed commit left it."""
+    """Non-vacuity: `should_release=false` leaves origin at the seed commit."""
     repo, origin, _, bin_dir = _make_repo(tmp_path, FIXED_ONLY)
     _install_curl_stub(bin_dir, "200", NO_RELEASE_BODY)
     summary = tmp_path / "summary.md"
@@ -358,8 +341,8 @@ def test_a_no_release_verdict_pushes_nothing(tmp_path: Path) -> None:
 
 
 def test_total_credential_outage_cuts_no_release(tmp_path: Path) -> None:
-    """With NO credential set at all, nothing judged the release. The run pushes
-    nothing and fails, so the workflow's failure step opens the tracking issue."""
+    """With NO credential, the run fails, so the workflow's failure step opens the
+    tracking issue."""
     repo, origin, gh_log, bin_dir = _make_repo(tmp_path, FIXED_ONLY)
     _install_curl_stub(bin_dir, "401", REJECTED_BODY)  # never reached: no rung is set
     summary = tmp_path / "summary.md"
@@ -381,8 +364,8 @@ def test_total_credential_outage_cuts_no_release(tmp_path: Path) -> None:
 def test_every_rung_rejected_cuts_no_release_and_names_each_credential(
     tmp_path: Path,
 ) -> None:
-    """All five rungs configured, every one 401'd. Nothing is pushed, and the log
-    accounts for each rejected rung BY VARIABLE NAME (never by value)."""
+    """Nothing is pushed, and the log names each rejected rung BY VARIABLE NAME, never by
+    value."""
     repo, origin, _, bin_dir = _make_repo(tmp_path, FIXED_ONLY)
     _install_curl_stub(bin_dir, "401", REJECTED_BODY)
     summary = tmp_path / "summary.md"
@@ -398,7 +381,7 @@ def test_every_rung_rejected_cuts_no_release_and_names_each_credential(
     assert NO_VERDICT_ERROR in result.stdout, result.stdout
     for var in CREDENTIAL_VARS:
         assert f"Credential {var} rejected (HTTP 401)" in result.stderr, result.stderr
-        # The API's own message is quoted so an exhausted cap reads as one.
+        # The API's own message is quoted, so an exhausted cap reads as one.
         assert f"dummy-{var.lower()}" not in result.stderr, "credential value leaked"
     assert "invalid x-api-key" in result.stderr, result.stderr
     assert "5 configured credential rungs was rejected" in result.stderr, result.stderr
@@ -406,9 +389,8 @@ def test_every_rung_rejected_cuts_no_release_and_names_each_credential(
 
 
 def test_an_open_release_pr_stands_the_run_down(tmp_path: Path) -> None:
-    """A maintainer's release PR (release-prep.yaml) carries its own bump on a
-    branch this run cannot see, so the fragments still read as pending here.
-    Cutting now would be a second, colliding release."""
+    """A maintainer's release PR carries its own bump on a branch this run cannot see, so
+    a cut now would be a second, colliding release."""
     repo, origin, _, bin_dir = _make_repo(tmp_path, FIXED_ONLY, open_release_pr="42")
     _install_curl_stub(bin_dir, "200", HEALTHY_BODY)
     summary = tmp_path / "summary.md"
@@ -421,9 +403,8 @@ def test_an_open_release_pr_stands_the_run_down(tmp_path: Path) -> None:
 
 
 def test_a_refused_push_names_the_credential_and_stops(tmp_path: Path) -> None:
-    """The branch rules on the default branch refuse a direct push. Every later
-    attempt gets the same answer, so the script reports which grant is missing and
-    stops. A real pre-receive hook on the bare origin produces the refusal."""
+    """Every later attempt gets the same answer, so the script names the missing grant and
+    stops. A real pre-receive hook on the bare origin gives the refusal."""
     repo, origin, _, bin_dir = _make_repo(tmp_path, FIXED_ONLY)
     _install_curl_stub(bin_dir, "200", HEALTHY_BODY)
     hook = origin / "hooks" / "pre-receive"
@@ -446,16 +427,14 @@ def test_a_refused_push_names_the_credential_and_stops(tmp_path: Path) -> None:
 
 
 def test_a_commit_that_landed_first_is_rebased_onto_and_pushed(tmp_path: Path) -> None:
-    """Someone pushes to the branch between this run's checkout and its push. The
-    first push is a non-fast-forward. The script rebases the release commit onto
-    the new tip and pushes it, so both commits survive."""
+    """The first push is a non-fast-forward. The script rebases the release commit onto the
+    new tip and pushes it, so both commits survive."""
     repo, origin, _, bin_dir = _make_repo(tmp_path, FIXED_ONLY)
     _install_curl_stub(bin_dir, "200", HEALTHY_BODY)
     summary = tmp_path / "summary.md"
     branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
 
-    # A second clone lands a commit on origin first, touching a file the release
-    # commit does not, so the rebase applies cleanly.
+    # This commit touches another file, so the rebase applies cleanly.
     other = tmp_path / "other"
     subprocess.run(
         ["git", "clone", "-q", "-b", branch, str(origin), str(other)],

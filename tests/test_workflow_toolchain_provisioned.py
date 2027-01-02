@@ -1,16 +1,9 @@
-"""Every workflow job that reaches `uv` must also provision `uv`.
+"""Every workflow job that reaches `uv` must also install `uv`, before the step that
+reaches it.
 
-`release-canary` and `startup-failure-scan` both call a `uv run` console script
-through a wrapper in `.github/scripts/`. Neither job passed `setup-python: true`
-to the shared `setup-base-env` action, so the action's uv steps were skipped and
-both scripts died with `uv: command not found` — on every scheduled fire, for
-weeks. Their own wiring suites did not see it: each drives the wrapper against a
-STUBBED `uv` on PATH, which is a dependency more permissive than the real runner.
-
-This test closes that gap from the other side. It reads the real workflow tree,
-follows each `run:` body into the scripts it invokes, and asserts that a job that
-can reach the `uv` command installs it BEFORE the step that reaches it. Order is
-part of the rule: an install below the use leaves the same dead step.
+The wiring suites drive each wrapper against a STUBBED `uv`, so they cannot see a missing
+install. This test reads the real workflow tree and follows each `run:` body into the
+scripts it invokes.
 """
 
 import re
@@ -26,27 +19,24 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 SCRIPTS = REPO_ROOT / ".github" / "scripts"
 TOOL = "uv"
 SETUP_ACTION = "./.github/actions/setup-base-env"
-# The repo's own pinned-and-verified uv installer, and the upstream action it
-# wraps (which `setup-base-env` still uses behind `setup-python`).
+# The repo's own pinned uv installer, and the upstream action, which `setup-base-env` uses
+# behind `setup-python`.
 LOCAL_UV_ACTION = "./.github/actions/setup-uv"
 SETUP_UV_ACTION = "astral-sh/setup-uv"
-# A `bash .github/scripts/x.sh` (or a bare path) inside a run: body or another
-# script. Matching the PATH, not a command boundary, is deliberate: this only
-# decides which file to read next, and reading one file too many is harmless.
+# A script path inside a run: body or another script. A false match only reads one file too
+# many, which is harmless.
 SCRIPT_REF = re.compile(r"\.github/scripts/[\w./-]+")
 
 
 def _runs_tool(text: str) -> bool:
     """True when TEXT executes TOOL as a command word.
 
-    Asks the bash grammar rather than scanning the text: `uv` inside a message a
-    command prints, or inside a comment, is not an invocation.
-    """
+    The bash grammar tells an invocation from a `uv` in a message or a comment."""
     try:
         root = bash_ast.parse(text)
     except (bash_ast.UnparseableShellError, bash_ast.PathologicalInputError):
-        # A `run:` body can hold `${{ }}` templating that is not valid bash. Fall
-        # back to the text, which over-reports rather than under-reports.
+        # `${{ }}` templating may not be valid bash. The text match over-reports, which is
+        # the safe direction.
         return re.search(rf"(?<![-\w]){re.escape(TOOL)}\s", text) is not None
     return any(
         bash_ast.command_name(node) == TOOL
@@ -74,12 +64,8 @@ def _scripts_reaching_tool() -> set[str]:
 
 
 def _provisions_tool(job: dict, before: int) -> bool:
-    """True when JOB installs TOOL before step index BEFORE.
-
-    Through the shared action or setup-uv directly. The index matters: a step
-    that installs the tool below the step that runs it leaves that step dying
-    with `command not found`, which is the defect this suite exists to catch.
-    """
+    """True when JOB installs TOOL before step index BEFORE, through the shared action or
+    setup-uv directly."""
     for index, step in enumerate(job.get("steps") or []):
         if index >= before:
             return False
@@ -89,10 +75,8 @@ def _provisions_tool(job: dict, before: int) -> bool:
         if uses == LOCAL_UV_ACTION or uses.startswith(SETUP_UV_ACTION):
             return True
         if uses == SETUP_ACTION:
-            # `false` is the action's default, so an absent input does not provision.
-            # Any other value (including a `${{ }}` expression) is credited: this
-            # test cannot evaluate an expression, and the workflows that use one
-            # gate it on a file whose absence also removes the need.
+            # An absent input is `false`, the action's default. Any other value counts,
+            # because this test cannot evaluate a `${{ }}` expression.
             if str((step.get("with") or {}).get("setup-python", "false")) != "false":
                 return True
     return False
@@ -125,7 +109,7 @@ def _jobs_reaching_tool() -> list[tuple[str, str, int]]:
 
 
 def test_some_job_reaches_the_tool() -> None:
-    """Non-vacuity: the assertion below is worthless if nothing matches."""
+    """Non-vacuity: some job must match."""
     assert _jobs_reaching_tool(), (
         f"no workflow job reaches `{TOOL}` — the reachability walk found nothing, "
         "so the provisioning assertion cannot fail"
@@ -138,8 +122,7 @@ def test_a_wrapper_script_is_reached_through_its_caller() -> None:
 
 
 def test_an_install_below_the_use_does_not_count() -> None:
-    """Non-vacuity for the ordering rule, on a job whose steps are in the wrong
-    order. Without the index the same job passes."""
+    """Non-vacuity for the ordering rule: without the index, this job would pass."""
     job = {
         "steps": [
             {"run": "bash .github/scripts/startup-failure-scan.sh"},

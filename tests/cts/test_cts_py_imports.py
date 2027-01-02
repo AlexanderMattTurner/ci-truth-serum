@@ -1,14 +1,9 @@
-"""Example-based tests for ci_truth_serum/_cts_py_imports.py.
+"""Example-based tests for ci_truth_serum/_cts_py_imports.py, which walks the local
+imports of a Python entry point as the plain interpreter does.
 
-That module walks the local imports of a Python entry point, in the same way as
-the plain interpreter. The tests pin the two contracts that
-`check_sparse_checkout_closure` uses:
-
-- The walk finds a script that the entry point can reach only through its own
+- The walk finds a script that is reachable only through the entry point's own
   `sys.path` insert.
-- A name that is not a local file never gives a false result. A stdlib name is
-  never in the unresolved set, and a third-party name is never a resolved local
-  file.
+- A stdlib name is never unresolved, and a third-party name is never a local file.
 """
 
 from pathlib import Path
@@ -36,15 +31,12 @@ def write(root: Path, rel: str, body: str) -> Path:
         (["/usr/bin/python3.12", "script.py"], ["script.py"]),
         # An option before the script does not end the search for one.
         (["python3", "-I", "script.py"], ["script.py"]),
-        # `-m` names a MODULE to run; the `.py` after it is that module's own
-        # argument, not a file the interpreter imports.
+        # `-m` names a MODULE; the `.py` after it is that module's own argument.
         (["python3", "-m", "pytest", "tests/x.py"], []),
         # `-c` runs the string after it; a later `.py` is only `sys.argv`.
         (["python3", "-c", "print(1)", "helper.py"], []),
-        # A word an expansion decided reads as None and ends the search — a
-        # candidate this cannot read must not be guessed at.
+        # A word that an expansion decides reads as None and ends the search.
         (["python3", None, "script.py"], []),
-        # No interpreter word at all.
         (["bash", "script.py"], []),
     ],
 )
@@ -92,9 +84,8 @@ def test_a_relative_import_resolves_the_sibling_it_names(tmp_path: Path) -> None
 def test_from_a_package_import_walks_every_file_the_package_holds(
     tmp_path: Path,
 ) -> None:
-    """`from mypkg import thing` at module level (level 0) names only the
-    MODULE `mypkg`, never the imported attribute `thing` — `thing` is not a
-    submodule, so treating it as one would demand a file that does not exist."""
+    """`from mypkg import thing` names only the MODULE `mypkg`. `thing` is an attribute,
+    so the walk must not demand a file for it."""
     entry = write(tmp_path, "entry.py", "from mypkg import thing\n")
     init = write(tmp_path, "mypkg/__init__.py", "")
     sub = write(tmp_path, "mypkg/sub.py", "y = 2\n")
@@ -106,9 +97,8 @@ def test_from_a_package_import_walks_every_file_the_package_holds(
 def test_an_import_reached_only_through_a_sys_path_insert_is_still_found(
     tmp_path: Path,
 ) -> None:
-    """A script that puts a directory OUTSIDE its own tree on `sys.path` (the
-    plain-interpreter idiom `sys.path.insert(0, str(Path(__file__).resolve()
-    .parent.parent / "libs"))`) must still have that directory searched."""
+    """`sys.path.insert(0, …)` can name a directory OUTSIDE the script's own tree, and
+    the walk must still search it."""
     entry = write(
         tmp_path,
         "app/entry.py",
@@ -125,8 +115,7 @@ def test_an_import_reached_only_through_a_sys_path_insert_is_still_found(
 
 
 def test_an_os_path_join_dirname_insert_is_folded_too(tmp_path: Path) -> None:
-    """The `os.path` idiom for the same insert, exercised separately from the
-    `pathlib` one above so a mutant that breaks only one fold path is caught."""
+    """The `os.path` form of the same insert takes a separate fold path."""
     entry = write(
         tmp_path,
         "entry.py",
@@ -142,8 +131,7 @@ def test_an_os_path_join_dirname_insert_is_folded_too(tmp_path: Path) -> None:
 
 
 def test_a_parents_index_insert_is_folded(tmp_path: Path) -> None:
-    """`Path(__file__).resolve().parents[N]` is a distinct fold from a run of
-    `.parent`, and must not raise when N is out of range for a shallow tree."""
+    """`.parents[N]` is a separate fold, and must not raise when N is out of range."""
     entry = write(
         tmp_path,
         "a/b/entry.py",
@@ -175,16 +163,14 @@ def test_an_entrypoint_with_no_imports_visits_only_itself(tmp_path: Path) -> Non
 
 # ── walk_imports: unreadable / unparseable input ──────────────────────────
 def test_a_missing_entrypoint_is_silently_skipped(tmp_path: Path) -> None:
-    """A root that names no real file is not an error — `check_sparse_checkout_
-    closure` may pass a candidate entry point that does not exist on disk."""
+    """`check_sparse_checkout_closure` may pass an entry point that is not on disk."""
     unresolved, visited = py_imports.walk_imports([tmp_path / "missing.py"])
     assert unresolved == set()
     assert visited == set()
 
 
 def test_an_unparseable_entrypoint_raises(tmp_path: Path) -> None:
-    """Nothing here catches a syntax error — the repo's fail-loud convention —
-    so a half-written file surfaces as a crash, never as a silent empty walk."""
+    """A half-written file crashes the walk; it never gives a silent empty one."""
     entry = write(tmp_path, "entry.py", "def broken(:\n")
     with pytest.raises(SyntaxError):
         py_imports.walk_imports([entry])

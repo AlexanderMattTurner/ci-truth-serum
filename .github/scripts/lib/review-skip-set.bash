@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Contract: sourced into set -euo pipefail callers; never re-set shell options.
+# Contract: sourced into set -euo pipefail callers; never set shell options.
 #
 # PROBLEM CLASS — a gate waits forever for a review of a skipped PR.
 # This is the one skip set. review-findings-gate.yaml repeats it: a `with:` cannot read a file.
@@ -7,8 +7,7 @@
 # shellcheck source=.github/scripts/lib-ci-retry.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib-ci-retry.sh"
 
-# A `!` or `(scope)` keeps the type. agent-review's gate reads both exports by name:
-# a rename breaks that repo silently.
+# A `!` or `(scope)` keeps the type. agent-review reads both exports by name.
 # shellcheck disable=SC2089  # a JSON string for jq, never split into shell words
 REVIEW_SKIP_TYPES='["chore", "style", "release"]'
 REVIEW_SKIP_BOT_AUTHORS=true

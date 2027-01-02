@@ -1,18 +1,10 @@
-"""Property/fuzz tests for the workflow lints whose public entrypoint is
-``check_file(path)`` -- they read a file, ``yaml.safe_load`` it, and walk the
-document. The crash-resistance contract is identical to the line detectors: a
-malformed, adversarial, or simply non-workflow YAML file must yield findings or
-nothing, never an unhandled exception.
+"""Property/fuzz tests for the workflow lints whose entrypoint is ``check_file(path)``.
 
-These checks anchor discovery at ``REPO_ROOT`` / ``WORKFLOWS_DIR`` module
-constants (set to ``Path.cwd()`` at import). We monkeypatch them per example so a
-generated file lives under the module's idea of the repo root, then call
-``check_file`` directly -- the same surface ``main()`` drives.
+Any YAML file, malformed or not a workflow, must yield findings or nothing, never an
+unhandled exception.
 
-The last section drops below ``check_file`` to drive ``check_untrusted_exec``'s
-own shell parser and document walker directly: a finding there needs three
-conjuncts to line up at once, so a file-level strategy alone leaves those layers
-barely touched.
+The checks anchor discovery at the ``REPO_ROOT`` / ``WORKFLOWS_DIR`` constants, so each
+example monkeypatches them and then calls ``check_file``.
 """
 
 import subprocess
@@ -72,9 +64,8 @@ unreferenced_local_uses = load_hook(
     "check_unreferenced_local_uses.py", "fuzz_unreferenced_local_uses"
 )
 
-# Each returns a finding shape; the contract under fuzz is only "no crash, and a
-# well-typed result". `expects_list` distinguishes the list-returning checks from
-# the single-optional-tuple ones.
+# `expects_list` separates the checks that return a list from those that return one
+# optional tuple.
 WORKFLOW_CHECKS = [
     ("check_always_reporter", always_reporter.check_file, False),
     ("check_required_reporter", required_reporter.check_file, True),
@@ -154,9 +145,8 @@ _WORKFLOW_FRAGMENTS = [
         "        with:\n          claude_args: --model x\n"
     ),
     "jobs:\n  claude:\n    steps:\n      - uses: anthropics/claude-code-action@v1\n",
-    # Externalized-marker paths: a script invocation and a local composite ref.
-    # The referenced files don't exist under the fuzz root, so resolution reads
-    # empty text and the job stays clean — exercising the traversal, not a finding.
+    # Externalized-marker paths. The referenced files do not exist under the fuzz root,
+    # so the job stays clean and the example only exercises the traversal.
     "jobs:\n  fix:\n    steps:\n      - run: bash .github/scripts/autofix.sh\n",
     "jobs:\n  fix:\n    steps:\n      - uses: ./.github/actions/fixup\n",
     # Path-gate shapes: a decide job with filters, and a gated consumer.
@@ -169,10 +159,7 @@ _WORKFLOW_FRAGMENTS = [
         "    if: needs.decide.outputs.run == 'true'\n"
         "    steps:\n      - run: bash .github/scripts/x.sh\n"
     ),
-    # job-timeout shapes: a job missing timeout-minutes, one that sets it, and a
-    # reusable-call job (exempt).
-    # workflow_call input shapes: a plain input, one carrying the opt-out on its
-    # key line, and one with no block under it (check_unused_reusable_input).
+    # workflow_call input shapes (check_unused_reusable_input), then job-timeout shapes.
     "on:\n  workflow_call:\n    inputs:\n      alpha:\n        type: string\n",
     (
         "on:\n  workflow_call:\n    inputs:\n"
@@ -191,9 +178,8 @@ _WORKFLOW_FRAGMENTS = [
     ),
     "on:\n  pull_request_target:\n",
     "# trusted-base-ok: base-trusted only\n",
-    # untrusted-exec shapes: each of the three execution forms sitting next to a
-    # PR-head checkout with a live secret, the conditionally-trusted workflow_run
-    # head, the job-scoped opt-out, and step lists that are not lists of mappings.
+    # untrusted-exec shapes: execution forms beside a PR-head checkout with a live
+    # secret, a workflow_run head, the opt-out, and malformed step lists.
     (
         "jobs:\n  exec:\n    steps:\n      - uses: actions/checkout@v4\n"
         "        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n"
@@ -240,9 +226,7 @@ _WORKFLOW_FRAGMENTS = [
     ),
     "jobs:\n  m:\n    steps:\n      - run: claude --disallowedTools Read\n",
     "jobs:\n  m:\n    steps:\n      - with:\n          allowed_tools: Glob(./**)\n",
-    # failure-only-diagnostics shapes: the flagged upload, the two conditions
-    # that name cancellation, a per-step opt-out, a job-level gate, and a
-    # diagnostics script reached through an interpreter.
+    # failure-only-diagnostics shapes.
     (
         "jobs:\n  t:\n    steps:\n      - name: Upload the report\n"
         "        if: failure()\n        uses: actions/upload-artifact@v4\n"
@@ -285,8 +269,6 @@ def workflow_text(draw: st.DrawFn) -> str:
 
 
 def _assert_lineno_in_range(line: object, n_lines: int) -> None:
-    # A reported line number must point at a real line of the file it was read
-    # from (1-based, within bounds) -- mirrors test_fuzz_parsers._assert_valid_linenos.
     if line is None:
         return
     assert isinstance(line, int)
@@ -317,11 +299,8 @@ def _result_well_typed(result: object, expects_list: bool, n_lines: int) -> None
 def test_workflow_check_files_never_crash(
     text: str, tmp_path_factory, monkeypatch
 ) -> None:
-    # safe_load may itself raise on malformed YAML; the checks that DON'T guard
-    # that (they call path.read_text()+safe_load inline) legitimately propagate a
-    # YAMLError -- mirror main()'s behavior by only feeding parseable docs to
-    # those, while still hammering the traversal. A YAMLError here is the parser's,
-    # not the lint's, so it is not a lint crash.
+    # Some checks let the YAMLError of a malformed file propagate. That error is the
+    # parser's, not a lint crash, so only parseable docs reach the checks.
     try:
         yaml.safe_load(text)
     except yaml.YAMLError:
@@ -346,11 +325,9 @@ def test_workflow_check_files_never_crash(
 
 # --- check_unused_reusable_input's repo-level surface ------------------------
 #
-# Its entrypoint is check_repo(dir), not check_file(path): the verdict on a
-# callee's input depends on every OTHER workflow's `with:` blocks, so there is no
-# single-file surface to drive. The generated text is written as the callee, and
-# a fixed caller calls it, so the two-pass walk is reached rather than the
-# no-local-caller skip.
+# The verdict on a callee's input depends on every OTHER workflow's `with:` blocks. The
+# generated text is the callee, and a fixed caller calls it, so the walk does not stop
+# at the no-local-caller skip.
 _CALLER = (
     "name: caller\non:\n  pull_request:\njobs:\n  gate:\n"
     "    uses: ./.github/workflows/wf.yaml\n    with:\n      beta: x\n"
@@ -382,17 +359,9 @@ def test_unused_reusable_input_check_repo_never_crashes(
 
 # --- check_unreferenced_local_uses's repo-level surface ----------------------
 #
-# Its entrypoint is check_repo(workflows_dir, actions_dir), for the same reason
-# as the sibling above: whether a definition is reached depends on every OTHER
-# file's `uses:` values. The generated text is written twice, once as a workflow
-# and once as a composite action, so both definition kinds are driven by the
-# same example.
-#
-# The fixed workflow names paths NOTHING defines. A reacher that named the two
-# generated files would mark both live, so every example would return the empty
-# list, and the suppression reader, the anchor arithmetic and the message
-# builder would never run. `act/` is unreached on every example for the same
-# reason, and `dead/` pins the finding with a line: see the assertions below.
+# The verdict depends on every OTHER file's `uses:` values. This fixed workflow names
+# paths NOTHING defines. If it named the generated files, both would be live, and neither
+# would reach the reporting code.
 _REACHER = (
     "name: reacher\non:\n  pull_request:\njobs:\n  gate:\n"
     "    uses: ./.github/workflows/absent.yaml\n  work:\n    steps:\n"
@@ -407,11 +376,8 @@ _DEAD = "name: dead\nruns:\n  using: composite\n  steps:\n    - run: 'x'\n"
 def fuzz_git_repo(tmp_path_factory) -> Path:
     """A git repo whose file PATHS are fixed, staged once at setup.
 
-    `check_unreferenced_local_uses.reference_files` reads `git ls-files`, so the
-    tree has to be a repo. Only the CONTENTS change between examples, so one
-    `git add` keeps the index right for all of them and no example pays for a
-    `git init`.
-    """
+    `reference_files` reads `git ls-files`, so the tree must be a repo. Examples change
+    only the CONTENTS, so one `git add` serves them all."""
     root = tmp_path_factory.mktemp("fuzz-repo")
     init_test_repo(root)
     wf_dir = root / ".github" / "workflows"
@@ -443,20 +409,17 @@ def test_unreferenced_local_uses_check_repo_never_crashes(
     monkeypatch.setattr(unreferenced_local_uses, "ACTIONS_DIR", act_dir.parent)
 
     found = unreferenced_local_uses.check_repo(wf_dir, act_dir.parent)
-    # deterministic
     assert found == unreferenced_local_uses.check_repo(wf_dir, act_dir.parent)
     n_lines = len(text.splitlines())
     for path, line, message in found:
         assert isinstance(message, str) and message
         assert isinstance(line, int) and line >= 0
-        # `dead/action.yaml` is fixed text, so only the two files holding the
-        # generated text can be range-checked against its line count.
+        # `dead/action.yaml` is fixed text, so its lines are not in range of `text`.
         if line and path.parent.name in ("workflows", "act"):
             _assert_lineno_in_range(line, n_lines)
 
-    # Non-vacuity, per example rather than across the run: `dead/` is a
-    # definition no `uses:` reaches, so a run that reports nothing means the
-    # walk marked it live and this property exercised no reporting code.
+    # Non-vacuity: no `uses:` reaches `dead/`, so an empty result means that the walk
+    # marked it live.
     assert found, "check_repo reported nothing, so the dead action read as live"
     if all("could not parse" not in message for _p, _l, message in found):
         assert any(
@@ -466,13 +429,9 @@ def test_unreferenced_local_uses_check_repo_never_crashes(
 
 # --- check_untrusted_exec's own analyzers ------------------------------------
 #
-# check_file above proves the file-level surface never crashes and points at a
-# real line. These pin the two layers underneath it directly: the shell parser
-# that decides whether a `run:` body executes workspace-resolved code, and the
-# document walker that decides which JOB that makes a finding. Both are reached
-# by check_file only when a fragment happens to line up all three conjuncts
-# (untrusted checkout + live secret + execution form), so driving them straight
-# is what actually hammers them.
+# check_file reaches these layers only when an example lines up an untrusted checkout, a
+# live secret and an execution form. These tests drive the shell parser and the
+# document walker directly.
 
 _EXEC_TOKENS = [
     "pnpm build",
@@ -511,8 +470,7 @@ _EXEC_TOKENS = [
     '"',
     "\\",
 ]
-# ${{ }} interpolation, an RLO/ZWSP pair and an astral char, so no invisible byte
-# hides behind a "looks fine" example.
+# An interpolation, an RLO/ZWSP pair and an astral char, as escapes.
 _WEIRD_RUN = "\u202e\u200b\U0001f600${{ github.event.pull_request.title }}"
 _RUN_LINE = st.one_of(
     st.sampled_from(_EXEC_TOKENS),
@@ -532,13 +490,10 @@ def run_bodies(draw: st.DrawFn) -> str:
 def test_run_executions_never_crashes_and_is_a_clean_label_list(script: str) -> None:
     labels = untrusted_exec.run_executions(script)
     assert isinstance(labels, list)
-    # Every label is a non-empty human string quoting the command it found; the
-    # message builder joins these, so an empty or duplicate entry would produce a
-    # finding that names nothing (or names the same thing twice).
+    # The message builder joins these labels, so an empty or duplicate one would give a
+    # finding that names nothing, or one thing twice.
     assert all(isinstance(label, str) and label.strip() for label in labels)
     assert len(labels) == len(set(labels))
-    # Deterministic: a pure text -> labels function that drifts would make the
-    # lint's verdict depend on parse order.
     assert untrusted_exec.run_executions(script) == labels
 
 
@@ -548,8 +503,7 @@ def test_run_executions_never_crashes_and_is_a_clean_label_list(script: str) -> 
         st.none()
         | st.booleans()
         | st.integers()
-        # Real values alongside the garbage, so the LABEL-producing branches are
-        # reached and the "every label is a non-empty string" claim is not vacuous.
+        # Real values, so the LABEL-producing branches are reached.
         | st.sampled_from(
             ["./.github/actions/x", ".", "actions/checkout@v4", "pnpm build", " "]
         )
@@ -560,9 +514,7 @@ def test_run_executions_never_crashes_and_is_a_clean_label_list(script: str) -> 
     )
 )
 def test_step_executions_tolerates_arbitrary_step_shapes(step: dict) -> None:
-    # YAML hands the lint whatever the author wrote: `uses:` can be an int, `run:`
-    # a list, `with:` a scalar. A wrong-typed step is "nothing to report", never a
-    # crash.
+    # A wrong-typed step (`uses: 3`, `run: [...]`) is "nothing to report".
     labels = untrusted_exec.step_executions(step)
     assert isinstance(labels, list)
     assert all(isinstance(label, str) and label.strip() for label in labels)
@@ -638,11 +590,10 @@ _JOB_EXTRAS = [
 
 @st.composite
 def untrusted_exec_docs(draw: st.DrawFn) -> dict:
-    """A workflow document assembled from the shapes that make the three
-    conjuncts (untrusted checkout, live secret, execution form) line up.
+    """A workflow built from shapes that make the three conjuncts line up.
 
-    Without this the arbitrary-object strategy below never assembles a violating
-    job, so every assertion about a REPORTED tuple would pass vacuously."""
+    The arbitrary-object strategy never assembles a violating job, so without this every
+    assertion about a REPORTED tuple would pass vacuously."""
     steps = draw(st.lists(st.sampled_from(_CHECKOUT_STEPS), max_size=2)) + draw(
         st.lists(st.sampled_from(_EXEC_STEPS), max_size=3)
     )
@@ -667,9 +618,8 @@ def untrusted_exec_docs(draw: st.DrawFn) -> dict:
     ),
 )
 def test_analyze_tolerates_arbitrary_documents(doc: object, already: frozenset) -> None:
-    # analyze() is fed whatever the YAML loader returned -- a scalar, a list, a
-    # `jobs:` whose values are strings. It must degrade to "nothing to report"
-    # and, when it does report, yield the exact 4-tuple check_file destructures.
+    # analyze() must accept any shape the YAML loader returns. Each item it reports is
+    # the 5-tuple that check_file destructures.
     out = untrusted_exec.analyze(doc, already)
     assert isinstance(out, list)
     for item in out:

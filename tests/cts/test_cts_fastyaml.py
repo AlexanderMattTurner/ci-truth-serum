@@ -1,13 +1,10 @@
-"""Tests for ci_truth_serum/_cts_fastyaml.py — the one loader the pack parses through.
+"""Tests for ci_truth_serum/_cts_fastyaml.py, the one loader the pack parses through.
 
-Two properties matter. The pack must reach libyaml when the installed PyYAML has
-it, because every selector member re-parses the workflow tree in its own
-subprocess and the pure-Python scanner is the pack's dominant cost. And the two
-loaders must agree: a check reports `<path>:<line>:`, so a loader that shifted a
-mark or dropped a mapping key would move findings, not just speed them up. The
-agreement runs one way. libyaml accepts a little more than the Python scanner
-does, and `test_the_c_loader_accepts_a_trailing_tab_the_python_one_rejects`
-pins the one case this corpus found.
+- The pack must reach libyaml when PyYAML has it: the pure-Python scanner is the
+  pack's dominant cost.
+- The two loaders must agree, because a shifted mark or a dropped key moves findings.
+  The agreement runs one way: libyaml accepts a little more, and
+  `test_the_c_loader_accepts_a_trailing_tab_the_python_one_rejects` pins that case.
 """
 
 import importlib.util
@@ -25,9 +22,7 @@ wf = load_hook("_cts_workflow.py", "_cts_workflow")
 views = load_hook("_cts_yaml_views.py", "_cts_yaml_views")
 cwp = load_hook("check_workflow_pipefail.py", "check_workflow_pipefail")
 
-# A pure-Python twin of the shared line-tagging loader. It reuses `_cts_workflow`'s
-# own mapping constructor, so the two loaders differ in exactly one thing: the
-# parser underneath.
+# It shares `_cts_workflow`'s mapping constructor, so only the parser underneath differs.
 PureLineLoader = type("PureLineLoader", (yaml.SafeLoader,), {})
 PureLineLoader.add_constructor(
     yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, wf._mapping_with_line
@@ -88,8 +83,7 @@ def test_falls_back_to_the_python_loader_without_libyaml(
 
 # ── the two loaders agree ────────────────────────────────────────────────
 def _corpus() -> list[str]:
-    """Every YAML file this repo tracks: the workflows, the composite actions,
-    and the two pre-commit manifests."""
+    """Every YAML file this repo tracks."""
     out = subprocess.run(
         ["git", "ls-files", "-z", "*.yml", "*.yaml"],
         cwd=REPO_ROOT,
@@ -155,8 +149,7 @@ def _scalar_spans(text: str, loader: type) -> list[tuple[int, int]]:
 
 
 def test_the_corpus_is_populated() -> None:
-    """Non-vacuity: an empty discovery would make the parity test below collect
-    zero cases and pass while proving nothing."""
+    """Non-vacuity: with no files, the parity test below collects zero cases."""
     assert len(CORPUS) > 20, f"only {len(CORPUS)} tracked YAML files — glob broke?"
 
 
@@ -215,8 +208,7 @@ _FRAGMENTS = [
 
 @st.composite
 def _yaml_text(draw: st.DrawFn) -> str:
-    """Concatenated YAML fragments plus optional garbage — the shape a lint is
-    actually fed, which is whatever bytes happen to be staged."""
+    """Concatenated YAML fragments plus optional garbage."""
     parts = draw(st.lists(st.sampled_from(_FRAGMENTS), max_size=4))
     if draw(st.booleans()):
         parts.append(draw(st.text(max_size=60)))
@@ -229,13 +221,8 @@ REFUSED = ("refused",)
 def _outcome(load: object, text: str) -> object:
     """The document LOAD builds from TEXT, or `("refused",)` when it will not.
 
-    The refusal carries no error class. The two implementations sort a malformed
-    document into different `yaml.YAMLError` subclasses — `on:\\n{` is a
-    `ParserError` to the Python parser and a `ScannerError` to libyaml — and
-    every check in this pack catches the base class, so the split never reaches a
-    finding. Anything that is NOT a `yaml.YAMLError` escapes and reddens this
-    test, which is the crash-resistance half.
-    """
+    The refusal names no error class, because the two parsers pick different
+    `yaml.YAMLError` subclasses and every check catches the base class."""
     try:
         return ("parsed", load(text))
     except yaml.YAMLError:
@@ -244,9 +231,8 @@ def _outcome(load: object, text: str) -> object:
 
 @given(text=_yaml_text())
 def test_the_c_loader_builds_what_the_python_loader_built(text: str) -> None:
-    """Crash resistance and parity in one: on any input the Python loader parses,
-    the pack's loader parses too and builds the same document. Anything that is
-    not a `yaml.YAMLError` escapes `_outcome` and reddens this test."""
+    """When the Python loader parses an input, the pack's loader builds the same
+    document. An error other than `yaml.YAMLError` escapes `_outcome` and fails here."""
     expected = _outcome(yaml.safe_load, text)
     assume(expected != REFUSED)  # libyaml accepts a superset — see the tab case
     assert _outcome(mod.safe_load, text) == expected
@@ -286,24 +272,19 @@ def test_scan_spans_index_a_text_that_opens_with_a_byte_order_mark() -> None:
 
 
 def test_a_marker_in_a_quoted_run_survives_a_byte_order_mark() -> None:
-    # A span one character early leaves the closing quote in the script, so
-    # bash reads the marker as part of an unclosed string.
+    # A span one character early leaves the closing quote in the script, and bash then
+    # reads the marker as part of an unclosed string.
     text = "\ufeffjobs:\n  a:\n    steps:\n      - run: 'echo hi  # keep: me'\n"
     view = [line.strip() for line in views.yaml_script_view(text)]
     assert view == ["", "", "", "# keep: me"]
 
 
 def test_the_c_loader_accepts_a_trailing_tab_the_python_one_rejects() -> None:
-    """The one widening the property above assumes away, pinned as an example.
+    """PyYAML's Python scanner refuses a tab after a plain scalar. libyaml reads it as
+    separation whitespace, as YAML does.
 
-    PyYAML's Python scanner refuses a tab after a plain scalar. libyaml reads it
-    as the separation whitespace YAML says it is, so a workflow with a trailing
-    tab used to be reported as unparseable by every check in this pack and is now
-    parsed and checked. The widening runs one way: no input the Python loader
-    accepts is refused here. `compose` and `scan` drop the widening for a file
-    that opens with a byte-order mark, because they send it to the Python
-    scanner. `safe_load` keeps it.
-    """
+    `compose` and `scan` send a file with a byte-order mark to the Python scanner, so
+    they refuse the tab there. `safe_load` accepts it."""
     text = "jobs:\n  a:\n    steps:\n      - run: echo hi\t\n"
     with pytest.raises(yaml.YAMLError):
         yaml.safe_load(text)

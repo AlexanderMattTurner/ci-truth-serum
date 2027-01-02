@@ -13,10 +13,9 @@ SESSION_SETUP = REPO_ROOT / ".claude" / "hooks" / "session-setup.sh"
 
 @pytest.fixture
 def sandbox(tmp_path: Path) -> Path:
-    """Throwaway git repo containing a copy of session-setup.sh under
-    .claude/hooks/. The script computes its project dir from $(dirname $0)/../..
-    rather than $CLAUDE_PROJECT_DIR, so the script must live inside the
-    sandbox for tests to operate on it."""
+    """A throwaway git repo that holds a copy of session-setup.sh. The script finds its
+    project dir from $(dirname $0)/../.., not $CLAUDE_PROJECT_DIR, so the copy must
+    live inside the sandbox."""
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     hooks_dir = tmp_path / ".claude" / "hooks"
     hooks_dir.mkdir(parents=True)
@@ -33,12 +32,8 @@ def set_remote(sandbox: Path, url: str) -> None:
 def sourced_value(env_file: Path, name: str) -> str | None:
     """The value NAME holds after bash sources ENV_FILE, or None when unset.
 
-    Reading the value rather than the emitted TEXT is what keeps this honest
-    about the contract. The hook quotes with bash's own `${value@Q}`, so the
-    exact line is one of several correct spellings, and a value carrying a quote
-    or a `$` needs that quoting to survive. Callers depend on the value the line
-    sets, so the test sources the file the way a session does and reads it back.
-    """
+    The hook quotes with `${value@Q}`, which has several correct spellings, so the test
+    compares the value and not the emitted TEXT."""
     probe = (
         f'unset {name}; source "{env_file}" >/dev/null 2>&1; '
         f'if [[ -v {name} ]]; then printf "S%s" "${name}"; else printf "U"; fi'
@@ -64,11 +59,8 @@ def run_session_setup(
             "CLAUDE_PROJECT_DIR": str(sandbox),
             "CLAUDE_ENV_FILE": str(env_file),
             "GH_TOKEN": "fake",
-            # The script reads the origin URL with `git remote get-url`, which
-            # applies any `url.<base>.insteadOf` rewrite the ambient git config
-            # carries. A developer machine or agent sandbox that proxies GitHub
-            # then hands the script a URL no test ever set, so the remote each
-            # case installs is the remote the script must see.
+            # `git remote get-url` applies any `url.<base>.insteadOf` rewrite in the
+            # ambient git config, and the script would then see a URL no test set.
             "GIT_CONFIG_GLOBAL": "/dev/null",
             "GIT_CONFIG_SYSTEM": "/dev/null",
         }

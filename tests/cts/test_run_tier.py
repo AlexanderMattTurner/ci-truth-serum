@@ -1,15 +1,9 @@
-"""Tests for ci_truth_serum/run_tier.py — the per-tier aggregate runner that lets a
-consumer enable a whole tier (check-tier1/2/extras) with one id.
+"""Tests for ci_truth_serum/run_tier.py, which lets a consumer enable a whole tier with
+one id.
 
-Two layers:
-  * a **contract** test pinning the in-code TIERS registry to the live
-    `.pre-commit-hooks.yaml` (every Python check sits in exactly the tier its
-    name prefix declares; only `check-absolute-symlinks`, a shell hook, is
-    unaggregated), so a newly added hook can't silently escape its tier; and
-  * functional tests of `matches`/`selected_files`/`run_check`/`main` (file
-    routing, the report naming the members that had no file to scan, exit-code
-    aggregation, the usage guard), driven through a real subprocess against a
-    tmp repo.
+  * A **contract** test pins the in-code TIERS registry to `.pre-commit-hooks.yaml`, so
+    a new hook cannot silently escape its tier.
+  * Functional tests drive file routing, the unscanned report, exit codes and usage.
 """
 
 import sys
@@ -47,14 +41,11 @@ PREFIX_TIER = {
     "opinionated": "2",
     "extra": "extras",
 }
-# Hooks intentionally left out of every aggregate, each enabled on its own:
-# `check-absolute-symlinks` (a language:script shell hook, not a Python module),
-# `check-lockstep-pins` (config-driven; hard-errors without per-repo `--pair`
-# args), `check-env-symmetry` (a whole-tree scan needing a per-project
-# `--prefix` arg no aggregate can supply), and `check-bash32-portability`
-# (judges every file it gets, so it needs the consumer's own `files:`), and
-# `check-stale-opt-out` (it runs the covered checks again, so an aggregate that
-# held it would run them twice).
+# Hooks left out of every aggregate:
+# - check-absolute-symlinks is a shell hook, not a Python module.
+# - check-lockstep-pins, check-env-symmetry and check-bash32-portability need the
+#   consumer's own `--pair`, `--prefix` and `files:`.
+# - check-stale-opt-out runs the covered checks again.
 UNAGGREGATED = {
     "check-stale-opt-out",
     "check-absolute-symlinks",
@@ -89,9 +80,6 @@ def test_registry_covers_every_python_hook_in_its_declared_tier():
 
 
 def test_unaggregated_hooks_exist_and_appear_in_no_tier():
-    # check-absolute-symlinks must exist, be a script hook, and appear in no tier;
-    # check-lockstep-pins and check-env-symmetry must exist, demand their args,
-    # and appear in no tier.
     symlinks = next(h for h in MANIFEST if h["id"] == "check-absolute-symlinks")
     assert symlinks["entry"].endswith(".sh") and symlinks["language"] == "script"
     lockstep = next(h for h in MANIFEST if h["id"] == "check-lockstep-pins")
@@ -206,8 +194,7 @@ def test_matches_prose_or_commented_code_accepts_prose(tmp_path):
 
 # ── selected_files / run_check ────────────────────────────────────────────
 def test_a_content_lint_with_no_file_of_its_kind_cannot_run(tmp_path):
-    """None, not an empty list: the caller must tell 'nothing to scan' from a
-    pass, because both would otherwise be exit 0."""
+    """None, not an empty list: both would exit 0, so the caller must tell them apart."""
     p = tmp_path / "m.py"
     p.write_text("x = 1\n", encoding="utf-8")
     assert rt.selected_files(rt.SHELL, [str(p)]) is None
@@ -222,8 +209,7 @@ def test_a_content_lint_receives_only_the_files_of_its_kind(tmp_path):
 
 
 def test_a_workflow_lint_ignores_the_files_and_still_runs():
-    """It self-discovers `.github/*`, so it takes no arguments and is never the
-    skipped case, whatever the commit touched."""
+    """It self-discovers `.github/*`, so it takes no arguments and always runs."""
     assert rt.selected_files(rt.WORKFLOW, ["ignored.py"]) == []
     assert rt.selected_files(rt.WORKFLOW, []) == []
 
@@ -271,8 +257,7 @@ def test_main_rejects_missing_tier(capsys):
 
 # ── --skip ────────────────────────────────────────────────────────────────
 def test_skip_removes_named_member(tmp_path, monkeypatch):
-    # A shell file triggers both SHELL members in tier 1 (check_exit_suppression
-    # and check_stderr_suppression). Skipping one should leave the other called.
+    # A shell file triggers two SHELL members. A skip of one must leave the other.
     shell_file = tmp_path / "s.sh"
     shell_file.write_text("#!/usr/bin/env bash\necho hi\n", encoding="utf-8")
 
@@ -291,17 +276,14 @@ def test_skip_removes_named_member(tmp_path, monkeypatch):
         return _Done()
 
     monkeypatch.setattr(rt.subprocess, "run", _fake)
-    # A per-file member never reaches `subprocess.run` — `run_tier` calls it in
-    # this interpreter so the members of one file share its parse. Both routes
-    # are recorded, so the question this test asks ("is the peer still run?")
-    # is answered whichever route runs the peer.
+    # `run_tier` calls a per-file member in this interpreter, not through
+    # `subprocess.run`, so record both routes.
     monkeypatch.setattr(
         rt, "run_in_process", lambda module, argv: called.append(module) or 0
     )
     rc = _run(["1", "--skip", "check_exit_suppression", str(shell_file)])
     assert rc == 0
     assert "check_exit_suppression" not in called
-    # check_stderr_suppression is a SHELL peer that was NOT skipped
     assert "check_stderr_suppression" in called
 
 
@@ -312,8 +294,8 @@ def test_skip_unknown_name_exits_nonzero(capsys):
 
 
 def test_a_misspelled_flag_is_not_a_filename(capsys):
-    """`--skp <name>` read as two paths would run the tier with the check the
-    caller meant to drop still in it."""
+    """`--skp <name>` read as two paths would still run the check that the caller meant
+    to drop."""
     rc = _run(["1", "--skp", "check_exit_suppression"])
     assert rc == 2
     assert "unknown option" in capsys.readouterr().err
@@ -342,8 +324,7 @@ def _record_argv(monkeypatch) -> dict[str, list[str]]:
         return _Done()
 
     monkeypatch.setattr(rt.subprocess, "run", _fake)
-    # Same reason as `test_skip_removes_named_member`: a per-file member is run
-    # in process, so its argv has to be recorded there to be seen at all.
+    # A per-file member runs in process, so its argv is recorded there.
     monkeypatch.setattr(
         rt, "run_in_process", lambda module, argv: seen.__setitem__(module, argv) or 0
     )
@@ -379,8 +360,7 @@ def test_check_arg_reaches_only_its_member_and_precedes_the_files(
 
 
 def test_check_arg_reaches_a_workflow_member_that_takes_no_files(monkeypatch):
-    """A WORKFLOW member self-discovers `.github/*` and is passed no files, so
-    its flags are the whole argv."""
+    """It gets no files, so its flags are the whole argv."""
     seen = _record_argv(monkeypatch)
 
     rc = _run(
@@ -392,8 +372,7 @@ def test_check_arg_reaches_a_workflow_member_that_takes_no_files(monkeypatch):
 
 
 def test_a_config_file_gives_its_member_flags_ahead_of_check_arg(tmp_path, monkeypatch):
-    """`.ci-truth-serum.toml` in the hook's directory configures a member by hook id,
-    and a `--check-arg` for the same member follows the configured flags."""
+    """A `--check-arg` follows the flags that `.ci-truth-serum.toml` configures."""
     (tmp_path / ".ci-truth-serum.toml").write_text(
         '[checks.check-retry-loop]\nargs = ["--wrapper=retry_cmd"]\n', encoding="utf-8"
     )
@@ -440,8 +419,7 @@ def test_check_arg_for_a_check_outside_the_tier_exits_nonzero(capsys):
 
 
 def test_check_arg_without_an_equals_exits_nonzero(capsys):
-    """`--check-arg check_retry_loop --wrapper=x` would otherwise read the
-    check name as the flag and the flag as a filename."""
+    """`--check-arg check_retry_loop --wrapper=x` would read the flag as a filename."""
     rc = _run(["2", "--check-arg", "check_retry_loop"])
     assert rc == 2
     assert "<check>=<flag>" in capsys.readouterr().err
@@ -460,8 +438,7 @@ def test_check_arg_without_argument_exits_nonzero(capsys):
 
 
 def test_check_arg_on_a_skipped_check_exits_nonzero(capsys):
-    """Silently dropping the flags would leave the caller believing they
-    configured a check that never ran."""
+    """A silent drop would let the caller believe that the check ran."""
     rc = _run(
         [
             "2",
@@ -500,8 +477,7 @@ def _tmp_repo_with_pr_paths_violation(tmp_path: Path) -> Path:
 
 
 def test_main_tier1_flags_a_real_violation(tmp_path, monkeypatch):
-    # Real subprocess wiring: run_tier shells out to the installed hooks package,
-    # which self-discovers .github/workflows under cwd.
+    # Real subprocess wiring: the member self-discovers .github/workflows under cwd.
     repo = _tmp_repo_with_pr_paths_violation(tmp_path)
     monkeypatch.chdir(repo)
     assert _run(["1"]) == 1
@@ -510,39 +486,34 @@ def test_main_tier1_flags_a_real_violation(tmp_path, monkeypatch):
 def test_a_hand_run_with_no_files_says_which_checks_did_not_run(
     tmp_path, monkeypatch, capsys
 ):
-    """The failure this note exists to prevent. `run_tier 1` with no arguments
-    runs every workflow lint and exits 0, so the run reads as a clean tier while
-    every content lint sat out. The note is the only thing that says otherwise."""
+    """`run_tier 1` with no arguments runs every workflow lint and exits 0. Only the
+    note says that every content lint sat out."""
     (tmp_path / ".github" / "workflows").mkdir(parents=True)
     (tmp_path / ".github" / "workflows" / "ok.yaml").write_text(
         "name: x\non:\n  push:\n    branches: [main]\n  pull_request:\njobs: {}\n",
         encoding="utf-8",
     )
     monkeypatch.chdir(tmp_path)
-    # The start marker is printed only under Actions, and it names every member
-    # that runs. Set here rather than left to the ambient environment, so this
-    # exercises the same output a CI run produces — the gap that let two of
-    # these assertions reach CI red while passing locally.
+    # The start marker names every member that runs, and prints only under Actions. Set
+    # the variable, so that a local run sees the same output as CI.
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     assert _run(["1"]) == 0
     err = capsys.readouterr().err
     assert "did not run" in err
     note = unscanned_note(err)
-    # Names each one, so the reader can see the shell lints are the gap.
     assert "check_exit_suppression" in note
     assert "check_pinned_base_images" in note
     # A workflow lint DID run, so it must not be named as unscanned.
     assert "check_pr_paths" not in note
-    # The command that scans the whole tree, which is the remedy.
+    # The remedy: a command that scans the whole tree.
     assert "git ls-files -z | xargs -0" in err
 
 
 def test_the_whole_tree_remedy_is_absent_when_files_were_passed(
     tmp_path, monkeypatch, capsys
 ):
-    """A repository with no Dockerfile leaves the Dockerfile lint unscanned even
-    on a whole-tree run. Naming it is right; telling the caller to scan the whole
-    tree is not, because that is what they just did."""
+    """With no Dockerfile in the repository, the lint stays unscanned on a whole-tree run.
+    The note names it, but must not suggest the run that the caller just made."""
     monkeypatch.setattr(
         rt,
         "TIERS",
@@ -557,8 +528,7 @@ def test_the_whole_tree_remedy_is_absent_when_files_were_passed(
 
 
 def test_a_run_that_scans_every_member_prints_no_note(monkeypatch, capsys):
-    """Non-vacuity for the note: it must be absent when nothing sat out, or it
-    would be noise on every run and get ignored."""
+    """Non-vacuity: the note is absent when nothing sat out."""
     monkeypatch.setattr(rt, "TIERS", {"1": [("check_pr_paths", rt.WORKFLOW)]})
 
     class _Done:
@@ -576,8 +546,7 @@ def test_a_run_that_scans_every_member_prints_no_note(monkeypatch, capsys):
 
 
 def test_a_skipped_member_is_not_reported_as_unscanned(monkeypatch, capsys):
-    """`--skip` is the caller's own choice, already visible in their command, so
-    listing it as unscanned would bury the members they did not choose."""
+    """`--skip` is the caller's own choice, so the note leaves that member out."""
     monkeypatch.setattr(
         rt,
         "TIERS",
@@ -600,8 +569,7 @@ def test_a_skipped_member_is_not_reported_as_unscanned(monkeypatch, capsys):
 
 def test_main_tier1_passes_on_clean_repo(tmp_path, monkeypatch):
     (tmp_path / ".github" / "workflows").mkdir(parents=True)
-    # Clean: a branches filter on PUSH is ignored (only pull_request is checked),
-    # and the pull_request trigger itself carries no paths/branches filter.
+    # Clean: the check reads only pull_request, which carries no filter here.
     (tmp_path / ".github" / "workflows" / "ok.yaml").write_text(
         "name: x\non:\n  push:\n    branches: [main]\n  pull_request:\njobs: {}\n",
         encoding="utf-8",
@@ -611,9 +579,7 @@ def test_main_tier1_passes_on_clean_repo(tmp_path, monkeypatch):
 
 
 # ── run_in_process ────────────────────────────────────────────────────────────
-# The per-file pass runs its members here rather than in a subprocess, which is
-# what lets them share a file's parse. The subprocess it replaced gave failure
-# isolation for free, so these pin what this function must do instead.
+# Members share this interpreter, so the function itself must isolate a failure.
 
 
 class _Stub:
@@ -645,10 +611,7 @@ def test_run_in_process_passes_the_argv_through(monkeypatch):
     ("code", "status"), [(0, 0), (None, 0), (1, 1), (2, 1)], ids=str
 )
 def test_run_in_process_maps_a_members_exit_code(monkeypatch, code, status):
-    """`run_file_cli` exits 2 for a usage error and 1 for findings, and a member
-    that completes exits 0. Only 0 is a pass, so everything else is a failed
-    run — reporting a usage error as a pass is the false green this pack
-    refuses."""
+    """`run_file_cli` exits 2 for a usage error and 1 for findings. Only 0 is a pass."""
 
     def _exit(argv):
         raise SystemExit(code)
@@ -660,8 +623,7 @@ def test_run_in_process_maps_a_members_exit_code(monkeypatch, code, status):
 def test_a_raising_member_is_a_failure_and_still_prints_its_traceback(
     monkeypatch, capsys
 ):
-    """The subprocess printed the traceback and left the other members to run.
-    Swallowing it here would turn a crashing check into a silent pass."""
+    """A swallowed traceback would turn a crashing check into a silent pass."""
 
     def _boom(argv):
         raise RuntimeError("boom")
@@ -674,13 +636,7 @@ def test_a_raising_member_is_a_failure_and_still_prints_its_traceback(
 def test_a_member_that_cannot_be_imported_is_a_failure_not_an_abort(
     monkeypatch, capsys
 ):
-    """The import runs inside the isolation boundary too.
-
-    A member whose module fails to import — a missing dependency, a failure at
-    import time — used to end the whole tier, because the import sat above the
-    `try`. The subprocess it replaced recorded that member as failed and let
-    every other member run.
-    """
+    """A member whose module fails to import is a failed member, and the tier goes on."""
 
     def _no_module(name):
         raise ImportError("no module named " + name)
@@ -710,7 +666,6 @@ def test_one_broken_member_does_not_stop_the_per_file_pass(monkeypatch, capsys):
     assert rt.run_per_file(members, ["a.py"], {}, seconds) == 1
     assert ran == [("runs", ["a.py"])]
     assert "RuntimeError: boom" in capsys.readouterr().err
-    # Both members are timed, including the one that raised.
     assert set(seconds) == {"breaks", "runs"}
 
 
@@ -720,15 +675,10 @@ def test_one_broken_member_does_not_stop_the_per_file_pass(monkeypatch, capsys):
 def test_whole_list_output_is_written_before_the_pool_drains(monkeypatch):
     """A member's findings reach the log when IT finishes, not when the last one does.
 
-    Actions cancels the capped job this runner exists for, and the members run
-    with their output captured rather than inherited. Holding every member's
-    output until the pool drains therefore loses every finding already in hand —
-    the inherited streams this replaced showed them as they were produced.
+    Actions can cancel a capped job, and output held until the pool drains is then lost.
 
-    The stream is a stub that notes the write as it happens. Polling a capture
-    with `readouterr` would not do: it reads, then truncates, so a write landing
-    between the two is lost and the test fails with the runner correct.
-    """
+    The stub stream notes each write as it happens. `readouterr` reads and then
+    truncates, so a write between the two would be lost."""
     released = threading.Event()
     fast_written = threading.Event()
 
@@ -776,18 +726,15 @@ def test_whole_list_output_is_written_before_the_pool_drains(monkeypatch):
 
 
 # ── the per-file pass across worker processes ─────────────────────────────────
-# `run_per_file` cuts the files into slices and runs each slice in a spawned
-# worker. The worker re-imports this module by name, so these tests drive the
-# package module, not the `load_hook` copy the rest of this file uses: a function
-# `pickle` cannot find by its module name cannot reach a worker at all.
+# A spawned worker re-imports the module by name, and `pickle` cannot find a function of
+# the `load_hook` copy. So these tests drive the package module.
 
 
 def _real_pool_spy(monkeypatch) -> list[int]:
     """Force the parallel path and record each real pool it builds.
 
-    The serial fallback prints the same bytes, so a test that only compares
-    output would stay green if the pool never started. The caller asserts the
-    list is not empty."""
+    The serial fallback prints the same bytes, so the caller must assert that the list
+    is not empty."""
     monkeypatch.setattr(package_rt, "PARALLEL_MIN_FILES", 2)
     monkeypatch.setattr(package_rt, "workers", lambda: 2)
     real_pool = package_rt.ProcessPoolExecutor
@@ -802,8 +749,7 @@ def _real_pool_spy(monkeypatch) -> list[int]:
 
 
 def _parallel_tree(tmp_path: Path) -> list[str]:
-    """Enough shell files to cross `PARALLEL_MIN_FILES`, every third one with a
-    finding for each member, and a clean file between them."""
+    """Enough shell files to cross `PARALLEL_MIN_FILES`. Every third one has findings."""
     files = []
     for index in range(40):
         path = tmp_path / f"s{index:02}.sh"
@@ -835,8 +781,8 @@ def test_the_parallel_pass_prints_what_the_serial_pass_prints(
 
 
 def test_a_worker_that_dies_ends_the_tier(tmp_path, monkeypatch):
-    """A worker killed mid-slice (a segfault in a C parser) must not read as a
-    pass. The pool reports it by raising, and nothing here may catch that."""
+    """A worker killed mid-slice must not read as a pass. The pool raises, and nothing
+    here may catch that."""
 
     class _DyingPool:
         def __init__(self, **_kwargs):
@@ -872,8 +818,7 @@ def test_chunks_are_contiguous_and_cover_every_file():
 
 
 class _Merged:
-    """One of two streams writing into a single shared log, the way pre-commit
-    reads a hook: stderr merged into stdout's pipe."""
+    """One of two streams that write to one shared log, as pre-commit reads a hook."""
 
     def __init__(self, log: list[tuple[str, str]], name: str) -> None:
         self._log, self._name = log, name
@@ -890,9 +835,8 @@ class _Merged:
 def test_the_parallel_pass_interleaves_the_streams_as_the_serial_pass(
     tmp_path, monkeypatch
 ):
-    """One member reports on stdout and one on stderr, so a merged reader sees
-    their lines interleave file by file. Replaying a slice's stdout and then its
-    stderr would regroup them."""
+    """One member reports on stdout and one on stderr, and a merged reader sees their
+    lines interleave. A replay of one stream and then the other would regroup them."""
     files = []
     for index in range(20):
         path = tmp_path / f"m{index:02}.py"
@@ -920,9 +864,9 @@ def test_the_parallel_pass_interleaves_the_streams_as_the_serial_pass(
 
 
 def test_a_write_the_real_stream_cannot_encode_fails_inside_the_member():
-    """The real stream refuses such text inside the member's own `print`, where
-    `run_in_process` marks that one member failed. The recorder must refuse it
-    there too, not leave it for the parent's replay to raise over the tier."""
+    """The real stream refuses such text inside the member's own `print`, which fails
+    that one member. The recorder must refuse it there too, or the parent's replay
+    raises over the whole tier."""
     real = _Merged([], "out")
     real.encoding = "ascii"
     recorder = rt._Recorder([], "stdout", real)
@@ -949,8 +893,8 @@ def test_a_host_that_cannot_start_a_pool_runs_the_pass_serially(
 
 
 def test_a_config_file_table_for_a_skipped_check_is_not_an_error(tmp_path, monkeypatch):
-    """The file is shared: a consumer that skips a check here can re-add it as its own
-    `check-select` hook, which reads the same table."""
+    """`check-select` reads the same table, so a consumer may configure a check there
+    that this tier run skips."""
     (tmp_path / ".ci-truth-serum.toml").write_text(
         '[checks.check-retry-loop]\nargs = ["--wrapper=x"]\n', encoding="utf-8"
     )

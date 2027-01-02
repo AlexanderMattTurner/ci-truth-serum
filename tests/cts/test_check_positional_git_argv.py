@@ -1,12 +1,6 @@
-"""Tests for ci_truth_serum/check_positional_git_argv.py — the guard against a
-test that models git's argv by fixed position, which a variable-length global-
-option prefix silently defeats.
-
-Ported from agent-glovebox's positional-git-argv.py lint half (the
-``parse_git_argv``/``git_calls``/stub-script production helpers it also
-tested belong to the consumer, not this pack). Drives ``violations()`` for the
-parsing rules and ``main()`` for the argv/exit-code contract and the
-``--subcommand`` extension flag.
+"""Tests for ci_truth_serum/check_positional_git_argv.py, the guard against a test
+that reads git's argv by fixed position. A global-option prefix of variable length
+defeats such a test.
 """
 
 import subprocess
@@ -23,13 +17,10 @@ mod = load_hook(_REL, "check_positional_git_argv")
 
 
 def _scan(fragment: str) -> list[int]:
-    """FRAGMENT's violating line numbers, scanned the way the lint scans a
-    real file.
+    """FRAGMENT's violating line numbers.
 
-    The lint reads a Python code view, so its input must be a whole module. A
-    real test file opens with its own docstring, and prepending one here is
-    what keeps a fragment's leading string literal a VALUE — at module top a
-    lone string literal is the module docstring.
+    The docstring in front keeps a fragment's leading string literal a VALUE. At
+    the top of a module, it would be the module docstring.
     """
     return [
         n - 1 for n in mod.violations('"""Module."""\n' + fragment, "tests/test_x.py")
@@ -61,7 +52,7 @@ def test_lint_fires_on_positional_argv_modelling(text: str) -> None:
         'fetch, = git_calls(routed, "fetch")',
         '\'if [[ "$gb_cmd" == "rev-parse --show-toplevel" ]]; then\\n\'',
         "'if [ \"$gb_sub\" = ls-remote ]; then exec sleep 600; fi\\n'",
-        # Position-independent stub matching was never the defect.
+        # A stub that matches at any position.
         '\'case " $* " in *" log --first-parent "*) exit 1 ;; esac\\n\'',
         # An unanchored substring check on user-facing advice text.
         'assert "git merge glovebox/x" in r.stderr',
@@ -87,18 +78,13 @@ def test_lint_ignores_legitimate_forms(text: str) -> None:
 
 
 def test_a_comment_naming_the_banned_form_is_not_a_hit() -> None:
-    """Prose describing the rule is not an instance of it. A lint that fires
-    on its own explanation trains the next session to annotate the comment
-    away."""
+    """Prose that describes the rule is not an instance of it."""
     assert _scan('# never write `[ "$1" = ls-remote ]` in a stub\n') == []
 
 
 def test_a_case_window_is_closed_only_by_a_real_esac() -> None:
-    """The window closes on the `esac` KEYWORD in code. The word inside a
-    comment closes nothing, and neither does a longer identifier containing
-    it — either one hides every arm below, which is the silent direction: an
-    unflagged `$1`-keyed stub stops intercepting and its test asserts
-    nothing."""
+    """Only the `esac` KEYWORD in code closes the window. Neither the word in a
+    comment nor a longer identifier does, because that would hide every arm below."""
     in_a_comment = (
         "stub = (\n    'case \"$1\" in\\n'\n"
         "    # the esac below ends this block\n"
@@ -137,9 +123,8 @@ def test_lint_rejects_an_annotation_with_no_reason() -> None:
 
 
 def test_the_annotation_exempts_only_from_a_comment() -> None:
-    """The exemption is the one path that turns this gate green, so it is
-    read from the comment view. The same text inside a string literal — which
-    this repo's own lint fixtures contain — must exempt nothing."""
+    """The exemption comes from the comment view, so the same text inside a string
+    literal exempts nothing."""
     text = (
         'marker = "allow-positional-git-argv: fixture"\n'
         "'if [ \"$1\" = ls-remote ]; then exit 1; fi\\n'\n"
@@ -157,10 +142,8 @@ def test_lint_ignores_an_annotation_two_lines_above() -> None:
 
 
 def test_an_unparseable_fragment_falls_back_to_a_text_scan_not_a_crash() -> None:
-    """The stdlib tokenizer call inside the original hand-rolled comment pass
-    raised straight through a syntax error. ``_cts_comments`` falls back to a text
-    scan instead, so a half-written test file still gets scanned rather than
-    crashing the whole run."""
+    """``_cts_comments`` falls back to a text scan on a syntax error, so a
+    half-written test file still gets scanned."""
     broken = 'def broken(:\nassert routed[0].startswith("git rev-parse")\n'
     assert mod.violations(broken, "tests/test_broken.py") != []
 
@@ -248,8 +231,7 @@ def test_main_reports_a_gone_file_as_no_hits(tmp_path) -> None:
 
 
 def test_lint_script_reports_the_hit_and_exits_nonzero(tmp_path: Path) -> None:
-    """End to end through the real entry point: the message names the file,
-    the line, and the fix."""
+    """The message names the file, the line and the fix."""
     bad = tmp_path / "tests" / "test_bad.py"
     bad.parent.mkdir()
     bad.write_text(

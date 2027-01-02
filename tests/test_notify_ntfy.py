@@ -1,19 +1,12 @@
 """Behavior tests for .github/actions/notify-ntfy/notify-ntfy.sh.
 
-The script has two paths that notify nobody and still exit 0: an unset topic,
-and a POST that fails. Both are deliberate — a repo that never opted in must not
-go red, and a dead ntfy server must not add a second red to a workflow that
-already failed. The cost of that choice is that a green notifier run is not
-evidence anybody was told.
+Two paths notify nobody and still exit 0: an unset topic, because a repo that never opted
+in must not go red, and a failed POST, because a dead server must not add a second red.
 
-These tests pin the annotation that closes the gap. Each no-op path must write a
-`::warning::` line, which GitHub renders on the run summary, so "the alert did
-not arrive" is visible without opening a log. The exit status must stay 0 on
-every path, because reddening the notifier is what the annotation exists to
-avoid.
+Each must write a `::warning::` line, which GitHub renders on the run summary, so that
+"the alert did not arrive" is visible.
 
-The script is driven for real against a stubbed `curl`, so the exit status and
-the output are observed rather than asserted about the source text.
+The tests run the real script against a stubbed `curl`.
 """
 
 import subprocess
@@ -32,9 +25,7 @@ def _run(
 ) -> subprocess.CompletedProcess:
     """Run the script with `curl` stubbed to exit CURL_EXIT.
 
-    `curl_exit=None` installs no stub at all, for the paths that must return
-    before they reach curl.
-    """
+    `curl_exit=None` installs no stub, for paths that must return before curl."""
     bindir = tmp_path / "bin"
     bindir.mkdir()
     if curl_exit is not None:
@@ -66,8 +57,7 @@ def test_an_unset_topic_annotates_the_run_instead_of_only_stderr(tmp_path):
     assert proc.returncode == 0, "a repo that never opted in must not go red"
     assert "::warning title=ntfy is not configured::" in proc.stdout
     assert "notified nobody" in proc.stdout
-    # It returned before curl: no stub was installed, so reaching curl would
-    # have been a command-not-found rather than a silent pass.
+    # With no stub installed, an empty record shows that the script returned first.
     assert _curl_argv(tmp_path) == ""
 
 
@@ -91,9 +81,7 @@ def test_every_delivery_failure_is_annotated_not_just_one_code(tmp_path, curl_ex
 def test_a_delivered_notification_raises_no_warning(tmp_path):
     proc = _run(tmp_path, curl_exit=0, NTFY_TOPIC=TOPIC, NTFY_MESSAGE="m")
     assert proc.returncode == 0
-    # Non-vacuity for the two tests above: the marker they assert on is absent
-    # exactly when the message did arrive, so it tracks delivery and not merely
-    # the script having run.
+    # Non-vacuity for the two tests above: the marker tracks delivery, not the run.
     assert "::warning" not in proc.stdout
     assert "notification sent" in proc.stdout
 
@@ -123,9 +111,7 @@ def test_the_message_and_headers_reach_curl(tmp_path):
 
 @pytest.mark.parametrize("curl_exit", [0, 7])
 def test_the_topic_never_appears_in_the_output(tmp_path, curl_exit):
-    # The annotation names the server and the exit code, never the topic. An
-    # annotation is rendered on the run summary, so leaking the topic there is
-    # worse than leaking it into a log.
+    # The run summary renders an annotation, so a topic in it leaks wider than in a log.
     proc = _run(tmp_path, curl_exit=curl_exit, NTFY_TOPIC=TOPIC, NTFY_MESSAGE="m")
     assert TOPIC not in proc.stdout
     assert TOPIC not in proc.stderr
@@ -143,8 +129,8 @@ def test_a_self_hosted_base_url_is_used_and_its_trailing_slash_dropped(tmp_path)
 
 
 def test_a_multiline_title_cannot_smuggle_a_header(tmp_path):
-    # ntfy carries metadata in HTTP headers, which must be single-line. A newline
-    # in the title would otherwise start a header of the caller's choosing.
+    # HTTP headers are single-line, so a newline in the title would start a header of the
+    # caller's choosing.
     _run(
         tmp_path,
         curl_exit=0,

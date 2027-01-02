@@ -4,8 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ci-truth-serum"
-# Computed from package.json — the one file the release pipeline bumps — by
-# ci_truth_serum._version; see [tool.setuptools.dynamic] below.
+# ci_truth_serum._version reads it from package.json.
 dynamic = ["version"]
 description = "Fast, offline pre-commit lints that make a CI pipeline confess what it's hiding."
 readme = "README.md"
@@ -13,13 +12,8 @@ requires-python = ">=3.10"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 keywords = ["pre-commit", "ci", "github-actions", "linter", "supply-chain"]
-# PINNED EXACTLY, not floored. This package is a lint pack: it is installed into
-# a pre-commit venv or a CI job of its own, never resolved alongside an
-# application's dependency graph, so there is no consumer for a range to serve.
-# A floor let every consumer install whatever the index served that day, which
-# put unreviewed bytes of a tree-sitter grammar into the job that runs the hooks.
-# Bump these with `uv lock` in the same commit, so the tested versions and the
-# published ones are the same versions.
+# PINNED EXACTLY: a range would put unreviewed bytes in the job that runs the hooks.
+# Bump these with `uv lock` in the same commit.
 dependencies = [
     "PyYAML==6.0.3",
     "dockerfile-parse==2.0.1",
@@ -36,34 +30,23 @@ dependencies = [
 Homepage = "https://github.com/AlexanderMattTurner/ci-truth-serum"
 
 [project.scripts]
-# Apply half of check-required-reporter: rewrite a repo's branch-protection
-# ruleset to the required checks the workflow annotations declare.
+# Writes the required checks that the workflows declare to the branch ruleset.
 sync-required-checks = "ci_truth_serum.sync_required_checks:main"
-# Repair half of a merge queue that stops merging: hold the grouping and the
-# group sizes at values that can merge, and report the states only a human can
-# fix. Not a pre-commit lint and not in any tier aggregate.
+# Repairs a merge queue that stops merging. Not a pre-commit lint.
 sync-merge-queue = "ci_truth_serum.sync_merge_queue:main"
-# Release verifier: assert the max published npm version, the max v* git tag,
-# and the changelog's top dated heading all agree (its `npm view` call is the
-# only network touch). Not a pre-commit lint and not in any tier aggregate.
+# Checks that npm, the git tags and the changelog agree. Not a pre-commit lint.
 release-canary = "ci_truth_serum.release_canary:main"
-# Run-history sensor: name the workflows whose runs failed before any job
-# started, the one failure shape no static read of the tree can find. Not a
-# pre-commit lint and not in any tier aggregate.
+# Names the workflows whose runs failed before any job started. Not a pre-commit lint.
 startup-failure-scan = "ci_truth_serum.startup_failure_scan:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=7", "pytest-xdist", "ruff", "hypothesis>=6", "pysbd==0.3.4"]
 
 [tool.setuptools.dynamic]
-# The value is computed, not a literal, so setuptools imports this module at
-# build time instead of reading it statically. package.json ships in the sdist
-# (MANIFEST.in), so a build from an unpacked sdist resolves it too.
+# setuptools imports this module at build time, so MANIFEST.in ships package.json.
 version = { attr = "ci_truth_serum._version.__version__" }
 
 [tool.setuptools]
-# The lints are importable/runnable as `ci_truth_serum.check_*`; pre-commit invokes them
-# as `python -m ci_truth_serum.check_foo` from the installed package.
 packages = ["ci_truth_serum"]
 
 [tool.pytest.ini_options]
@@ -74,8 +57,7 @@ markers = [
 
 [tool.ruff]
 target-version = "py310"
-# Govern only this package's own code; the inherited automation harness
-# (.claude/, config/) is out of scope for ci-truth-serum's lint gate.
+# The inherited automation harness is out of scope.
 extend-exclude = [".venv", "node_modules", ".claude", "config"]
 
 [tool.ruff.lint]

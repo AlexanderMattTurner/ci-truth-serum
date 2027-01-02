@@ -1,19 +1,13 @@
-"""Behavior tests for the startup-failure-scan wiring: the weekly workflow, its
-wrapper script, and the routing that carries a finding to a human.
+"""Behavior tests for the startup-failure-scan wiring: the weekly workflow, its wrapper
+script, and the routing that carries a finding to a human.
 
-`release-canary` shipped as a console script nothing in this repo invoked, and
-it rotted unseen until it started dying on this very repo. `startup-failure-scan`
-is the same artifact class, so these tests pin the same properties:
+  * the scheduled workflow runs the wrapper, and the wrapper invokes the declared console
+    script;
+  * a finding fails the run; and
+  * the workflow's own failures reach a human, judged by the repo's routing SSOT
+    (`ci_truth_serum/_cts_failure_routing.py`).
 
-  * the scheduled workflow really runs the wrapper, and the wrapper really
-    invokes the declared console script entry point;
-  * neither the step nor its job is taken off the failure path, so a finding
-    fails the run instead of reporting green; and
-  * that workflow's own failures reach a human, judged by the repo's routing
-    SSOT (`ci_truth_serum/_cts_failure_routing.py`) over the real workflow tree.
-
-The wrapper's exit-status propagation is driven for real against a stubbed `uv`,
-so the behavior is observed and not asserted about the source text.
+The tests run the real wrapper against a stubbed `uv`.
 """
 
 import subprocess
@@ -59,15 +53,13 @@ def test_a_scheduled_workflow_runs_the_wrapper() -> None:
 
 
 def test_the_job_can_read_the_run_history_it_scans() -> None:
-    # `actions: read` is what the runs and jobs listings need. Without it the
-    # scan 403s, and a scan that cannot read reports nothing to fix.
+    # The runs and jobs listings need `actions: read`. Without it the scan 403s.
     job = _scan_doc()["jobs"]["scan"]
     assert job["permissions"]["actions"] == "read"
 
 
 def test_a_finding_is_not_swallowed() -> None:
-    """No `continue-on-error`, and no `if:` that holds only on success — the two
-    ways a wired sensor reports green while finding nothing."""
+    """`continue-on-error` and a success-only `if:` would each hide a finding."""
     doc = _scan_doc()
     job_id, step = _steps_running(doc, SCRIPT_REL)[0]
     job = doc["jobs"][job_id]
@@ -80,8 +72,7 @@ def test_a_finding_is_not_swallowed() -> None:
 
 
 def test_the_wrapper_invokes_a_declared_entry_point() -> None:
-    """The name the wrapper runs is a declared console script, so a rename cannot
-    leave the step invoking a command that no longer exists."""
+    """After a rename, the wrapper must not invoke a command that no longer exists."""
     scripts = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
         "project"
     ]["scripts"]
@@ -96,10 +87,7 @@ def test_the_wrapper_invokes_a_declared_entry_point() -> None:
 def test_the_scan_workflow_failure_reaches_a_human() -> None:
     """A finding turns this workflow red, and that red must reach somebody.
 
-    Judged with the repo's own routing SSOT over the real workflow tree, so a
-    notifier list that stopped naming this workflow fails here rather than
-    silently dropping the alert.
-    """
+    The repo's own routing SSOT judges the real workflow tree."""
     matcher = routing_mod.notifier_matcher()
     docs = [
         yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -154,8 +142,7 @@ def _run_wrapper(
 def test_a_finding_propagates_the_non_zero_exit(tmp_path) -> None:
     proc = _run_wrapper(tmp_path, scan_exit=1, output="### found it")
     assert proc.returncode == 1
-    # The report still reaches the summary. `set -e` on the assignment would
-    # have ended the script with the finding trapped in a variable.
+    # `set -e` on the assignment could end the script with the finding still in a variable.
     assert "### found it" in proc.summary
 
 
@@ -179,8 +166,7 @@ def test_the_wrapper_demands_a_repo_argument() -> None:
 
 @pytest.mark.parametrize("scan_exit", [2, 3])
 def test_an_unexpected_exit_status_is_passed_through(tmp_path, scan_exit) -> None:
-    # A crash inside the scan is not a finding, and flattening it to 1 would
-    # make an API error read as a broken workflow file.
+    # A crash is not a finding. As exit 1, an API error would read as a broken workflow.
     assert (
         _run_wrapper(tmp_path, scan_exit=scan_exit, output="x").returncode == scan_exit
     )

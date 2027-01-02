@@ -1,9 +1,6 @@
-"""Tests for ci_truth_serum/check_provenance_repo_url.py — the identity lint that pins
-package.json / pyproject.toml repository URLs to the repo the origin remote
-actually names (npm provenance rejects a mismatched repository.url with E422).
-
-Drives ``normalize_repo_url()`` for the normalization rules and ``check_repo()``
-/ ``main()`` against throwaway git repos with real origin remotes.
+"""Tests for ci_truth_serum/check_provenance_repo_url.py, the lint that pins the
+repository URLs in package.json and pyproject.toml to the repo that publishes. npm
+provenance rejects a mismatched repository.url with E422.
 """
 
 import json
@@ -23,9 +20,8 @@ mod = load_hook("check_provenance_repo_url.py", "check_provenance_repo_url")
 def _no_inherited_github_repository(monkeypatch) -> None:
     """Drop `$GITHUB_REPOSITORY` for every test here.
 
-    The check now prefers that variable over the remote, and CI exports it — so
-    without this the whole suite would compare against the repo running the
-    tests, and every origin-remote case would pass or fail for the wrong reason.
+    The check prefers that variable over the remote, and CI exports it, so the
+    origin-remote cases would otherwise judge the repo that runs the tests.
     """
     monkeypatch.delenv("GITHUB_REPOSITORY", raising=False)
 
@@ -123,9 +119,8 @@ def test_no_publish_workflow_tolerates_missing_repository_url(tmp_path) -> None:
 
 
 def test_publish_only_mentioned_in_a_comment_is_not_a_publish(tmp_path) -> None:
-    # Demanding a repository.url off a comment that says the opposite is the
-    # same class as the secret-name false positive: the remedy is a config edit
-    # the repo has no use for.
+    # A comment that says the package is NOT published must not demand a
+    # repository.url.
     repo = _repo(tmp_path)
     _pkg(repo, None)
     wf = repo / ".github" / "workflows"
@@ -140,8 +135,8 @@ def test_publish_only_mentioned_in_a_comment_is_not_a_publish(tmp_path) -> None:
 
 
 def test_publish_after_a_quoted_hash_is_still_seen(tmp_path) -> None:
-    # False-negative guard: a `#` inside a quoted scalar is content, so a real
-    # publish later on the same line must still register.
+    # A `#` inside a quoted scalar is content, so a real publish later on the same
+    # line must still register.
     repo = _repo(tmp_path)
     _pkg(repo, None)
     wf = repo / ".github" / "workflows"
@@ -191,8 +186,8 @@ def test_pyproject_matching_source_key_passes(tmp_path) -> None:
 
 # ── the two trees that hold nothing to compare ───────────────────────────
 def test_a_tree_with_no_manifest_says_it_scanned_nothing(tmp_path, capsys) -> None:
-    # Exit 0 over a tree that declares no repository URL is honest, and silence
-    # about it is not: a clean pass and a check that never ran look the same.
+    # A clean pass and a check that compared nothing both exit 0, so the check
+    # must say which one happened.
     repo = _repo(tmp_path)
     _publish_workflow(repo)
     assert mod.check_repo(repo) == []
@@ -209,9 +204,8 @@ def test_an_unidentified_repo_says_it_scanned_nothing(tmp_path, capsys) -> None:
 
 # ── $GITHUB_REPOSITORY ───────────────────────────────────────────────────
 def test_github_repository_env_outranks_a_stale_origin(tmp_path, monkeypatch) -> None:
-    # The rename case as CI sees it: origin still names the old repo, and npm
-    # signs the provenance bundle with $GITHUB_REPOSITORY, which package.json
-    # already matches.
+    # A rename as CI sees it: origin still names the old repo, and npm signs the
+    # provenance bundle with $GITHUB_REPOSITORY.
     repo = _repo(tmp_path, origin="https://github.com/old/name")
     monkeypatch.setenv("GITHUB_REPOSITORY", "New/Name")
     _pkg(repo, "git+https://github.com/new/name.git")
@@ -219,8 +213,7 @@ def test_github_repository_env_outranks_a_stale_origin(tmp_path, monkeypatch) ->
 
 
 def test_github_repository_env_mismatch_fails(tmp_path, monkeypatch) -> None:
-    # The origin remote agrees with package.json, and the publisher does not.
-    # npm validates against the publisher, so this release dies.
+    # npm validates against the publisher, not the origin remote.
     repo = _repo(tmp_path)
     monkeypatch.setenv("GITHUB_REPOSITORY", "other/publisher")
     _pkg(repo, "https://github.com/real/owner-repo")
@@ -232,8 +225,7 @@ def test_github_repository_env_mismatch_fails(tmp_path, monkeypatch) -> None:
 def test_github_repository_env_pins_identity_without_any_remote(
     tmp_path, monkeypatch
 ) -> None:
-    # A checkout with no origin was skipped entirely. The variable alone is
-    # enough to judge it.
+    # The variable alone is enough to judge a checkout with no origin.
     repo = _repo(tmp_path, origin=None)
     monkeypatch.setenv("GITHUB_REPOSITORY", "real/owner-repo")
     _pkg(repo, "https://github.com/upstream/owner-repo")
@@ -253,14 +245,9 @@ def test_malformed_github_repository_falls_back_to_origin(
 # ── rename redirects ─────────────────────────────────────────────────────
 def _fake_git(tmp_path, monkeypatch, redirect_to: str | None, delay: float = 0):
     """Put a `git` on PATH that answers `ls-remote` itself and delegates every
-    other subcommand to the real git.
-
-    A rename redirect cannot be staged locally — it needs an HTTP server that
-    answers 301 — so the probe's transport is the one part stubbed. Everything
-    else the check runs (`remote get-url`, the repo setup) stays real git. The
-    stub appends one line per call to `calls.txt`, which is how a test proves
-    the probe ran once, or never.
-    """
+    other subcommand to the real git. A real rename redirect needs an HTTP server
+    that answers 301. The stub appends one line per call to `calls.txt`, so a test
+    can count the probes."""
     real_git = shutil.which("git")
     assert real_git, "git must be on PATH"
     calls = tmp_path / "calls.txt"
@@ -290,8 +277,8 @@ def _fake_git(tmp_path, monkeypatch, redirect_to: str | None, delay: float = 0):
 
 
 def test_renamed_repo_clears_the_mismatch(tmp_path, monkeypatch) -> None:
-    # The rename case in a plain clone: origin holds the old URL, package.json
-    # holds the new name, and the old URL redirects to the new one.
+    # A rename in a plain clone: origin holds the old URL, which redirects to the
+    # new name that package.json holds.
     repo = _repo(tmp_path, origin="https://github.com/old/name")
     _pkg(repo, "git+https://github.com/real/new-name.git")
     calls = _fake_git(tmp_path, monkeypatch, "https://github.com/real/new-name.git/")
@@ -302,8 +289,7 @@ def test_renamed_repo_clears_the_mismatch(tmp_path, monkeypatch) -> None:
 def test_a_url_that_is_not_the_redirect_target_still_fails(
     tmp_path, monkeypatch
 ) -> None:
-    # Non-vacuity for the probe: following the redirect must clear the renamed
-    # name only, never every mismatch.
+    # The redirect clears the renamed name only, never every mismatch.
     repo = _repo(tmp_path, origin="https://github.com/old/name")
     _pkg(repo, "git+https://github.com/upstream/template.git")
     _fake_git(tmp_path, monkeypatch, "https://github.com/real/new-name.git/")
@@ -320,8 +306,7 @@ def test_origin_that_does_not_redirect_still_fails(tmp_path, monkeypatch) -> Non
 
 
 def test_two_mismatches_probe_the_remote_once(tmp_path, monkeypatch) -> None:
-    # The probe is a network call, so a repo that declares the same stale URL in
-    # both manifests must not pay for it twice.
+    # The probe is a network call, so two manifests must not pay for it twice.
     repo = _repo(tmp_path, origin="https://github.com/old/name")
     _pkg(repo, "git+https://github.com/upstream/template.git")
     (repo / "pyproject.toml").write_text(
@@ -334,8 +319,8 @@ def test_two_mismatches_probe_the_remote_once(tmp_path, monkeypatch) -> None:
 
 
 def test_a_pinned_identity_never_probes_the_network(tmp_path, monkeypatch) -> None:
-    # $GITHUB_REPOSITORY IS the publisher npm validates against, so a redirect
-    # cannot excuse a mismatch with it — and the probe must not run.
+    # npm validates against $GITHUB_REPOSITORY, so a redirect cannot excuse a
+    # mismatch with it, and the probe must not run.
     repo = _repo(tmp_path, origin="https://github.com/old/name")
     monkeypatch.setenv("GITHUB_REPOSITORY", "real/new-name")
     _pkg(repo, "git+https://github.com/old/name.git")
@@ -353,7 +338,7 @@ def test_a_clean_repo_never_probes_the_network(tmp_path, monkeypatch) -> None:
 
 
 def test_redirect_probe_reads_the_warning_from_stderr(tmp_path, monkeypatch) -> None:
-    # Drives the probe on its own: the redirect target comes back normalized.
+    # The redirect target comes back normalized.
     repo = _repo(tmp_path, origin="https://github.com/old/name")
     _fake_git(tmp_path, monkeypatch, "https://github.com/Real/New-Name.git/")
     assert mod.redirected_origin_repo(repo) == "real/new-name"

@@ -1,15 +1,7 @@
 """The README's documented `rev:` pins must resolve for a consumer.
 
-The bug class this pins closed: the README instructed `rev: v0.1.0` while no
-such tag or release existed — every copy-pasted consumer config failed at
-`pre-commit install-hooks` with an unreachable rev. Releases here tag
-`v<package.json version>` (`tag-release.sh` reads that file and nothing else,
-and release_canary asserts the max `v*` tag, the published version, and the
-changelog agree), so a README rev is guaranteed to resolve exactly when it
-names the version in package.json: the release that ships this README also
-creates that tag. Comparing against package.json rather than a second copy of
-the version is what makes this a real check — two stale copies agree with each
-other while every consumer's pin still 404s.
+A release tags `v<package.json version>` (`tag-release.sh`), so a README rev resolves
+when it names that version. A wrong rev fails at `pre-commit install-hooks`.
 """
 
 import json
