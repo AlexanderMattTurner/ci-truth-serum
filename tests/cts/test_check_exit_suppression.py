@@ -1,8 +1,5 @@
-"""Tests for ci_truth_serum/check_exit_suppression.py — the pre-commit lint that bans
-unjustified exit-status suppression (`|| true` / `|| :`).
-
-Drives `violations()` directly so each rule is asserted in isolation.
-"""
+"""Tests for ci_truth_serum/check_exit_suppression.py, the lint that bans an
+unjustified `|| true` or `|| :`."""
 
 import subprocess
 import sys
@@ -26,9 +23,7 @@ mod = load_hook("check_exit_suppression.py", "check_exit_suppression")
         "git config --get-all x || true",
         # `|| :` is the same no-op suppressor as `|| true`
         "reap_volumes || :",
-        # a suppressor glued to a following metacharacter (no trailing space) must
-        # still fire: the `&` / `;` terminates the list, so `true` is the whole
-        # right operand.
+        # `&` or `;` ends the list, so the suppressor fires with no space after it
         "cleanup || true&",
         "cleanup || true;next_cmd",
         "cleanup || :;next_cmd",
@@ -41,8 +36,7 @@ def test_fires_on_output_kept_suppression(line: str) -> None:
 @pytest.mark.parametrize(
     "line",
     [
-        # a longer command NAMED true... is not the `true`/`:` builtin, so it must
-        # NOT fire (negative control for the glued-metacharacter positives above).
+        # a longer command NAMED true... is not the builtin
         "run_thing || truelove",
         "run_thing || true-ish",
     ],
@@ -92,8 +86,7 @@ def test_annotation_on_preceding_line() -> None:
 
 
 def test_annotation_two_lines_above_does_not_count() -> None:
-    # The opt-out must be on the same or the immediately-preceding line — a stale
-    # annotation further up must not silence an unrelated suppressor.
+    # An annotation further up must not silence an unrelated suppressor.
     text = "# allow-exit-suppress: something else\ndo_a_real_thing\nls -la || true\n"
     assert mod.violations(text) == [3]
 
@@ -101,9 +94,9 @@ def test_annotation_two_lines_above_does_not_count() -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        # bare annotation, no colon / no reason -> does not suppress
+        # no colon and no reason
         "reap || true  # allow-exit-suppress",
-        # colon but an empty reason -> does not suppress
+        # a colon and an empty reason
         "reap || true  # allow-exit-suppress:",
         "reap || true  # allow-exit-suppress:   ",
     ],
@@ -113,15 +106,12 @@ def test_bare_annotation_without_reason_still_fires(text: str) -> None:
 
 
 def test_bare_annotation_on_preceding_line_does_not_suppress() -> None:
-    # A reasonless opt-out on the line above is treated as absent, so the suppressor
-    # on the next line is still flagged (at its own physical line).
     text = "# allow-exit-suppress\nls -la || true\n"
     assert mod.violations(text) == [2]
 
 
 def test_multiline_pipe_continuation_is_joined() -> None:
-    # A command whose `$( … )` capture spans a trailing-pipe continuation must be
-    # analyzed whole: the `|| true` is inside the capture, so it must not fire.
+    # The `|| true` belongs to the whole `$( … )` capture across the trailing pipe.
     text = "out=$(gen_thing |\n  filter_thing) || true\n"
     assert mod.violations(text) == []
 
@@ -132,10 +122,8 @@ def test_multiline_backslash_continuation_is_joined() -> None:
 
 
 def test_multiline_open_paren_capture_is_not_flagged() -> None:
-    # A value capture whose `$( … )` body spans lines with NO trailing-operator
-    # continuation (the line just ends in an open `$(`). The `|| true` inside is part
-    # of the capture, exactly like the single-line `var=$(cmd || true)` form, so it
-    # must not fire. This is the case the trailing-`|`/`\` join alone missed.
+    # An open `$(` continues the capture with no trailing operator, so this is the
+    # `var=$(cmd || true)` form.
     text = "result=$(\n  some_command || true\n)\n"
     assert mod.violations(text) == []
 
@@ -146,31 +134,25 @@ def test_multiline_process_substitution_capture_is_not_flagged() -> None:
 
 
 def test_suppression_after_a_closed_multiline_capture_still_fires() -> None:
-    # The capture ENDS at its closing paren: a real `|| true` on a later line is
-    # still flagged, at its own physical line — an opening `$(` must not swallow
-    # everything after it.
+    # The capture ENDS at its closing paren, so the later line is still flagged.
     text = "out=$(\n  gen\n)\nreal_cmd || true\n"
     assert mod.violations(text) == [4]
 
 
 def test_escaped_backtick_does_not_mask_a_real_suppression() -> None:
-    # An escaped backtick (`\``) is a literal, not a substitution delimiter, so the
-    # `|| true` after it is at statement level, not inside a capture — a
-    # backtick-parity count read it as captured and missed the suppression.
+    # An escaped backtick is a literal, so the `|| true` after it is not captured.
     text = "val=foo\\`bar ; cleanup || true\n"
     assert mod.violations(text) == [1]
 
 
 def test_dangling_final_continuation_is_still_scanned() -> None:
-    # A file ending mid-continuation (last line trails in `|`, no resolving line)
-    # must still be analyzed — the suppressor on it is not silently dropped.
+    # The last line ends in a continuation that no line resolves.
     assert mod.violations("ls -la || true |") == [1]
 
 
 def _is_shell(path: Path) -> bool:
-    """Match the pre-commit hook's `types: [shell]` selection: a .bash/.sh file,
-    or an extensionless script whose shebang names a shell — so the test scans the
-    same set the hook does."""
+    """The pre-commit hook's `types: [shell]` selection: a .bash/.sh file, or an
+    extensionless script whose shebang names a shell."""
     if path.suffix in (".bash", ".sh"):
         return True
     if path.suffix:
@@ -185,9 +167,7 @@ def _is_shell(path: Path) -> bool:
 def test_main_wires_violations_and_message(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """main() runs this script's detector through the shared loop with its own
-    message. The generic loop behaviour (skip-unreadable, exit codes) is covered
-    once in test_cts_linecheck.py; here we only pin that main() emits THIS message."""
+    """main() emits THIS message; test_cts_linecheck.py covers the shared loop."""
     bad = tmp_path / "bad.sh"
     bad.write_text("teardown || true\n", encoding="utf-8")
     assert mod.main([str(bad)]) == 1
@@ -212,8 +192,7 @@ def _run_script(*paths: str) -> subprocess.CompletedProcess[str]:
     ],
 )
 def test_script_rejects_suppression(tmp_path: Path, line: str) -> None:
-    """The real script exits non-zero and names the offending file:line for both
-    suppressor spellings."""
+    """The script exits non-zero and names file:line for both suppressors."""
     bad = tmp_path / "bad.sh"
     bad.write_text(line, encoding="utf-8")
     proc = _run_script(str(bad))
@@ -222,8 +201,7 @@ def test_script_rejects_suppression(tmp_path: Path, line: str) -> None:
 
 
 def test_script_accepts_annotated_and_captured(tmp_path: Path) -> None:
-    """Negative control: an annotated suppressor, a value capture, and a
-    discarded-output suppressor are all accepted (exit 0)."""
+    """An annotated suppressor, a value capture, and discarded output all pass."""
     good = tmp_path / "good.sh"
     good.write_text(
         "reap || true  # allow-exit-suppress: best-effort GC reaper\n"
@@ -237,9 +215,7 @@ def test_script_accepts_annotated_and_captured(tmp_path: Path) -> None:
 
 
 def test_own_shell_tree_is_clean() -> None:
-    """ci-truth-serum's own shell hooks must pass — a new unannotated `|| true`
-    there turns this red, proving the check is wired to real sources, not just unit
-    cases. Scoped to hooks/ (the package's own scripts)."""
+    """ci-truth-serum's own shell hooks must pass."""
     tracked = subprocess.check_output(
         ["git", "ls-files", "ci_truth_serum/"], text=True, cwd=REPO_ROOT
     ).split()
@@ -257,11 +233,8 @@ def test_own_shell_tree_is_clean() -> None:
 
 # ── The mutating-git exception to the output-discard allowance ────────────────
 #
-# `>/dev/null || true` is normally accepted: nothing is left to surface. For a git
-# command that changes the worktree/index/history the reasoning inverts — the exit
-# status is the only evidence the mutation ran, and the next command reads the tree
-# it was supposed to produce, so the failure becomes a wrong answer rather than a
-# silence.
+# `>/dev/null || true` normally passes. For a git command that changes the worktree,
+# index or history, the exit status is the only evidence that the change happened.
 @pytest.mark.parametrize(
     "line",
     [
@@ -310,8 +283,7 @@ def test_a_bare_annotation_does_not_excuse_a_mutating_git_command() -> None:
 
 
 def test_a_mutating_git_command_inside_a_capture_stays_allowed() -> None:
-    """A value capture is empty-on-failure and the caller already handles that —
-    the mutation exception narrows the OUTPUT-DISCARD allowance, not this one."""
+    """The mutation exception narrows the OUTPUT-DISCARD allowance, not the capture one."""
     assert mod.violations('v=$(git merge "$b" >/dev/null || true)\n') == []
 
 
@@ -320,8 +292,7 @@ def test_a_non_git_command_keeps_the_output_discard_allowance() -> None:
 
 
 def test_every_declared_mutating_verb_is_actually_refused() -> None:
-    """Iterate the lint's own verb list rather than restating it: a verb added to
-    the set and then misspelled would otherwise pass unnoticed."""
+    """Iterate the lint's own verb list, so a misspelled verb fails here."""
     verbs = sorted(mod._GIT_MUTATION_VERBS)
     assert len(verbs) >= 10
     for verb in verbs:
@@ -330,15 +301,10 @@ def test_every_declared_mutating_verb_is_actually_refused() -> None:
 
 
 # ── The grammar decides what is code: strings and heredoc bodies are not ──────
-#
-# The suppressor is a `||` list node whose right operand is the `true`/`:` builtin,
-# so text that merely SPELLS one is never a finding. This is what retired the
-# lint's enumerated "commands that only print" excuse list — a project's own logger
-# names are unenumerable, and a string argument is never code whatever prints it.
 @pytest.mark.parametrize(
     "text",
     [
-        # an arbitrary project logger, in neither this lint's nor _cts_linecheck's list
+        # a project logger that neither this lint nor _cts_linecheck lists
         'gb_warn "do not write cmd || true here"',
         "gb_warn 'do not write cmd || true here'",
         'cg_note "cmd || true is banned"',
@@ -346,13 +312,12 @@ def test_every_declared_mutating_verb_is_actually_refused() -> None:
         # the suppressor is an argument of a command that does something else
         'grep -n "|| true" -- "$file"',
         'printf "%s\\n" "cmd || true"',
-        # a `;` / `|` / `&&` inside a string separates nothing, so the surrounding
-        # command is unchanged — here one whose output IS discarded
+        # an operator inside a string separates nothing, so the output IS discarded
         'foo >/dev/null "a; b" || true',
         'foo >/dev/null "a | b" || true',
         'foo >/dev/null "a && b" || true',
-        # a git MUTATION named inside a string is text: the command being suppressed
-        # is `printer`, which keeps the output-discard allowance
+        # a git MUTATION named inside a string is text, so `printer` keeps the
+        # output-discard allowance
         'printer >/dev/null "git merge x" || true',
         # heredoc bodies are data, quoted and unquoted alike
         "cat <<'EOF' > doc.txt\nrun cmd || true here\nEOF\n",
@@ -368,26 +333,19 @@ def test_text_that_only_spells_a_suppressor_does_not_fire(text: str) -> None:
 @pytest.mark.parametrize(
     "text,expected",
     [
-        # POSITIVE MARKERS pairing with the negatives above: the same shapes with the
-        # suppressor as real code still fire, so those cases prove the grammar
-        # distinction and not a detector that stopped firing at all.
+        # Non-vacuity: the same shapes fire when the suppressor is real code.
         ('gb_warn "do not write cmd || true here"\nreal_cleanup || true\n', [2]),
         (
             "cat <<'EOF' > doc.txt\nrun cmd || true here\nEOF\nreal_cleanup || true\n",
             [4],
         ),
-        # a redirect spelled INSIDE a string is not a redirect, so the output is
-        # still on the terminal and the allowance does not apply (the text scan this
-        # replaced read the quoted `2>/dev/null` as a real discard and missed this)
+        # a redirect spelled INSIDE a string discards nothing
         ('foo "2>/dev/null" || true', [1]),
-        # the capture allowance is decided from the substitution node, not from an
-        # unbalanced `$(` to the left: this one is CLOSED before the suppressor
+        # this `$(` is CLOSED before the suppressor
         ('foo "$(bar)" || true', [1]),
-        # a discard on the FIRST branch does not excuse the last one, whose status is
-        # the one being suppressed
+        # a discard on the FIRST branch does not excuse the last one
         ("a >/dev/null && b || true", [1]),
-        # …nor does one belonging to a command NESTED under the suppressed one: the
-        # allowance needs a redirect on the suppressed command itself
+        # nor does a discard on a NESTED command
         ("diff <(a >/dev/null) <(b) || true", [1]),
         ("{ a >/dev/null; b; } || true", [1]),
     ],
@@ -399,9 +357,8 @@ def test_real_suppressions_still_fire(text: str, expected: list[int]) -> None:
 def test_pathological_input_fails_loudly(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """An input the grammar refuses to parse (tree-sitter-bash allocates
-    quadratically on chained pipelines) is reported and exits 1 — never skipped as
-    a silent no-findings pass — and the paths beside it are still checked."""
+    """main() reports input that the grammar refuses, exits 1, and still checks the
+    other paths. tree-sitter-bash allocates quadratically on chained pipelines."""
     pathological = tmp_path / "huge.sh"
     pathological.write_text("cmd " + "| cmd " * 3000 + "\n", encoding="utf-8")
     with pytest.raises(sys.modules["_cts_bash_ast"].PathologicalInputError):
@@ -429,8 +386,7 @@ def test_suppression_inside_a_shell_c_body_is_flagged(text: str) -> None:
 
 
 def test_multiline_shell_c_body_reports_the_enclosing_file_line() -> None:
-    """A finding on the body's third line lands on the file line that carries it,
-    which is where the reader writes the annotation."""
+    """A finding inside the body lands on the file line that carries it."""
     src = 'echo start\nbash -c "\n  setup\n  cleanup || true\n"\n'
     assert mod.violations(src) == [4]
 
@@ -441,26 +397,22 @@ def test_multiline_shell_c_body_reports_the_enclosing_file_line() -> None:
         # every allowance the outer rules grant holds one quoting layer down
         "bash -c 'cleanup >/dev/null || true'",
         "bash -c 'v=$(cmd) || true'",
-        # a capture around the whole call is the outer exemption, and the body
-        # must not report through it
+        # the capture exempts the whole call, its body included
         "out=$(bash -c 'cleanup || true')",
         # the annotation is read off the enclosing file's line
         "bash -c 'cleanup || true'  # allow-exit-suppress: best-effort reaper",
-        # not a shell, so the argument is a datum this lint cannot read as code
+        # not a shell, so the argument is data
         "docker run img 'cleanup || true'",
-        # a body carrying an escape is NOT the script bash runs, so it is skipped
-        # rather than guessed at
+        # a body with an escape is NOT the script bash runs, so the lint skips it
         'bash -c "printf \\"x\\"; cleanup || true"',
         # `-c` with no quoted body names no script
         "bash -c $script",
         # a `|| true` in an argument that is not the `-c` body is still data
         "bash script.sh 'cleanup || true'",
-        # the body is the argument IMMEDIATELY after `-c`; a later one is a
-        # positional for the script, not the script
+        # only the argument IMMEDIATELY after `-c` is the script
         "bash -c script.sh 'cleanup || true'",
-        # the shell must BE the command word: behind a wrapper the same tokens
-        # can equally be a printer's arguments (`echo bash -c "x || true"`), and
-        # the grammar cannot tell those apart
+        # the shell must BE the command word: behind a wrapper the same words can
+        # be a printer's arguments (`echo bash -c "x || true"`)
         'timeout 5 bash -c "cleanup || true"',
     ],
 )
@@ -495,8 +447,7 @@ def test_shell_c_body_precision(text: str) -> None:
         'v="$(jq -r .version pkg.json;)" || true\n',
         # `env` is transparent to the wrapped producer, like `command`/`sudo`
         'v="$(env jq -r .version pkg.json || true)"\n',
-        # `env`'s own flags and NAME=VALUE operands must not be read as the
-        # wrapped command
+        # `env`'s own flags and NAME=VALUE operands are not the wrapped command
         'v="$(env -i FOO=bar jq -r .version pkg.json || true)"\n',
         'v="$(env --unset=FOO jq -r .version pkg.json || true)"\n',
     ],
@@ -508,8 +459,7 @@ def test_fires_on_a_suppressed_producer_capture(text: str) -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        # the ordinary idiom the capture allowance keeps: an empty-on-failure
-        # capture of a command that is not a producer
+        # an empty-on-failure capture of a command that is not a producer
         'f="$(grep -E "^x" list || true)"\n',
         'r="$(git rev-parse HEAD 2>/dev/null || true)"\n',
         'd="$(find . -name x || true)"\n',
@@ -519,10 +469,8 @@ def test_fires_on_a_suppressed_producer_capture(text: str) -> None:
         # bare `curl` prints the error page as ordinary output
         'b="$(curl -sS -o /dev/null -w "%{http_code}" https://example.test/x || true)"\n',
         'b="$(curl -sS --max-time 5 https://example.test/x || true)"\n',
-        # --fail-early stops curl on the first TRANSFER error; unlike --fail /
-        # --fail-with-body it does not turn an HTTP error into a nonzero exit,
-        # so the response body is still ordinary output, not a producer's
-        # own failure report
+        # --fail-early stops on a TRANSFER error; unlike --fail, it does not turn
+        # an HTTP error into a nonzero exit
         'b="$(curl --fail-early https://example.test/x || true)"\n',
         'l="$(gh pr list --limit 1 || true)"\n',
         # `env` with no wrapped command at all is not a producer
@@ -531,8 +479,7 @@ def test_fires_on_a_suppressed_producer_capture(text: str) -> None:
         'v="$(! jq -r .version pkg.json)" || true\n',
         # same-line opt-out annotation
         'v="$(gh api repos/o/r || true)"  # allow-exit-suppress: probe treats an unreachable API as inconclusive\n',
-        # the two-probe audit (shell-lint-parsing.md): a producer capture spelled
-        # inside a message string or a heredoc body holds no commands at all
+        # a producer capture inside a message string or a heredoc body is data
         "gb_warn 'v=\"$(jq -r .version pkg.json || true)\"'\n",
         "cat <<'EOF' > doc.txt\nv=\"$(jq -r .version pkg.json || true)\"\nEOF\n",
     ],
@@ -541,8 +488,7 @@ def test_clean_producer_captures_do_not_fire(text: str) -> None:
     assert mod.violations(text) == []
 
 
-# ── producer_only: a consumer that wants the captured-producer rule alone,
-# over a tree wider than it has ever enforced the uncaptured rule on ──────────
+# ── producer_only: the captured-producer rule alone ──────────────────────────
 def test_producer_only_still_flags_a_captured_producer() -> None:
     assert mod.violations('v="$(gh api repos/o/r || true)"\n', producer_only=True) == [
         1
@@ -550,9 +496,7 @@ def test_producer_only_still_flags_a_captured_producer() -> None:
 
 
 def test_producer_only_skips_the_uncaptured_rule() -> None:
-    """The uncaptured rule (bare `|| true` with output kept) is what
-    `producer_only` exists to skip — a consumer scoped wider than it has ever
-    checked that rule must not suddenly inherit it."""
+    """`producer_only` skips the uncaptured rule (bare `|| true` with output kept)."""
     assert mod.violations("some_teardown_func || true\n", producer_only=True) == []
 
 
@@ -580,6 +524,6 @@ def test_main_producer_only_flag(
 
 
 def test_a_comment_inside_the_or_chain_hides_no_suppressor() -> None:
-    """A comment line between `||` and `true` is a child of the `list` node, so
-    counted as an operand it hid the suppressor behind it."""
+    """A comment line between `||` and `true` is a child of the `list` node, so the
+    lint must not read it as the operand."""
     assert mod.violations("#!/bin/bash\nmake ||\n  # why\n  true\n") == [2]

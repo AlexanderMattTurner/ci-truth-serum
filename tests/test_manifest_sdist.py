@@ -1,16 +1,10 @@
-"""The sdist self-sufficiency invariant that MANIFEST.in states but never tests.
+"""The sdist must ship ``package.json``, which ``ci_truth_serum._version`` reads.
 
-``MANIFEST.in`` says ``package.json`` must ship in the sdist: ``ci_truth_serum.
-_version`` reads it as the release SSOT, so a build from an unpacked sdist that
-lacks it cannot resolve its own version. Nothing built an sdist to check that
-claim, so a dropped ``include package.json`` line would ship silently.
+Without it, a build from an unpacked sdist cannot resolve its own version.
 
-The build here copies the git-tracked tree into a fresh ``tmp_path`` rather than
-building the working repo directly. The working repo can carry a stale
-``ci_truth_serum.egg-info/SOURCES.txt`` from an earlier build, and setuptools
-reuses that cached file list instead of recomputing it from ``MANIFEST.in`` --
-which would let this test pass even with a broken ``MANIFEST.in``, exactly the
-gap it exists to close.
+The test builds a fresh copy of the tracked tree. The working repo can carry a stale
+``ci_truth_serum.egg-info/SOURCES.txt``, and setuptools reuses that file list instead of
+``MANIFEST.in``, so a broken ``MANIFEST.in`` would pass.
 """
 
 import json
@@ -25,10 +19,7 @@ from tests._helpers import REPO_ROOT
 def _clean_tree_copy(dest: Path) -> None:
     """Copy every git-tracked file under REPO_ROOT into DEST.
 
-    ``git ls-files`` reads the current working tree's tracked-file list (so
-    uncommitted edits to a tracked file are picked up) while skipping anything
-    ``.gitignore`` excludes, in particular the ``*.egg-info/`` build cache.
-    """
+    ``git ls-files`` skips the ignored ``*.egg-info/`` build cache."""
     tracked = subprocess.run(
         ["git", "ls-files", "-z"],
         cwd=REPO_ROOT,
@@ -77,6 +68,5 @@ def test_sdist_ships_package_json_and_rebuilds_from_itself(tmp_path: Path) -> No
     )
     assert json.loads(manifest.read_text(encoding="utf-8"))["name"] == "ci-truth-serum"
 
-    # The real failure mode: a build run a second time, from inside the
-    # unpacked sdist and with no git checkout available, must still succeed.
+    # A second build, from inside the unpacked sdist and with no git checkout.
     _build_sdist(sdist_root, tmp_path / "dist2")

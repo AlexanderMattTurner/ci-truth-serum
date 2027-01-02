@@ -1,17 +1,11 @@
-"""Property/fuzz tests for ci_truth_serum/_cts_comments and its ci_truth_serum/_cts_js_ast
-parser — the shared "which lines carry narration" layer under the four
-comment-reading lints.
+"""Property/fuzz tests for ci_truth_serum/_cts_comments and its _cts_js_ast parser.
 
-Those lints are fed whatever bytes are staged, in five languages, so the
-invariants that must hold for ALL inputs are pinned here rather than only
-transitively through each ``violations()``:
+For ALL inputs, in every language:
 
-  * ``comment_lines`` never raises on any (text, path) pair, in any language;
+  * ``comment_lines`` never raises;
   * every reported line number is a real 1-based line of the text;
-  * the reported body is text that actually occurs on that line — a comment the
-    grammar located, never a fragment the extractor invented;
-  * the result is deterministic, and choosing the grammar by path never depends
-    on the content.
+  * the reported body occurs on that line;
+  * the result is deterministic, and the path alone picks the grammar.
 """
 
 import string
@@ -25,9 +19,8 @@ comments = load_hook("_cts_comments.py", "fuzz_comments")
 sources = load_hook("_cts_sources.py", "fuzz_comments_sources")
 js_ast = load_hook("_cts_js_ast.py", "fuzz_js_ast")
 
-# Fragments that exercise the constructs a text scan gets wrong: delimiters
-# opened inside strings, block comments split over lines, heredocs, and a
-# trailing `#`/`//` with and without the surrounding space the heuristic needed.
+# Constructs a text scan gets wrong: delimiters inside strings, split block comments,
+# heredocs, and a trailing `#`/`//` with and without a space.
 _TOKENS = [
     "// line",
     "/* block */",
@@ -51,8 +44,8 @@ _TOKENS = [
     "/*",
     "*/",
 ]
-# Escapes so no invisible byte hides here: RLO, ZWSP, ZWJ, BOM, combining accent,
-# astral emoji, and the two Unicode line separators JS treats as terminators.
+# Escapes, so no invisible byte hides here: RLO, ZWSP, ZWJ, BOM, combining accent,
+# astral emoji, and the two Unicode line separators that end a line in JS.
 _WEIRD = "\u202e\u200b\u200d\ufeff\u0301\U0001f600\u2028\u2029"
 _LINE = st.one_of(
     st.sampled_from(_TOKENS),
@@ -84,8 +77,8 @@ def _sources(draw) -> str:
 
 
 @given(_sources(), _PATHS)
-# A lone `\r` is a line break to Python's grammar and to no other here, so the
-# readers and this oracle both number lines through `source_lines`.
+# A lone `\r` breaks a line only in Python's grammar, so the readers and this oracle
+# both number lines through `source_lines`.
 @example(source="[\n\r0\n// line\n/* block */", path="a.py")
 @example(source="[\n\r0\n// line", path="a.py")
 def test_comment_lines_never_crashes_and_reports_real_lines(
@@ -95,9 +88,7 @@ def test_comment_lines_never_crashes_and_reports_real_lines(
     lines = sources.source_lines(source, path)
     for lineno, body in found.items():
         assert 1 <= lineno <= len(lines)
-        # Every fragment on the line must occur on that line: an extractor that
-        # slid a span (a block comment's rows, a multibyte column) would report
-        # narration the author never wrote there.
+        # An extractor that slid a span would report text the line does not hold.
         for fragment in body.split("\n"):
             assert fragment in lines[lineno - 1]
 
@@ -109,9 +100,8 @@ def test_comment_lines_is_deterministic(source: str, path: str) -> None:
 
 @given(_sources())
 def test_grammar_choice_is_a_function_of_the_path_alone(source: str) -> None:
-    """A `.ts` file full of shell, or a `.sh` file full of JSX, must still be
-    parsed by the grammar its path names — a content sniff would make a lint's
-    verdict depend on how much of a file an attacker can shape."""
+    """A content sniff would let whoever shapes the file pick the grammar, and so change
+    a lint's verdict."""
     assert js_ast.is_js_source("a.ts") and not js_ast.is_js_source("a.sh")
     assert comments.comment_lines(source, "a.ts") == comments.js_comments(
         source, "a.ts"
@@ -121,8 +111,7 @@ def test_grammar_choice_is_a_function_of_the_path_alone(source: str) -> None:
 @given(_sources(), st.sampled_from([".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx"]))
 def test_js_parse_never_crashes_and_stays_in_range(source: str, suffix: str) -> None:
     root = js_ast.parse(source, f"a{suffix}")
-    # Not asserted to be a `program`: input that parses to nothing valid yields
-    # an ERROR root, which is tree-sitter reporting rather than crashing.
+    # Input that parses to nothing valid has an ERROR root, not a `program`.
     nbytes = len(source.encode("utf-8"))
     assert 0 <= root.start_byte <= root.end_byte <= nbytes
     for node in root.children:

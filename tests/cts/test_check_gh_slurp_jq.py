@@ -1,11 +1,8 @@
-"""Tests for ci_truth_serum/check_gh_slurp_jq.py — the pre-commit lint banning the
-``gh api --slurp`` flag combinations gh rejects at argument validation.
+"""Tests for ci_truth_serum/check_gh_slurp_jq.py, the lint that bans the
+``gh api --slurp`` flag combinations that gh rejects.
 
-Drives `violations()` directly so each rule is asserted in isolation. Reported
-line numbers are the line the offending `command` node STARTS on (the bash
-grammar's `start_point`), which is where the offending call begins — a
-backslash-continued call is one node, so its flags on later lines are judged
-against its own first line.
+A finding reports the line where the `command` node STARTS, so a
+backslash-continued call reports its first line.
 """
 
 import subprocess
@@ -32,13 +29,12 @@ mod = load_hook("check_gh_slurp_jq.py", "check_gh_slurp_jq")
         'gh api "repos/$R/pulls" --paginate --slurp -t "{{.id}}"',
         # `--flag=value` spelling
         "gh api \"repos/$R/pulls\" --paginate --slurp --jq='.[][]'",
-        # a `|` inside a quoted argument is not a command boundary, so the flags
-        # after it are still gh api's — truncating there would lose the --slurp
+        # a `|` inside a quoted argument does not end the command
         "gh api --paginate --jq '.a | .b' --slurp x",
         'gh api "repos/$R/x?q=a|b" --slurp',
         # a bundled short-flag cluster carrying gh api's `-q`/`-t`
         "gh api -iq '.[][]' --paginate --slurp x",
-        # an argument's own `$( … )` must not end the segment before the flags
+        # an argument's own `$( … )` does not end the command
         "gh api \"$(build_url)\" --paginate --slurp --jq '.[][]'",
         # --slurp without --paginate
         'gh api "repos/$R/pulls" --slurp >/tmp/x.json',
@@ -57,18 +53,14 @@ def test_fires_on_impossible_combination(line: str) -> None:
     [
         # the remedy shape: capture --paginate --slurp, filter in a separate jq
         'all="$(retry_stdout gh api --paginate --slurp "repos/$R/pulls")"',
-        # the remedy with a substituted endpoint (negative control for the
-        # paren-depth segmentation above)
+        # the remedy with a substituted endpoint
         'all="$(gh api --paginate --slurp "$(build_url)")"',
         "gh api --paginate \"repos/$R/pulls\" | jq -s 'add // []'",
         "gh api --paginate --slurp \"repos/$R/p\" | jq -r '.[][].state'",
-        # a DOWNSTREAM command's own short flags are not gh api's flags: the
-        # `column -t` here would collide with gh api's `-t/--template` if the
-        # scan were not confined to the gh api pipeline segment.
+        # `column -t` is a DOWNSTREAM command's flag, not gh api's `-t/--template`
         "gh api --paginate --slurp \"repos/$R/p\" | jq -r '.[][]' | column -t",
         'gh api --paginate --slurp "repos/$R/p" | jq -r . | sort -t: -k2',
-        # a quoted `|` does not open the downstream segment early: the real pipe
-        # after it still bounds the scan, so `column -t` stays out of gh's flags
+        # the same with a quoted `|` before the real pipe
         'gh api "a?q=x|y" --paginate --slurp | jq -r . | column -t',
         # --jq without --slurp is fine
         "gh api \"repos/$R/pulls\" --paginate --jq '.[].number'",
@@ -87,8 +79,7 @@ def test_clean_lines_do_not_fire(text: str) -> None:
 
 
 def test_fires_across_a_backslash_continuation() -> None:
-    # The live shape: `gh api` and its flags span continued lines, so a
-    # same-line-only regex would miss the `--jq` entirely.
+    # `gh api` and its flags span continued lines.
     text = (
         'reviews="$(retry_stdout gh api --paginate --slurp \\\n'
         '  "repos/$R/issues/$PR/comments" \\\n'
@@ -98,27 +89,23 @@ def test_fires_across_a_backslash_continuation() -> None:
 
 
 def test_fires_across_a_multiline_capture_with_no_trailing_operator() -> None:
-    # An unclosed `$(` spans lines with no trailing `\`; the call it contains is
-    # reported on its OWN line, not on the line that opened the capture.
+    # The call reports its OWN line, not the line that opened the capture.
     text = "out=$(\n  gh api --paginate --slurp --jq '.[][]' \"repos/$R/p\"\n)\n"
     assert mod.violations(text) == [2]
 
 
 def test_fires_across_a_trailing_pipe_continuation() -> None:
-    # The `--jq` sits on the gh api segment; the continuation is what carries it.
     text = "gh api --paginate --slurp --jq '.[][]' |\n  tee /tmp/out\n"
     assert mod.violations(text) == [1]
 
 
 def test_pipe_continuation_does_not_import_the_next_command_flags() -> None:
-    # Negative control for the case above: the remedy shape wrapped across the
-    # same trailing-pipe continuation must stay clean.
+    # The remedy shape across the same continuation stays clean.
     text = "gh api --paginate --slurp \"repos/$R/p\" |\n  jq -r '.[][]' | column -t\n"
     assert mod.violations(text) == []
 
 
 def test_continuation_does_not_leak_into_the_next_command() -> None:
-    # A --jq on a LATER, separate command is not part of the gh api call.
     text = (
         'all="$(gh api --paginate --slurp "repos/$R/pulls")"\n'
         "ids=$(gh api --paginate \"repos/$R/x\" --jq '.[].id')\n"
@@ -175,8 +162,7 @@ def test_reports_every_offending_call_in_order() -> None:
 
 
 def test_flags_a_call_whose_last_line_is_left_continued() -> None:
-    # A file ending mid-continuation (trailing `\` with no following line) leaves a
-    # logical line the loop never terminates; it must still be matched.
+    # The file ends in a `\` with no line after it.
     text = 'out=$(gh api --paginate --slurp \\\n  --jq ".[][]" "repos/$R/p" \\\n'
     assert mod.violations(text) == [1]
 
@@ -184,9 +170,7 @@ def test_flags_a_call_whose_last_line_is_left_continued() -> None:
 def test_main_wires_violations_and_message(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """main() runs this script's detector through the shared loop with its own
-    message. The generic loop behaviour (skip-unreadable, exit codes) is covered
-    once in test_cts_linecheck.py; here we only pin that main() emits THIS message."""
+    """main() emits THIS message; test_cts_linecheck.py covers the shared loop."""
     bad = tmp_path / "bad.sh"
     bad.write_text('gh api "repos/$R" --slurp\n', encoding="utf-8")
     assert mod.main([str(bad)]) == 1
@@ -239,15 +223,13 @@ _IDIOM = "gh api --slurp --jq . is rejected at argument validation"
         # A heredoc body is DATA the shell writes out, not a command it runs.
         ("quoted heredoc", f"cat <<'EOF' > doc.txt\n{_IDIOM}\nEOF\n"),
         ("expanding heredoc", f"cat <<EOF > doc.txt\n{_IDIOM}\nEOF\n"),
-        # A message string is text its command prints. `gb_warn` is deliberately
-        # NOT in the shared printer prefix list, so only the grammar (a `string`
-        # argument holds no commands) can keep this clean.
+        # `gb_warn` is NOT in the shared printer prefix list, so only the grammar
+        # can keep this clean.
         ("message string", f'gb_warn "{_IDIOM}"\n'),
         ("here-string", f'grep -q slurp <<<"{_IDIOM}"\n'),
         # A `--jq` inside a documentation string passed to a house helper.
         ("multi-arg message", f'log_hint "remedy" "{_IDIOM}"\n'),
-        # An UNQUOTED printed example: real command words, but the command that
-        # holds them only prints (the shared printer-prefix list).
+        # Real command words, but the command that holds them only prints.
         ("unquoted echo example", f"echo {_IDIOM}\n"),
     ],
 )
@@ -256,24 +238,20 @@ def test_the_idiom_as_data_is_not_a_call(name: str, text: str) -> None:
 
 
 def test_the_data_cases_are_not_vacuous() -> None:
-    """Positive marker for the case above: the very same words, spelled as a real
-    command instead of quoted data, still fire. Without this the parametrization
-    could be passing because the idiom itself stopped being recognized."""
+    """Non-vacuity: the same words as a real command still fire."""
     assert mod.violations("gh api --slurp --jq . repos/x/y\n") == [1]
     assert mod.violations(f'gb_warn "{_IDIOM}"\ngh api --slurp --jq . repos/x\n') == [2]
 
 
 def test_a_redirection_is_not_a_flag() -> None:
-    # `>` and its target are a file_redirect sibling of the command, never an
-    # argument — so the sanctioned capture stays clean even when the redirect
-    # target's own text looks flag-shaped.
+    # `>` and its target are a file_redirect, never an argument, so a flag-shaped
+    # target is no flag.
     assert mod.violations('gh api "$R" --paginate --slurp >"$out"\n') == []
     assert mod.violations('gh api "$R" --paginate --slurp >-q.json\n') == []
 
 
 def test_a_downstream_command_keeps_its_own_flags() -> None:
-    # Each pipeline stage is its own `command` node, so a `jq -t`/`column -t`
-    # after the remedy cannot be read as gh api's `--template`.
+    # Each pipeline stage is its own `command` node.
     text = 'gh api --paginate --slurp "$R" | jq -r . | column -t\n'
     assert mod.violations(text) == []
     # Positive marker: moving the same `-t` onto the gh api call does fire.
@@ -281,9 +259,8 @@ def test_a_downstream_command_keeps_its_own_flags() -> None:
 
 
 def test_annotation_is_read_from_the_widest_span_starting_on_a_line() -> None:
-    """Two flagged calls can begin on the same physical line with different
-    extents; the annotation lookup must cover the WIDER one, or an opt-out on the
-    continued call's own second line would be missed."""
+    """Two flagged calls can start on one line with different extents, so the
+    annotation lookup must cover the WIDER one."""
     text = 'gh api "$A" --slurp && gh api "$B" --slurp \\\n  --jq .\n'
     assert mod.violations(text) == [1]
     annotated = text.replace("--jq .", "--jq . # allow-gh-slurp-jq: reason")
@@ -293,8 +270,7 @@ def test_annotation_is_read_from_the_widest_span_starting_on_a_line() -> None:
 def test_main_routes_workflow_yaml_to_run_blocks(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A `.github/workflows` YAML path has each inline `run:` block scanned as
-    shell and is reported at the STEP's line, not the line inside the block."""
+    """A finding in a workflow's `run:` block reports at the STEP's line."""
     workflows = tmp_path / ".github" / "workflows"
     workflows.mkdir(parents=True)
     bad = workflows / "ci.yaml"
@@ -315,8 +291,7 @@ def test_main_routes_workflow_yaml_to_run_blocks(
 def test_main_skips_non_workflow_yaml(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A YAML file outside `.github/{workflows,actions}` is not shell, so it is
-    not scanned — its `gh api` text is data in some other tool's config."""
+    """A YAML file outside `.github/{workflows,actions}` is not shell."""
     other = tmp_path / "config.yaml"
     other.write_text("note: gh api --slurp --jq . is rejected\n", encoding="utf-8")
     assert mod.main([str(other)]) == 0
@@ -326,8 +301,7 @@ def test_main_skips_non_workflow_yaml(
 def test_main_fails_loudly_on_pathological_input(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """An input the grammar refuses to parse safely is a LOUD failure, never a
-    silent pass — skipping it would false-green the input an adversary controls."""
+    """Input that the grammar refuses fails loudly; a skip would be a false green."""
     huge = tmp_path / "huge.sh"
     huge.write_text("true " + "| true " * 3000 + "\n", encoding="utf-8")
     assert mod.main([str(huge)]) == 1
@@ -335,8 +309,7 @@ def test_main_fails_loudly_on_pathological_input(
 
 
 def test_own_shell_tree_is_clean() -> None:
-    """Dogfood gate: no shell file in this repo carries an impossible gh api call.
-    Non-vacuous because the file list is asserted non-empty."""
+    """No shell file in this repo carries an impossible gh api call."""
     tracked = subprocess.check_output(
         ["git", "ls-files", "*.sh", "*.bash"], text=True, cwd=REPO_ROOT
     ).split()
@@ -359,8 +332,7 @@ def test_own_shell_tree_is_clean() -> None:
     ],
 )
 def test_gh_through_a_literal_alias_is_flagged(src: str) -> None:
-    """The source fixes the command word, so the call is judged as the gh call
-    it is — reported at the line the call is written on."""
+    """A literal assignment fixes the command word, so the lint judges the call."""
     assert mod.violations(src) == [2]
 
 
@@ -372,8 +344,7 @@ def test_gh_through_a_literal_alias_is_flagged(src: str) -> None:
         # the source does not fix the value at all
         'GH=$(command -v gh)\n$GH api repos/o/r --slurp --jq ".[]"\n',
         'GH="${GH_BIN}"\n$GH api repos/o/r --slurp --jq ".[]"\n',
-        # one non-literal assignment anywhere drops the name, even beside a
-        # literal `gh` one
+        # one non-literal assignment anywhere drops the name
         'GH=gh\nGH=$OTHER\n$GH api repos/o/r --slurp --jq ".[]"\n',
         # a name never assigned in this file is not an alias
         '$GH api repos/o/r --slurp --jq ".[]"\n',

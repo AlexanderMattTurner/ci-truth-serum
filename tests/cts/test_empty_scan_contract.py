@@ -1,10 +1,7 @@
-"""Each check must show a result that differs from a check that scanned nothing.
+"""A check that scanned no file must not look like a real pass, which also exits 0.
 
-A check that scanned no file returns 0, and 0 is also the exit code of a real
-pass. These two tests run each member of the tier registry. They prove that no
-check can return that 0 silently. Both tests are contracts across modules, not
-unit tests of one function. Thus they are in this file and not in
-``test_cts_linecheck.py``, which holds the unit tests of ``_cts_linecheck.py``.
+These contracts run every member of the tier registry. ``test_cts_linecheck.py`` holds
+the unit tests of ``_cts_linecheck.py``.
 """
 
 import os
@@ -31,9 +28,7 @@ def _members(*, workflow: bool) -> list[str]:
 def test_every_content_check_refuses_a_run_with_no_files() -> None:
     """No content check may report a clean pass over an empty file list.
 
-    Driven from the tier registry, not a pasted list, so a content check added
-    later without the guard fails here rather than shipping the false green.
-    """
+    The list comes from the tier registry, so it covers a check added later."""
     content = _members(workflow=False)
     assert len(content) > 20, "registry lookup found almost nothing — check the kinds"
     statuses = {
@@ -53,10 +48,8 @@ def test_every_workflow_check_says_so_over_a_tree_with_no_workflows(
 ) -> None:
     """No workflow check may report a silent clean pass over a tree it never scanned.
 
-    Exit 0 is honest here — a repository with no workflow has none to violate —
-    so the assertion is on the notice, which is what tells the two cases apart.
-    Driven from the tier registry so a workflow check added later is covered.
-    """
+    A repository with no workflow violates nothing, so exit 0 is right. Only the
+    notice tells the two cases apart."""
     workflow_checks = _members(workflow=True)
     assert len(workflow_checks) > 15, "registry lookup found almost nothing"
     silent = []

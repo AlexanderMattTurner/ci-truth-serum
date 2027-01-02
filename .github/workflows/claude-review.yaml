@@ -119,8 +119,7 @@ jobs:
         env:
           # GitHub refuses an approval from the Actions token, so try the PATs first.
           # With none, the script stands down.
-          # Every candidate is an account this repo's owner controls, so a fallback
-          # never posts as an account outside the owner's control.
+          # This repo's owner controls every candidate account.
           # token-fallback-ok: designed degradation.
           GH_TOKEN: ${{ secrets.TEMPLATE_SYNC_TOKEN_ORG || secrets.TEMPLATE_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}

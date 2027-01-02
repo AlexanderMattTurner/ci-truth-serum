@@ -1,18 +1,11 @@
-"""Each caller of agent-review pins one commit, and it must name that commit twice.
+"""Each caller of agent-review pins one commit, and must name that commit twice.
 
-`claude-review.yaml` and `review-findings-gate.yaml` call workflows that live in
-agent-review. Each `uses:` line pins the commit, and `reviewer-ref:` names the
-same commit again. The called workflow clones agent-review and checks that
-commit out; the clone runs beside the caller's secrets, so a mismatch runs code
-the caller never pinned. The two callers also pin the SAME commit, because the
-gate reads the review that the reviewer at that commit posted.
+The `uses:` line pins the workflow, and `reviewer-ref:` names the commit that the
+workflow clones and runs beside the caller's secrets. A mismatch runs code that the
+caller never pinned. GitHub gives an input no way to read the `uses:` sha.
 
-The duplication is not a choice. GitHub gives an input no way to read the
-`uses:` sha, and its own fallback for this, `github.job_workflow_sha`, is empty
-on a cross-repository reusable call. That emptiness is what broke every review
-run on 2026-08-26: the clone step refused, and the job went red before it read
-one line of any diff. So the second copy is the fix, and this test is what
-stops the two copies from parting.
+Both callers pin the SAME commit, because the gate reads the review that the reviewer
+at that commit posted.
 """
 
 import re
@@ -23,7 +16,6 @@ import yaml
 from tests._helpers import REPO_ROOT
 
 _WORKFLOWS = REPO_ROOT / ".github" / "workflows"
-# Each caller, and the job in it that calls agent-review.
 _CALLERS = (("claude-review.yaml", "review"), ("review-findings-gate.yaml", "evaluate"))
 _USES_SHA = re.compile(r"@(?P<sha>[0-9a-f]{40})\b")
 

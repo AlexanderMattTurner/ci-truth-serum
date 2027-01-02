@@ -1,14 +1,9 @@
-"""Tests for ci_truth_serum/check_workflow_pipefail.py — the pre-commit lint that bans an
-exit-code-masking pipe in a GitHub Actions step whose shell lacks pipefail
-(`runCmd:`, `shell: sh`, a custom non-pipefail `bash …`, or a `defaults.run`
-override). A `cmd | tee log` there exits with tee's status, so a failing `cmd`
-reports the required check GREEN — the exact obfuscation this guards against.
+"""Tests for ci_truth_serum/check_workflow_pipefail.py, which bans an exit-code-masking
+pipe in a GitHub Actions step whose shell lacks pipefail.
 
-The module is loaded by path and its functions driven directly so every branch
-(shell classification, pipe detection, the opt-out and pipefail escapes, step
-iteration, the actions/-dir glob and main()'s exit code) is asserted in
-isolation, with discovery redirected at the module dir constants so the real
-repo's workflows never leak into a case.
+In such a step `cmd | tee log` exits with tee's status, so a failing `cmd` is green.
+Each test redirects the module's directory constants, so this repo's own workflows
+never reach a case.
 """
 
 import subprocess
@@ -24,10 +19,8 @@ cwp = load_hook("check_workflow_pipefail.py", "check_workflow_pipefail")
 
 
 def test_repo_root_is_the_current_working_directory():
-    # The workflow lints anchor discovery at the repo being scanned: pre-commit runs
-    # them from the consumer repo root, so REPO_ROOT is cwd and WORKFLOWS_DIR /
-    # ACTIONS_DIR hang off it. (The other cases override these, which would mask a
-    # bad module-level default.)
+    # pre-commit runs the lint from the consumer repo's root, so discovery hangs off
+    # cwd. The other cases override these constants and would hide a wrong default.
     assert cwp.REPO_ROOT == Path.cwd()
     assert cwp.WORKFLOWS_DIR == Path.cwd() / ".github" / "workflows"
     assert cwp.ACTIONS_DIR == Path.cwd() / ".github" / "actions"
@@ -82,16 +75,12 @@ def test_shell_has_pipefail_false_for_plain_sh_and_custom_bash():
 
 
 def test_shell_has_pipefail_string_below_bash_is_not_pipefail():
-    # `s == "bash"` must be an equality, not `s <= "bash"`: a shell name that sorts
-    # lexicographically at or below "bash" but isn't it (and has no "pipefail") still
-    # lacks pipefail. Kills the Eq->LtE mutant on the comparison.
+    # "aaa" sorts below "bash", so this kills the Eq->LtE mutant on the comparison.
     assert cwp._shell_has_pipefail("aaa") is False
 
 
 # ── _pipelines (AST-based pipe detection) ────────────────────────────────
 def test_pipelines_detects_real_pipe_only():
-    # Only a genuine pipeline is a pipe: `||` (logical or) and a plain command are
-    # not, and their source lines never appear.
     assert cwp._pipelines("cat x | tee y\nfoo || bar\nbaz\n") == ["cat x | tee y"]
 
 
@@ -107,8 +96,7 @@ def test_pipelines_detects_fd_glued_and_pipe_amp():
 
 
 def test_pipelines_ignores_pipe_in_string_comment_and_heredoc():
-    # A `|` inside a string, a `#` comment, or a heredoc body (quoted or not) is
-    # data, not a pipeline — the grammar never yields a pipeline node for it.
+    # A `|` in a string, a comment or a heredoc body is data, not a pipeline.
     assert cwp._pipelines('echo "a | b"') == []
     assert cwp._pipelines("echo a  # b | c") == []
     assert cwp._pipelines("cat <<EOF\na | b\nEOF\n") == []
@@ -116,8 +104,7 @@ def test_pipelines_ignores_pipe_in_string_comment_and_heredoc():
 
 
 def test_pipelines_keeps_intro_pipe_and_drops_body_pipe():
-    # A pipe on the heredoc INTRO line applies to the command and is reported by its
-    # source line; the body's own `|` is dropped; a pipe after the body is real.
+    # A pipe on the heredoc INTRO line applies to the command. The body's `|` is data.
     assert cwp._pipelines("cat <<EOF | tee\nbody | x\nEOF\nreal | tee\n") == [
         "cat <<EOF | tee",
         "real | tee",
@@ -125,8 +112,7 @@ def test_pipelines_keeps_intro_pipe_and_drops_body_pipe():
 
 
 def test_pipelines_reports_source_order():
-    # Two pipes on distinct lines are returned first-to-last, so `_check_script`
-    # quotes the FIRST — pins the order the message depends on.
+    # `_check_script` quotes the FIRST pipe, so the order matters.
     assert cwp._pipelines("alpha | tee a\nbeta | tee b") == [
         "alpha | tee a",
         "beta | tee b",
@@ -140,8 +126,7 @@ def test_sets_pipefail_true_only_for_a_real_set_command():
 
 
 def test_sets_pipefail_false_for_disable_comment_and_heredoc_body():
-    # `set +o pipefail` DISABLES it; a comment mention and a heredoc-body mention
-    # are not commands — none must read as enabling pipefail.
+    # `set +o pipefail` DISABLES it. A comment and a heredoc body are not commands.
     assert cwp._sets_pipefail("set +o pipefail\na | b") is False
     assert cwp._sets_pipefail("# set -o pipefail\na | b") is False
     assert cwp._sets_pipefail("cat <<EOF\nset -o pipefail\nEOF") is False
@@ -157,25 +142,19 @@ def test_allow_optout_true_only_for_a_real_shell_comment():
     )
 
 
-# ── blind spots the old char-by-char tokenizer missed ────────────────────
-# Each is red on the old quote/heredoc state machine (which desynced and lost the
-# real pipe) and green on the bash grammar. Driven through _check_script so the
-# assertion is on the observable violation, not an internal.
+# ── shell quoting that hides a real pipe from a character scan ────────────
 def test_blindspot_escaped_quote_pipe_is_now_flagged():
-    # `echo "a\"" | tee y`: the old counter closed the string on the escaped `\"`,
-    # so the real `| tee y` was swallowed as string data → FALSE NEGATIVE.
+    # The escaped `\"` does not close the string, so `| tee y` is a real pipe.
     assert cwp._check_script(r'echo "a\"" | tee y', "sh", "loc") != []
 
 
 def test_blindspot_ansi_c_string_pipe_is_now_flagged():
-    # `foo $'\'' | tee y`: `$'\''` is one ANSI-C literal quote; the old machine
-    # read the escaped `\'` as a quote toggle and lost the pipe → FALSE NEGATIVE.
+    # `$'\''` is one ANSI-C literal quote, so the pipe after it is real.
     assert cwp._check_script("foo $'\\'' | tee y", "sh", "loc") != []
 
 
 def test_blindspot_nested_substitution_pipe_text_is_exact():
-    # Nested `"` inside `$(…)` desynced the old machine, garbling the reported pipe
-    # to `echo $f | tee y`. The grammar reports the true command verbatim.
+    # The report quotes the command verbatim, nested `"` included.
     out = cwp._check_script('echo "$(cat "$f")" | tee y', "sh", "loc")
     assert len(out) == 1 and '$(cat "$f")' in out[0]
 
@@ -202,21 +181,18 @@ def test_check_script_safe_when_pipefail_present():
 
 
 def test_check_script_comment_mention_of_pipefail_does_not_whitelist():
-    # A bare "pipefail" word in a comment is NOT `set -o pipefail`; the real pipe
-    # below it must still be flagged.
+    # A bare "pipefail" word in a comment is NOT `set -o pipefail`.
     out = cwp._check_script("# no pipefail wanted here\ncat x | tee y", "sh", "loc")
     assert len(out) == 1 and "cat x | tee y" in out[0]
 
 
 def test_check_script_set_plus_o_pipefail_does_not_whitelist():
-    # `set +o pipefail` DISABLES pipefail — it must not be read as enabling it.
     out = cwp._check_script("set +o pipefail\ncat x | tee y", "sh", "loc")
     assert len(out) == 1
 
 
 def test_check_script_pipefail_inside_heredoc_does_not_whitelist():
-    # `set -o pipefail` in a heredoc BODY is data, not a command; the outer pipe
-    # stays flagged.
+    # `set -o pipefail` in a heredoc BODY is data, not a command.
     script = "cat <<EOF\nset -o pipefail\nEOF\nreal | tee y"
     out = cwp._check_script(script, "sh", "loc")
     assert len(out) == 1 and "real | tee y" in out[0]
@@ -228,24 +204,19 @@ def test_check_script_no_false_positive_on_multiline_quote_or_heredoc():
 
 
 def test_check_script_no_false_positive_on_pipe_inside_quoted_heredoc():
-    # A `|` inside a QUOTED-delimiter heredoc body is data, not a pipe — must not
-    # fire. (Positive marker for the same fix lives in the flags test below.)
+    # A `|` inside a quoted-delimiter heredoc body is data, not a pipe.
     assert cwp._check_script("cat <<'EOF'\ndata | more\nEOF", "sh", "loc") == []
     assert cwp._check_script('cat <<"EOF"\ndata | more\nEOF', "sh", "loc") == []
 
 
 def test_check_script_flags_real_pipe_outside_quoted_heredoc():
-    # The fix must still SEE a genuine masking pipe that sits AFTER a quoted heredoc:
-    # dropping the body must not drop the code around it. Pairs with the negative
-    # above so neither passes vacuously.
+    # Non-vacuity for the test above: a real pipe AFTER the heredoc still fires.
     out = cwp._check_script("cat <<'EOF'\na | b\nEOF\nreal | tee y", "sh", "loc")
     assert len(out) == 1 and "real | tee y" in out[0]
 
 
 def test_allow_optout_only_counts_a_real_comment():
-    # The opt-out must be a real `#` comment — not the marker buried in a string, a
-    # piped command's data, or a heredoc body — else a spurious hit disables the
-    # check and a real pipe sails through (fail-open).
+    # A marker in a string or a heredoc body must not disable the check.
     assert cwp._allow_optout("cat x | tee y  # allow-no-pipefail: intended") is True
     assert cwp._allow_optout('echo "allow-no-pipefail"\ncat x | tee y') is False
     assert (
@@ -254,15 +225,13 @@ def test_allow_optout_only_counts_a_real_comment():
 
 
 def test_check_script_string_borne_optout_does_not_whitelist():
-    # A quoted `allow-no-pipefail` (data, not a comment) must NOT excuse the real
-    # pipe below it.
+    # The quoted `allow-no-pipefail` is data, so the pipe below it still fires.
     out = cwp._check_script('echo "allow-no-pipefail"\ncat x | tee y', "sh", "loc")
     assert len(out) == 1 and "cat x | tee y" in out[0]
 
 
 def test_check_script_comment_optout_whitelists():
-    # Positive marker: the SAME marker in a real trailing comment does opt out, so
-    # the negative above isn't passing because the marker is simply never honored.
+    # Non-vacuity: the SAME marker in a real trailing comment does opt out.
     assert (
         cwp._check_script("cat x | tee y  # allow-no-pipefail: ok", "sh", "loc") == []
     )
@@ -280,8 +249,7 @@ def test_check_script_flags_unguarded_pipe():
 
 
 def test_check_script_reports_the_first_pipe_line():
-    # Two distinct pipe lines: the message must quote the FIRST, not the last —
-    # pins the index so `pipes[0]` can't drift to `pipes[-1]`.
+    # The message must quote the FIRST pipe, not the last.
     out = cwp._check_script("alpha | tee a\nbeta | tee b", "sh", "loc")
     assert len(out) == 1
     assert "`alpha | tee a`" in out[0]
@@ -299,8 +267,7 @@ def test_iter_steps_skips_non_dict_and_pure_uses_steps():
 
 
 def test_iter_steps_skips_non_dict_step_and_keeps_scanning():
-    # The `continue` past a non-dict step must NOT be a `break`: a stray scalar in the
-    # steps list cannot swallow a real run step that follows it.
+    # A stray scalar must not hide the real run step that follows it.
     # Hand-built dicts carry no `__line__`, so the step line is None.
     steps = ["not-a-dict", {"run": "a | b", "shell": "sh"}]
     assert cwp._iter_steps(steps, {}, {}) == [(None, "a | b", "sh", "run")]
@@ -354,8 +321,7 @@ def test_analyze_skips_non_dict_jobs_and_missing_jobs():
 
 
 def test_analyze_non_dict_job_does_not_abort_remaining_jobs():
-    # The `continue` past a non-dict job must NOT be a `break`: a malformed first job
-    # cannot hide a real violation in a later job.
+    # A malformed first job must not hide a real violation in a later job.
     doc = {
         "jobs": {
             "j1": "not-a-dict",
@@ -391,8 +357,7 @@ def test_check_file_reads_and_reports(tmp_path, monkeypatch):
 
 
 def test_check_file_reports_unparseable_yaml(tmp_path):
-    # Unparseable input can't be verified, so it must not silently read as
-    # "no violations" — that would be the exact false-green this tool exists to catch.
+    # Input that does not parse must not read as "no violations".
     path = _write(tmp_path, "broken.yaml", "key: [unterminated\n")
     out = cwp.check_file(path)
     assert len(out) == 1
@@ -446,15 +411,13 @@ def test_main_reports_and_fails_on_violation(tmp_path, monkeypatch, capsys):
     )
     assert cwp.main() == 1
     out = capsys.readouterr().out
-    # The annotation is now navigable: file= and line= attributes are present.
     assert "::error file=.github/workflows/bad.yaml,line=4::" in out
     assert "1 pipefail violation(s) found" in out
 
 
 def test_run_as_main_exits_nonzero_on_violation(tmp_path):
-    # The `if __name__ == "__main__":` guard must actually fire `sys.exit(main())`
-    # when executed directly. REPO_ROOT is cwd, so run the real script with cwd set to
-    # a hermetic tree holding one violating workflow; the process must exit non-zero.
+    # The `__main__` guard must fire `sys.exit(main())`. REPO_ROOT is cwd, so the real
+    # script runs with cwd set to a tree that holds one violating workflow.
     _write(
         tmp_path / ".github" / "workflows",
         "bad.yaml",

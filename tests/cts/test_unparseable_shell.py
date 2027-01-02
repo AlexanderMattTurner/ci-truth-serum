@@ -1,13 +1,10 @@
 """A file the grammar cannot read must never report clean.
 
-tree-sitter never raises on malformed input: it recovers into `ERROR` nodes and
-keeps going, and that recovery is not local in effect — one unparsed construct
-drops the nodes a detector matches on for the rest of the file. A grammar-based
-lint therefore returns the same empty list for "read it, found nothing" and for
-"never saw it", and `run_source_checks` cannot tell those apart on its own.
+tree-sitter recovers into `ERROR` nodes and never raises. One unparsed construct can
+drop the nodes a detector matches on for the rest of the file, so "found nothing" and
+"never saw it" look the same.
 
-These cases pin the two halves: `parse` stays permissive for the callers that
-legitimately hand it non-bash, and the whole-file path refuses.
+`parse` stays permissive for callers that hand it non-bash. The whole-file path refuses.
 """
 
 import re
@@ -25,17 +22,15 @@ exit_suppression = load_hook(
     "check_exit_suppression.py", "exit_suppression_for_unparseable"
 )
 
-# A `]` inside a parameter-expansion pattern. tree-sitter-bash 0.25.1 reads it as
-# a closing bracket and loses the rest of the file; `${workload%"]"*}` is the
-# behaviour-identical spelling that parses.
+# tree-sitter-bash 0.25.1 reads the `]` in this pattern as a closing bracket and loses the
+# rest of the file. `${workload%"]"*}` behaves the same and parses.
 COLLAPSE_TRIGGER = 'workload="${workload%%]*}"\n'
-# An idiom check_exit_suppression reports, so its absence is a measurable loss.
+# check_exit_suppression reports this idiom.
 VIOLATION = "some_command || true\n"
 
 
 def test_a_detector_goes_silent_after_an_unparsed_construct() -> None:
-    """The loss this refusal exists for: the SAME violation, seen in one file and
-    missed in the other, with only an earlier unparsed line between them."""
+    """One earlier unparsed line hides the SAME violation."""
     assert exit_suppression.violations(f"#!/bin/bash\n{VIOLATION}") == [2]
     assert (
         exit_suppression.violations(f"#!/bin/bash\n{COLLAPSE_TRIGGER}{VIOLATION}") == []
@@ -43,9 +38,8 @@ def test_a_detector_goes_silent_after_an_unparsed_construct() -> None:
 
 
 def test_parse_stays_permissive_for_callers_that_hand_it_non_bash() -> None:
-    """A workflow `run:` block carries `${{ … }}`, which is GitHub Actions syntax,
-    and a fragment lifted out of its file is incomplete by construction. Both
-    reach `parse`, and refusing either would break the lints that read them."""
+    """A workflow `run:` block carries `${{ … }}`, and a lifted fragment is incomplete.
+    The lints that read them need `parse` to accept both."""
     for text in ('bash "${{ steps.staged.outputs.dir }}/x.sh"\n', "cat <<EOF\n"):
         assert bash_ast.parse(text) is not None
 
@@ -54,17 +48,15 @@ def test_assert_parseable_refuses_and_names_the_line() -> None:
     bash_ast.assert_parseable(f"#!/bin/bash\n{VIOLATION}")
     with pytest.raises(bash_ast.UnparseableShellError) as excinfo:
         bash_ast.assert_parseable(f"#!/bin/bash\n{COLLAPSE_TRIGGER}{VIOLATION}")
-    # The line number is what makes the message actionable — it names the one
-    # construct to rewrite, not just the file.
+    # The line names the one construct to rewrite.
     assert "line 2" in str(excinfo.value)
 
 
 def test_assert_parseable_reports_a_byte_offset_true_to_the_original_file() -> None:
-    """The reported offset must index SCRIPT's own bytes, not the astral-folded
-    copy the grammar actually parses. A supplementary-plane character (an emoji)
-    is 4 UTF-8 bytes in SCRIPT and only 3 in the U+FFFD stand-in the grammar
-    sees, so reading `node.start_byte` straight off the parsed tree would
-    undercount every offset that follows such a character by one byte each."""
+    """The reported offset must index SCRIPT's own bytes, not the copy the grammar parses.
+
+    An emoji is 4 UTF-8 bytes in SCRIPT and 3 as the U+FFFD stand-in, so a raw
+    `node.start_byte` is one byte short for each such character before it."""
     baseline_comment = "# plain\n"
     astral_comment = "# plain\U0001f600\n"
 
@@ -126,10 +118,9 @@ print(module.run_source_checks([{yaml!r}], lambda t, p: [], "msg"))
 
 
 def test_the_driver_loads_and_runs_without_the_bash_grammar(tmp_path: Path) -> None:
-    """About fifty checks import `_cts_linecheck`, and most read YAML or Python and
-    are handed no shell. A module-scope grammar import puts `tree_sitter_bash`
-    in every one of their pre-commit environments, and each one without it dies
-    on import — which is how two hooks broke in CI."""
+    """Most checks that import `_cts_linecheck` read no shell, and their pre-commit
+    environments may lack `tree_sitter_bash`. A module-scope grammar import would make
+    each of them fail on import."""
     doc = tmp_path / "w.yaml"
     doc.write_text("on: push\njobs: {}\n", encoding="utf-8")
     probe = GRAMMAR_HIDDEN.format(path=linecheck.__file__, yaml=str(doc))
@@ -143,9 +134,8 @@ def test_the_driver_loads_and_runs_without_the_bash_grammar(tmp_path: Path) -> N
 def test_a_non_shell_file_is_never_parse_checked(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The gate keys on the path being shell, so a YAML or Python argument keeps
-    reaching its own detector — the workflow lints hand this driver files the
-    bash grammar was never meant to read."""
+    """The gate applies only to shell paths, so YAML and Python still reach their own
+    detectors."""
     doc = tmp_path / "w.yaml"
     doc.write_text("on: push\njobs: {}\n", encoding="utf-8")
     status = linecheck.run_source_checks([str(doc)], lambda _t, _p: [], "msg")
@@ -154,8 +144,6 @@ def test_a_non_shell_file_is_never_parse_checked(
 
 
 # ── every shell check's own `main` refuses, not only the shared driver ───────
-# Each of these held a hand-written read loop that skipped the refusal, so the
-# file above reported clean through the check's real entry point.
 _MAIN_CHECKS = (
     "check_truncating_pr_json",
     "check_versionless_install",
@@ -181,8 +169,7 @@ def test_each_shell_check_main_refuses_an_unparseable_file(
 def test_the_dead_function_check_refuses_an_unparseable_file(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A cross-file check: a file the grammar cannot read contributes no
-    definitions, and a verdict built without it is not a pass."""
+    """An unreadable file contributes no definitions, so a verdict without it is no pass."""
     check = load_hook("check_dead_shell_functions.py", "dead_fn_for_unparseable")
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     script = tmp_path / "x.sh"
@@ -219,8 +206,8 @@ def test_a_bash_run_script_is_read_at_its_step_line(
 def test_a_non_bash_run_script_is_not_read_as_bash(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A `pwsh` script is another language; reading it with the bash grammar
-    invents findings. Non-vacuity: the bash step above reports."""
+    """A `pwsh` script read with the bash grammar gives false findings.
+    Non-vacuity: the bash step above reports."""
     check = load_hook("check_versionless_install.py", "versionless_for_pwsh")
     path = _workflow(tmp_path, _STEP + "        shell: pwsh\n")
     assert check.main([str(path)]) == 0
@@ -230,8 +217,7 @@ def test_a_non_bash_run_script_is_not_read_as_bash(
 def test_a_workflow_that_will_not_parse_is_refused(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The copies of this reader returned no scripts for broken YAML, so the
-    check reported a clean pass over a file it never read."""
+    """Broken YAML must not read as a file with no scripts, which would pass."""
     check = load_hook("check_versionless_install.py", "versionless_for_bad_yaml")
     path = _workflow(tmp_path, _STEP + "  b: [unclosed\n")
     assert check.main([str(path)]) == 1

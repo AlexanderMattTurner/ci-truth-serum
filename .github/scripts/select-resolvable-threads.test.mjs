@@ -151,17 +151,11 @@ describe("select-resolvable-threads", () => {
 });
 
 describe("select-resolvable-threads: tolerant verdicts.json read", () => {
-  // The Haiku judge's OUTPUT (verdicts.json) legitimately arrives absent (an
-  // is_error/zero-cost no-op run writes no file) or non-JSON (a garbled run). The
-  // reader must treat any of those as "no thread judged addressed" \u2014 resolve
-  // nothing, exit 0 (no throw) \u2014 so the pipeline reaches the state-based approval
-  // step instead of crashing and stranding the reviewer hold. These cases are RED
-  // without the tolerant read: a hard JSON.parse throws ENOENT (missing) or a
-  // SyntaxError (empty/garbled), a non-zero exit that never writes resolve-list.
+  // The judge can write no verdicts.json, or a garbled one. The selector must then
+  // resolve nothing and exit 0, so the pipeline still reaches the approval step.
   //
-  // Run the selector with verdicts.json written verbatim from `verdictsRaw`, or
-  // omitted entirely when it is undefined. Returns { count, list, threw } \u2014 threw
-  // is true if the process exited non-zero (the pre-guard behavior).
+  // Writes `verdictsRaw` verbatim, or no file when it is undefined. `threw` is true
+  // when the process exits non-zero.
   function runRawVerdicts(threads, verdictsRaw) {
     const dir = mkdtempSync(join(tmpdir(), "srt-"));
     dirs.push(dir);

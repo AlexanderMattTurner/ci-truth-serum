@@ -1,9 +1,8 @@
-"""Tests for ci_truth_serum/check_uncached_download.py — the (opinionated) lint that
+"""Tests for ci_truth_serum/check_uncached_download.py, the (opinionated) lint that
 requires a cache in any job that downloads a version-pinned tool.
 
-Drives check_file(path) directly so each rule is asserted in isolation. The
-composite-action cases point the module's REPO_ROOT at the tmp tree, because that
-is what `uses: ./…` resolves against."""
+The composite-action cases point the module's REPO_ROOT at the tmp tree, because
+`uses: ./…` resolves against it."""
 
 from pathlib import Path
 
@@ -71,7 +70,7 @@ def _messages(path: Path) -> list[str]:
     ],
 )
 def test_a_pinned_download_in_an_uncached_job_is_flagged(tmp_path, script, named):
-    """Each install family this lint knows, alone in a job with no cache."""
+    """Each install family that the lint knows, alone in a job with no cache."""
     messages = _messages(_write(tmp_path, _job(_run(script))))
     assert len(messages) == 1, messages
     assert named in messages[0]
@@ -103,9 +102,8 @@ API = "https://api.github.com/repos/$repo/releases"
     ],
 )
 def test_a_release_metadata_read_is_not_a_pinned_download(tmp_path, url, fires):
-    """`releases/tags/<tag>` returns JSON, so it is not a download. `releases/assets/
-    <id>` streams the asset itself under `Accept: application/octet-stream`, so a
-    versioned asset URL is judged like any other download."""
+    """`releases/tags/<tag>` returns JSON, so it is no download. `releases/assets/<id>`
+    streams the asset itself under `Accept: application/octet-stream`."""
     messages = _messages(_write(tmp_path, _job(_run(f'curl -fsSL -o t "{url}"'))))
     assert len(messages) == int(fires), messages
 
@@ -134,8 +132,8 @@ def test_each_uncached_job_is_flagged_separately(tmp_path):
 
 
 def test_a_cache_step_anywhere_in_the_job_exempts_it(tmp_path):
-    """The lenient rule: one cache in the job is enough. A better-targeted second
-    cache is a judgement this lint does not make."""
+    """One cache in the job is enough. The lint does not judge whether a second one
+    would be better."""
     path = _write(tmp_path, _job(CACHE_STEP + _run("pip install ruff==0.14.0")))
     assert uc.check_file(path) == []
 
@@ -149,8 +147,8 @@ def test_a_cache_step_anywhere_in_the_job_exempts_it(tmp_path):
     ids=["above", "below"],
 )
 def test_only_a_cache_restored_before_the_install_covers_it(tmp_path, steps, fires):
-    """A cache step restores where it stands. A cache below the install restores
-    after the download ran, so the job pays for the download on every run."""
+    """A cache step restores where it stands, so a cache below the install restores
+    after the download ran."""
     messages = _messages(_write(tmp_path, _job(steps)))
     assert messages == ([messages[0]] if fires else [])
     assert not fires or uc.NO_COVER in messages[0]
@@ -236,12 +234,11 @@ def test_only_a_cache_restored_before_the_install_covers_it(tmp_path, steps, fir
     ],
 )
 def test_a_setup_action_caches_only_its_own_installer(tmp_path, step, covered, other):
-    """A setup action caches one package manager's store. That store holds the
-    installs of that manager, and nothing a different manager or a download
-    fetches. A cache input set by an expression may name any manager. setup-uv
-    caches by default, but it prunes the wheels uv downloaded unless
-    `prune-cache` is false. An install told to skip the store leaves nothing
-    in it, and an empty cache input turns the cache off."""
+    """A setup action caches one package manager's store, and nothing that another
+    manager or a download fetches. An expression as the cache input may name any
+    manager. setup-uv prunes downloaded wheels unless `prune-cache` is false. An
+    install that skips the store leaves nothing in it. An empty cache input turns
+    the cache off."""
     if covered:
         path = _write(tmp_path, _job(step + _run(covered)))
         assert uc.check_file(path) == []
@@ -250,9 +247,7 @@ def test_a_setup_action_caches_only_its_own_installer(tmp_path, step, covered, o
 
 
 def test_a_setup_action_with_caching_off_does_not_exempt_the_job(tmp_path):
-    """The input is what turns the cache on, so its absence must not read as a
-    cache. Without this the lint would go silent on every job that sets up a
-    language runtime, which is most of them."""
+    """The input turns the cache on, so a setup step without it is no cache."""
     step = "      - uses: actions/setup-node@v4\n        with:\n          node-version: 20\n"
     assert (
         len(
@@ -292,19 +287,17 @@ def test_a_setup_action_with_caching_off_does_not_exempt_the_job(tmp_path):
     ],
 )
 def test_what_this_lint_leaves_alone(tmp_path, script):
-    """An unpinned URL has no stable cache key, so flagging it would be an
-    unfixable finding. A local `npm` or `yarn` install records its pins in
-    package.json. A URL built from the runner's own $GITHUB_SHA /
-    $GITHUB_REF_NAME changes on every run, so no cache key could track it
-    either. A string a command prints, and a comment, are not commands at
-    all. An unpinned package install is a moving-index finding; the tests
-    under "a moving package index" own it."""
+    """An unpinned URL has no stable cache key, and neither has a URL built from
+    $GITHUB_SHA or $GITHUB_REF_NAME, which changes on every run. A local `npm` or
+    `yarn` install records its pins in package.json. A printed string and a comment
+    are no commands. The "moving package index" tests own an unpinned package
+    install."""
     assert uc.check_file(_write(tmp_path, _job(_run(script)))) == []
 
 
 def test_a_pinned_install_beside_an_unpinned_one_is_one_moving_install(tmp_path):
-    """One command, two specs: the unpinned spec makes the whole command take
-    a moving index, so the command gets the moving-index finding only."""
+    """One unpinned spec makes the whole command take a moving index, so the command
+    gets that finding only."""
     path = _write(tmp_path, _job(_run("pip install ruff==0.14.0 black")))
     message = _finding(path)
     assert "moving package index" in message
@@ -342,9 +335,8 @@ def test_an_annotation_anywhere_in_the_job_block_suppresses(tmp_path):
 
 
 def test_a_hash_inside_a_string_value_does_not_suppress(tmp_path):
-    """The job-scoped read takes the block's COMMENTS. A `#` inside a quoted
-    scalar is a value the job's author writes, so it marks nothing. The run-body
-    read above stays raw, where a `#` is a real shell comment."""
+    """The job-scoped read takes only the block's COMMENTS, and a `#` inside a quoted
+    scalar is a value."""
     path = _write(
         tmp_path,
         "name: x\non:\n  push:\njobs:\n  build:\n    runs-on: ubuntu-latest\n"
@@ -355,7 +347,7 @@ def test_a_hash_inside_a_string_value_does_not_suppress(tmp_path):
 
 
 def test_an_annotation_without_a_reason_does_not_suppress(tmp_path):
-    """A bare token is a claim with no argument behind it, so it does not count."""
+    """A marker with no reason does not count."""
     path = _write(tmp_path, _job(_run("# cache-exempt\npip install ruff==0.14.0")))
     assert len(uc.check_file(path)) == 1
 
@@ -373,16 +365,13 @@ def _action(tmp_path: Path, name: str, steps: str) -> None:
 
 @pytest.fixture(name="rooted")
 def _rooted(tmp_path, monkeypatch):
-    """Resolve `uses: ./…` against the tmp tree, as a real run resolves it against
-    the repository root."""
+    """Resolve `uses: ./…` against the tmp tree."""
     monkeypatch.setattr(uc, "REPO_ROOT", tmp_path)
     return tmp_path
 
 
 def test_a_cache_inside_a_used_composite_action_exempts_the_job(rooted):
-    """The measured false-positive source. A job whose caching lives one level down
-    in a shared setup action IS cached; a lint that did not follow `uses: ./…`
-    would report almost every job in a real tree."""
+    """A job whose cache sits one level down, in a shared setup action, IS cached."""
     _action(rooted, "setup", CACHE_STEP)
     path = _write(
         rooted,
@@ -394,9 +383,8 @@ def test_a_cache_inside_a_used_composite_action_exempts_the_job(rooted):
 
 
 def test_an_install_inside_a_used_composite_action_is_reported_at_the_uses_step(rooted):
-    """The cache a finding asks for belongs to the JOB, so the annotation points at
-    the workflow step that pulled the action in. The message still names the action,
-    because that is where the install itself is written."""
+    """The cache belongs to the JOB, so the finding points at the workflow step that
+    uses the action. The message names the action, where the install is written."""
     _action(rooted, "install-tool", _run("pip install ruff==0.14.0"))
     path = _write(rooted, _job("      - uses: ./.github/actions/install-tool\n"))
     findings = uc.check_file(path)
@@ -409,8 +397,7 @@ def test_an_install_inside_a_used_composite_action_is_reported_at_the_uses_step(
 
 
 def test_two_actions_that_use_each_other_terminate(rooted):
-    """A cycle must not recurse forever. Neither action caches, so the install in
-    one of them is still reported."""
+    """A cycle must not recurse forever, and the install in it is still reported."""
     _action(rooted, "a", "      - uses: ./.github/actions/b\n")
     _action(
         rooted,
@@ -422,8 +409,8 @@ def test_two_actions_that_use_each_other_terminate(rooted):
 
 
 def test_a_missing_composite_action_is_not_a_crash(rooted):
-    """A `uses: ./…` pointing at nothing on disk is actionlint's finding, not this
-    lint's — it must not stop the rest of the job being judged."""
+    """A `uses: ./…` that points at nothing is actionlint's finding. It must not stop
+    the lint from judging the rest of the job."""
     path = _write(
         rooted,
         _job(
@@ -437,8 +424,7 @@ def test_a_missing_composite_action_is_not_a_crash(rooted):
 
 
 def test_unparseable_yaml_is_reported_not_passed(tmp_path):
-    """A file this lint cannot read must never read as 'no uncached downloads
-    here' — the silent pass is the failure mode the report exists to prevent."""
+    """A file that the lint cannot read must never pass silently."""
     path = _write(tmp_path, "name: x\njobs:\n  a: [unclosed\n")
     findings = uc.check_file(path)
     assert len(findings) == 1
@@ -487,8 +473,8 @@ LIB = f'fetch_pinned() {{ curl -fsSLo "$1" "$2"; }}\nfetch_pinned tool {PINNED}\
     ids=["dirname-0", "bash-source", "cd-pwd", "directive", "literal", "toplevel"],
 )
 def test_a_fetch_in_a_sourced_library_function_fires_at_the_step(rooted, source):
-    """The step runs a script, the script sources a library, and the
-    library calls a function that wraps curl with a pinned URL."""
+    """The step runs a script, the script sources a library, and the library calls a
+    function that wraps curl."""
     _tree(rooted, {"scripts/fetch.sh": source + "\n", "scripts/lib.bash": LIB})
     path = _write(rooted, _job(_run("bash scripts/fetch.sh")))
     findings = uc.check_file(path)
@@ -499,8 +485,7 @@ def test_a_fetch_in_a_sourced_library_function_fires_at_the_step(rooted, source)
 
 
 def test_a_function_called_from_the_entry_script_resolves_into_the_library(rooted):
-    """The call sits in the entry script, the definition in the library: the
-    URL is an argument at the call site, and the curl is in the body."""
+    """The URL is an argument at the call site, and the curl is in the library."""
     _tree(
         rooted,
         {
@@ -570,8 +555,8 @@ def test_a_composite_action_script_resolves_through_the_action_path(rooted):
 # ── which cache covers which download ───────────────────────────────────────
 
 
-# A cache path whose text fixes no directory. It can hold any download, so a
-# test that uses it judges the key alone.
+# A cache path whose text fixes no directory can hold any download, so a test that
+# uses it judges the key alone.
 ANY_PATH = "${{ runner.temp }}/key-only"
 
 
@@ -656,9 +641,8 @@ VERSIONS_KEY = "other-${{ hashFiles('s/versions.sh') }}"
 def test_a_key_that_names_the_pin_covers_only_a_path_that_can_hold_it(
     rooted, path, fires
 ):
-    """A key that hashes the file that sets the pin still needs a path that can
-    hold the download. `$ARCH` can take any value, so only the parts before it
-    compare: `~/.cache/tool`. A cache path the text does not fix can hold it."""
+    """A key that hashes the file that sets the pin still needs a path that can hold
+    the download. `$ARCH` can take any value, so only `~/.cache/tool` compares."""
     _tree(rooted, VERSIONS)
     script = (
         "source s/versions.sh\n"
@@ -680,11 +664,10 @@ def test_a_key_that_names_the_pin_covers_only_a_path_that_can_hold_it(
 def test_a_key_that_hashes_the_source_of_a_generated_pin_names_it(
     rooted, hashed, fires
 ):
-    """`s/versions.sh` is generated from `pins/tool.json`, so both hold `v2.7.0`. A
-    key that hashes the JSON changes whenever the pin does, so it names the pin.
-    A JSON file that holds another value, or a longer version that contains it
-    (`12.7.0`), does not. An unrelated script the parser refuses (`s/huge.sh`)
-    does not stop the check."""
+    """`s/versions.sh` and `pins/tool.json` both hold `v2.7.0`, so a key that hashes
+    the JSON names the pin. A JSON file with another value does not, and nor does a
+    longer version that contains it (`12.7.0`). An unrelated script that the parser
+    refuses (`s/huge.sh`) does not stop the check."""
     _tree(
         rooted,
         {
@@ -707,9 +690,8 @@ def test_a_key_that_hashes_the_source_of_a_generated_pin_names_it(
 
 
 def test_a_value_an_unrelated_script_assigns_names_no_pin(rooted):
-    """Only the files the fetch reads give a pin variable its value. Another
-    script that assigns the same name `v9.9.9` does not let a key hashing a file
-    that holds `v9.9.9` cover a download of `v2.7.0`."""
+    """Only the files that the fetch reads give a pin variable its value. Another
+    script that assigns the same name has no effect."""
     _tree(
         rooted,
         {
@@ -740,8 +722,8 @@ def test_a_value_an_unrelated_script_assigns_names_no_pin(rooted):
 def test_a_key_that_hashes_a_file_holding_the_digest_names_the_pin(
     rooted, digest, hashed, fires
 ):
-    """A 64-hex digest is a value even when it starts with a letter and so also
-    reads as a variable name."""
+    """A 64-hex digest is a value, although one that starts with a letter also reads
+    as a variable name."""
     _tree(
         rooted,
         {
@@ -766,9 +748,9 @@ def test_a_key_that_hashes_a_file_holding_the_digest_names_the_pin(
     ids=["installer", "download"],
 )
 def test_an_installer_fetch_keeps_coverage_by_its_key(rooted, script, fires):
-    """`uv tool install` writes where UV_TOOL_DIR says, which the lint does
-    not read, so a key that names the pin covers it whatever the path. A
-    curl says where it writes, so the path must be able to hold it."""
+    """`uv tool install` writes where UV_TOOL_DIR says, which the lint does not read,
+    so a key that names the pin covers it whatever the path. A curl says where it
+    writes, so the path must be able to hold it."""
     key = "t-${{ hashFiles('wf.yaml') }}"
     workflow = _job(_cache(key, "~/.local/share/uv/tools") + _run(script))
     assert len(_messages(_write(rooted, workflow))) == fires
@@ -790,9 +772,8 @@ NIX_FETCH = (
 def test_a_version_read_through_a_variable_is_a_pin_a_key_can_name(
     tmp_path, key, fires
 ):
-    """The URL in `$url` fixes the version 1.2.3, though `$ARCH` is unknown.
-    The download writes where `$DEST` says, so a key that names 1.2.3 covers
-    it by the key alone."""
+    """The URL in `$url` fixes the version 1.2.3, though `$ARCH` is unknown. The text
+    does not fix `$DEST`, so the key alone decides."""
     script = 'url="https://example.com/1.2.3/tool-$ARCH"\ncurl -fsSLo "$DEST" "$url"'
     messages = _messages(_write(tmp_path, _job(_cache(key) + _run(script))))
     assert len(messages) == fires
@@ -804,8 +785,8 @@ def test_a_version_read_through_a_variable_is_a_pin_a_key_can_name(
     ids=["workspace", "workspace-slash", "another-directory"],
 )
 def test_a_workspace_cache_holds_every_relative_output(tmp_path, path, fires):
-    """A cache of `.` saves the whole workspace, so it holds `bin/tool`. A
-    cache of `other/` does not, though its key names the version."""
+    """A cache of `.` saves the whole workspace, so it holds `bin/tool`. A cache of
+    `other/` does not."""
     script = "curl -fsSLo bin/tool https://example.com/v1.2.3/tool"
     workflow = _job(_cache("tool-1.2.3", path) + _run(script))
     assert len(_messages(_write(tmp_path, workflow))) == fires
@@ -828,9 +809,8 @@ def test_a_workspace_cache_holds_every_relative_output(tmp_path, path, fires):
 def test_a_default_the_step_environment_overrides_is_not_the_output(
     rooted, job_env, step_env, fires
 ):
-    """`${X:-default}` reads the default only when X is unset. The `env:` of
-    the step or the job sets X, so the default `~/.cache/nix-installer` is not
-    where the download lands, and a cache of `/tmp/nix-cache` can hold it."""
+    """`${X:-default}` reads the default only when X is unset. The `env:` of the step
+    or the job sets X, so the download does not land in `~/.cache/nix-installer`."""
     _tree(rooted, VERSIONS)
     body = "\n".join(f"          {line}" for line in NIX_FETCH.splitlines())
     workflow = (
@@ -846,8 +826,8 @@ def test_a_default_the_step_environment_overrides_is_not_the_output(
 
 
 def test_a_key_naming_the_variable_a_pin_is_derived_from_covers_it(rooted):
-    """`version="${TOOL_VERSION#v}"` is the pin the URL reads, and a key that
-    names TOOL_VERSION names it too."""
+    """`version="${TOOL_VERSION#v}"` makes a key that names TOOL_VERSION name the pin
+    too."""
     script = (
         'TOOL_VERSION="${TOOL_VERSION:-v2.7.0}"\nversion="${TOOL_VERSION#v}"\n'
         'curl -fsSLo t "https://example.com/v${version}/tool"'
@@ -862,8 +842,8 @@ def test_a_key_naming_the_variable_a_pin_is_derived_from_covers_it(rooted):
     ids=["hashes-the-pin-file", "hashes-another-file"],
 )
 def test_a_key_hashing_the_file_that_assigns_the_pin_covers_it(rooted, key, fires):
-    """The walk cannot follow `source "$1"` inside a function, but the key
-    hashes the file that assigns the pin, so the cache still covers it."""
+    """The walk cannot follow `source "$1"` inside a function, but the key hashes the
+    file that assigns the pin."""
     _tree(
         rooted,
         {
@@ -889,8 +869,8 @@ def test_a_key_hashing_the_file_that_assigns_the_pin_covers_it(rooted, key, fire
     ids=["a-variable-that-is-no-pin", "a-bare-word", "the-pin-variable"],
 )
 def test_only_a_pin_variable_named_in_a_key_covers_a_fetch(rooted, key, fires):
-    """`$ARCH` shapes the URL but holds no version, so a key that names it does
-    not track the pin. A bare `version` in a key is text, not the variable."""
+    """`$ARCH` holds no version, so a key that names it does not track the pin. A bare
+    `version` in a key is text, not the variable."""
     script = (
         "ARCH=amd64\nTOOL_VERSION=2.7.0\nversion=$TOOL_VERSION\n"
         'curl -fsSLo t "https://example.com/v${version}/tool-$ARCH"'
@@ -944,8 +924,7 @@ def test_a_relative_path_resolves_in_the_working_directory(
 
 
 def test_a_pin_named_like_a_runner_context_value_is_not_in_its_key(rooted):
-    """`$os` is a pin of the URL, but `runner.os` in the key is the runner's
-    value, not the script's variable, so the cache does not cover the fetch."""
+    """`runner.os` in the key is the runner's value, not the script's `$os`."""
     script = (
         "os=linux\nTOOL_VERSION=2.7.0\n"
         'curl -fsSLo t "https://example.com/v${TOOL_VERSION}/tool-$os"'
@@ -992,9 +971,8 @@ jobs:
 def test_a_relative_output_lands_in_the_directory_the_step_runs_in(
     rooted, directory, script, path, fires
 ):
-    """`-o t.tgz` writes into the step's working directory. After a `cd`, or in
-    a directory the text does not fix, only the output's own name is known, so
-    a cache path that ends in that name holds it."""
+    """`-o t.tgz` writes into the step's working directory. When the text does not fix
+    that directory, a cache path that ends in the output's name holds it."""
     (rooted / "tools").mkdir()
     workflow = OUTPUT_JOB.format(path=path, directory=directory, script=script)
     assert len(_messages(_write(rooted, workflow))) == fires
@@ -1113,8 +1091,8 @@ def test_an_output_resolves_as_the_shell_resolves_it(
     ],
 )
 def test_a_cd_the_text_fixes_sets_the_directory(rooted, script, path, fires):
-    """A `cd` whose target the text fixes tells where the next command runs,
-    so a script it starts is still followed and an output is still placed."""
+    """When the text fixes the target of a `cd`, the lint still follows a script and
+    places an output after it."""
     _tree(rooted, {"scripts/install.sh": f"curl -fsSLo t {PINNED}\n", "sub/x": ""})
     script = script.replace("\n", "\n          ")
     workflow = OUTPUT_JOB.format(path=path, directory=".", script=script)
@@ -1127,8 +1105,7 @@ TWICE = 'source scripts/lib.sh\ncd sub\nsource "$GITHUB_WORKSPACE/scripts/lib.sh
 
 @pytest.mark.parametrize(("path", "fires"), [("bin", 0), ("sub/bin", 1)])
 def test_a_long_call_chain_runs_where_its_first_call_runs(rooted, path, fires):
-    """300 functions, each calling the one before, run where the outer call
-    runs: the step's directory."""
+    """300 functions that call each other run in the step's directory."""
     script = "\n".join(
         [f"f0() {{ {LIB_FETCH.strip()}; }}"]
         + [f"f{i}() {{ f{i - 1}; }}" for i in range(1, 300)]
@@ -1174,10 +1151,9 @@ def test_a_long_call_chain_runs_where_its_first_call_runs(rooted, path, fires):
     ],
 )
 def test_a_cd_the_text_does_not_order_keeps_the_name(rooted, script, path):
-    """A `cd` in a branch or a loop may or may not run before the fetch, and
-    two calls of one function can run in two directories. The directory is
-    unknown, so the output keeps its name, and a cache path that ends in its
-    directory covers it."""
+    """A `cd` in a branch or a loop may not run before the fetch, and two calls of one
+    function can run in two directories. The directory is then unknown, so a cache
+    path that ends in the output's directory covers it."""
     _tree(rooted, {"sub/x": ""})
     script = script.replace("\n", "\n          ")
     workflow = OUTPUT_JOB.format(path=path, directory=".", script=script)
@@ -1225,8 +1201,7 @@ def test_a_cd_the_text_does_not_order_keeps_the_name(rooted, script, path):
     ],
 )
 def test_a_sourced_file_runs_at_its_source_line(rooted, lib, script, path, fires):
-    """The commands of a sourced file run where the `source` command runs, so a
-    `cd` before or after it orders against them like any other command."""
+    """The commands of a sourced file run where the `source` command runs."""
     _tree(rooted, {"scripts/lib.sh": lib, "sub/x": ""})
     script = script.replace("\n", "\n          ")
     workflow = OUTPUT_JOB.format(path=path, directory=".", script=script)
@@ -1234,8 +1209,8 @@ def test_a_sourced_file_runs_at_its_source_line(rooted, lib, script, path, fires
 
 
 def test_two_files_with_one_text_keep_their_own_source_line(rooted):
-    """Two files with the same text share one parse tree. Each one still has
-    its own `source` line, so the walk ends and the last `cd` places the file."""
+    """Two files with the same text share one parse tree, but each has its own
+    `source` line, so the walk ends."""
     hop = 'cd /tmp\nsource "${BASH_SOURCE[0]%/*}/../run.sh"\n'
     _tree(rooted, {"sub/sub/run.sh": hop, "sub/run.sh": hop, "run.sh": "true\n"})
     script = f'source "$GITHUB_WORKSPACE/sub/sub/run.sh"\n{LIB_FETCH}'
@@ -1274,9 +1249,8 @@ def test_two_files_with_one_text_keep_their_own_source_line(rooted):
     ],
 )
 def test_an_attached_flag_value_is_read(rooted, script, path, fires):
-    """`-P/opt/tools` and `-o/opt/tools/t` carry their value in the same word.
-    Only letters that take no value may come before the flag: in `-Ttool.tgz`
-    the letters after `-T` are its value, so no `-o` is there."""
+    """`-P/opt/tools` carries its value in the same word. Only letters that take no
+    value may come before the flag, so `-Ttool.tgz` holds no `-o`."""
     workflow = OUTPUT_JOB.format(path=path, directory=".", script=script)
     assert len(_messages(_write(rooted, workflow))) == fires
 
@@ -1285,8 +1259,8 @@ def test_an_attached_flag_value_is_read(rooted, script, path, fires):
     ("path", "fires"), [("bin", 1), ("tools/bin/tool", 0)], ids=["root-bin", "tail"]
 )
 def test_a_script_run_after_a_cd_writes_where_the_cd_went(rooted, path, fires):
-    """The parent shell runs `cd tools`, so `-o bin/tool` in the child lands in
-    `tools/bin/tool`, not in `bin/tool`."""
+    """The parent shell runs `cd tools`, so the child's `-o bin/tool` lands in
+    `tools/bin/tool`."""
     _tree(
         rooted, {"scripts/fetch.sh": f"curl -fsSLo bin/tool {PINNED}\n", "tools/x": ""}
     )
@@ -1305,8 +1279,8 @@ def test_a_script_run_after_a_cd_writes_where_the_cd_went(rooted, path, fires):
     ids=["hashes-the-workflow", "hashes-another-file", "fetch-in-a-script"],
 )
 def test_a_key_hashing_the_workflow_covers_its_inline_fetch(rooted, key, files, fires):
-    """The `run:` body is text of the workflow file, so a hash of that file
-    names the fetch. A fetch in a script the step runs is not in it."""
+    """The `run:` body is text of the workflow file, so a hash of that file names a
+    fetch in the body, but not a fetch in a script that the step runs."""
     _tree(rooted, files)
     run = "bash fetch.sh" if files else f"curl -fsSLo t {PINNED}"
     path = _write(rooted, _job(_cache(key) + _run(run)))
@@ -1328,8 +1302,8 @@ def test_a_key_hashing_the_action_file_covers_its_inline_fetch(rooted):
     ids=["double-star-inside-a-segment", "star", "another-suffix"],
 )
 def test_a_hashed_pin_file_is_found_by_any_glob(rooted, pattern, fires):
-    """GitHub reads `**.sh` inside a segment as `*.sh`. A matched file that is
-    not UTF-8 and that the step never runs is not read."""
+    """GitHub reads `**.sh` inside a segment as `*.sh`. A matched file that is not
+    UTF-8 and that the step never runs is not read."""
     _tree(
         rooted,
         {
@@ -1383,8 +1357,7 @@ def test_an_unversioned_download_with_no_digest_check_is_left_alone(tmp_path):
 
 
 def test_a_digest_check_of_another_file_does_not_pin_the_download(tmp_path):
-    """The check must name the file the download writes. Here it names a
-    different file, so the unversioned download stays unpinned."""
+    """The check names a file other than the one the download writes."""
     script = DIGEST_SCRIPT.format(check='echo "$SHA  other.tgz" | sha256sum -c -')
     assert uc.check_file(_write(tmp_path, _job(_run(script)))) == []
 
@@ -1400,8 +1373,8 @@ def test_a_digest_check_of_another_file_does_not_pin_the_download(tmp_path):
     ids=["remote-name", "redirect", "redirect-elsewhere", "no-output"],
 )
 def test_a_digest_pins_only_the_file_a_download_writes(tmp_path, download, fires):
-    """A direct download pins through a check only when the check names the
-    file it writes. A lookup whose output goes to a pipe writes no file."""
+    """A check pins a direct download only when it names the file the download
+    writes. A lookup piped onward writes no file."""
     script = (
         f"SHA={DIGEST}\nURL=https://example.com/tool\n{download}\n"
         'echo "$SHA  t" | sha256sum -c -\n'
@@ -1450,11 +1423,10 @@ def test_a_checksum_file_names_the_file_it_vouches_for(tmp_path):
     ],
 )
 def test_a_check_against_a_digest_the_run_fetches_pins_nothing(tmp_path, check):
-    """A digest the run downloads, or asks GitHub or a git remote for, changes
-    with the bytes it vouches for. Each `-c` input is followed: the checksum
-    file, the commands that pipe into the check, and each assignment a printed
-    value takes its value from. The `$SHA` control in the suite above pins the
-    same download."""
+    """A digest that the run downloads, or asks GitHub or a git remote for, changes
+    with the bytes it vouches for. The lint follows each `-c` input: the checksum
+    file, the commands piped into the check, and the assignments behind a printed
+    value."""
     script = DIGEST_SCRIPT.format(check=check)
     assert _messages(_write(tmp_path, _job(_run(script)))) == []
 
@@ -1469,11 +1441,9 @@ def test_a_check_against_a_digest_the_run_fetches_pins_nothing(tmp_path, check):
     ids=["an-argument-from-a-download", "keyed-by-the-url", "keyed-by-a-url-variable"],
 )
 def test_a_digest_looked_up_in_a_committed_file_pins(tmp_path, lookup):
-    """A digest read from a committed file pins the download, whatever words
-    pick its line. A variable that is only an argument of the lookup is no
-    part of the digest. A URL names no file, though its last segment matches
-    the file the download writes. A variable that holds the URL another
-    download reads names no file either."""
+    """A digest read from a committed file pins the download, whatever words pick its
+    line. A variable that is only an argument of the lookup is no part of the digest.
+    A URL names no file, and nor does a variable that holds another download's URL."""
     script = (
         'URL=https://example.com/tool/latest\ncurl -fsSLo t "$URL"\n'
         'SRC="https://example.com/notes"\n'
@@ -1496,8 +1466,8 @@ def test_a_digest_looked_up_in_a_committed_file_pins(tmp_path, lookup):
     ids=["known-name", "name-only-the-run-knows"],
 )
 def test_a_partly_unknown_here_string_still_names_the_file(tmp_path, script):
-    """The digest is computed at run time, but the file name is the output's:
-    a fixed value, or the same variable the download writes to."""
+    """The digest is computed at run time, but the check names the output's file: a
+    fixed value, or the variable the download writes to."""
     script = "URL=https://example.com/tool/latest\n" + script
     messages = _messages(_write(tmp_path, _job(_run(script))))
     assert ["(digest-checked)" in m for m in messages] == [True]
@@ -1522,8 +1492,7 @@ def test_a_download_to_stdout_is_not_pinned_by_a_check_reading_stdin(tmp_path):
 
 
 def test_a_downloader_function_with_a_hidden_output_is_not_digest_pinned(tmp_path):
-    """The function writes where its body decides, so no check can be said to
-    name the file this call fetches."""
+    """The function's body decides where it writes, so no check can name the file."""
     script = (
         'get() { curl -fsSL "$1"; }\n'
         "get https://api.github.com/repos/o/r/releases/latest > rel.json\n"
@@ -1575,10 +1544,9 @@ def _finding(path: Path) -> str:
     ],
 )
 def test_a_download_compared_against_a_digest_is_pinned(tmp_path, check):
-    """`sha256sum -c` is one spelling of a digest check. Comparing the hash a
-    tool prints for the downloaded file is another. A `+=` only appends
-    options, so the array still names its tool. A digest that the run reads
-    from the tree, and does not download, is still a pin."""
+    """A comparison against the hash that a tool prints is a digest check too. A `+=`
+    only appends options, so the array still names its tool. A digest that the run
+    reads from the tree is still a pin."""
     path = _write(tmp_path, _job(_run(DIGEST_SCRIPT.format(check=check))))
     assert "$URL (digest-checked)" in _finding(path)
 
@@ -1619,17 +1587,16 @@ def test_a_download_compared_against_a_digest_is_pinned(tmp_path, check):
     ],
 )
 def test_a_comparison_that_is_no_digest_check_pins_nothing(tmp_path, check):
-    """The last two compare against a digest the run downloads. That digest
-    changes with the bytes, so no cache key can name them."""
+    """The last two compare against a digest that the run downloads, which changes
+    with the bytes."""
     path = _write(tmp_path, _job(_run(DIGEST_SCRIPT.format(check=check))))
     assert uc.check_file(path) == []
 
 
 # ── a function that downloads a file and checks its digest ─────────────────
 
-# The shape agent-glovebox downloads through: the URL arrives as a variable a
-# helper binds at run time, and the digest check sits in a function the call
-# reaches two levels down.
+# The shape agent-glovebox downloads through: a helper binds the URL to a variable at
+# run time, and the digest check sits two calls down.
 CHECKED_LIB = """\
 if command -v sha256sum >/dev/null; then HASH_ARGV=(sha256sum); else HASH_ARGV=(shasum -a 256); fi
 hash_into() {
@@ -1684,8 +1651,8 @@ def _provision(
 def test_a_call_to_a_downloader_that_checks_a_digest_is_pinned_where_it_is_called(
     rooted,
 ):
-    """The call names the tool and its version, so that call is the site. The
-    calls inside the two functions are their own plumbing, not more fetches."""
+    """The call names the tool and its version, so that call is the site, not the
+    calls inside the two functions."""
     finding = _finding(_provision(rooted))
     assert (
         "fetch_verified kata $kata_version $kata_url kata.tar.zst (digest-checked)"
@@ -1734,8 +1701,7 @@ def test_a_cache_keyed_on_the_call_or_the_checking_function_covers_it(
 def test_a_function_that_does_not_both_download_and_check_pins_nothing(
     rooted, provision, lib
 ):
-    """A lookup of the checked downloader runs nothing, so it downloads
-    nothing either."""
+    """A lookup of the checked downloader runs nothing."""
     assert uc.check_file(_provision(rooted, provision, lib)) == []
 
 
@@ -1776,9 +1742,8 @@ def test_a_function_that_does_not_both_download_and_check_pins_nothing(
     ],
 )
 def test_a_check_of_a_file_no_download_writes_pins_nothing(tmp_path, script):
-    """Each check hashes a file other than the one the download writes: a file
-    in a sibling function, another file in the same body, or a file that
-    gets only curl's messages (`2>`) while the bytes go to stdout."""
+    """Each check hashes another file: one in a sibling function, one in the same
+    body, or one that gets only curl's messages (`2>`)."""
     assert uc.check_file(_write(tmp_path, _job(_run(script)))) == []
 
 
@@ -1791,8 +1756,8 @@ def test_a_check_of_a_file_no_download_writes_pins_nothing(tmp_path, script):
     ids=["both-pins", "one-pin"],
 )
 def test_a_wrapper_with_no_arguments_does_not_hide_the_pinned_calls(rooted, key, fires):
-    """`provision` is the outermost call, but it carries no pin. The calls
-    inside it name each tool and its version, so they are the fetches."""
+    """`provision` is the outermost call but carries no pin, so the calls inside it
+    are the fetches."""
     finding = _finding(_provision(rooted, WRAPPED_PROVISION))
     assert "fetch_verified kata $kata_version" in finding
     assert "fetch_verified fc $fc_version" in finding
@@ -1817,8 +1782,8 @@ def test_a_wrapper_with_no_arguments_does_not_hide_the_pinned_calls(rooted, key,
     ids=["one-call-names-no-pin", "no-call-names-a-pin"],
 )
 def test_the_outermost_call_reports_a_download_no_call_pins(rooted, provision, key):
-    """When `fc` names no pin, a key on the kata pin alone leaves `fc`
-    downloading on every run, so the wrapper reports it."""
+    """`fc` names no pin, so a key on the kata pin alone leaves `fc` downloading on
+    every run."""
     finding = _finding(_provision(rooted, provision, key=key))
     assert "provision (digest-checked) in provision.bash" in finding
     assert "fetch_verified" not in finding
@@ -1842,9 +1807,9 @@ def test_the_outermost_call_reports_a_download_no_call_pins(rooted, provision, k
     ids=["wrapper-that-also-installs", "call-cycle", "pin-on-each-call"],
 )
 def test_one_call_reports_a_chain_of_checked_calls(tmp_path, calls, key, label):
-    """The key covers the ruff install and leaves the checked download the
-    same wrapper calls. A cycle is one download. With a pin on each call,
-    the outermost one is the fetch."""
+    """The key covers the ruff install but not the checked download in the same
+    wrapper. A cycle is one download. With a pin on each call, the outermost one is
+    the fetch."""
     script = VERIFIED_FETCH + calls
     path = _write(tmp_path, _job((_cache(key) if key else "") + _run(script)))
     assert label in _finding(path)
@@ -1858,16 +1823,16 @@ def test_one_call_reports_a_chain_of_checked_calls(tmp_path, calls, key, label):
 def test_the_digest_inside_a_checking_function_is_a_pin_of_its_call(
     tmp_path, key, fires
 ):
-    """The call passes only a URL the run decides, but the function checks
-    the bytes against `$SHA`, so a key that names that digest holds them."""
+    """The run decides the URL, but the function checks the bytes against `$SHA`, so
+    a key that names that digest holds them."""
     script = VERIFIED_FETCH + 'fetch "$URL" tool\n'
     path = _write(tmp_path, _job(_cache(key) + _run(script)))
     assert len(_messages(path)) == fires
 
 
 def test_a_checked_downloader_with_a_pinned_url_inside_is_reported_once(tmp_path):
-    """The URL inside the function already names the pin, so the call to the
-    function adds no second fetch."""
+    """The URL inside the function already names the pin, so the call adds no second
+    fetch."""
     script = (
         f"SHA={DIGEST}\n"
         "download() {\n"
@@ -1882,9 +1847,8 @@ def test_a_checked_downloader_with_a_pinned_url_inside_is_reported_once(tmp_path
 
 
 def test_a_setup_script_behind_a_timeout_is_followed(rooted):
-    """agent-glovebox's fresh-setup leg: `timeout … bash setup.bash` is the
-    only edge from the step to the downloads, so a walk that stops at the
-    wrapper reports a job that fetches every pin on every run as clean."""
+    """`timeout … bash setup.bash` is the only edge from the step to the downloads,
+    so the walk must go through the wrapper."""
     _tree(
         rooted,
         {
@@ -1927,8 +1891,8 @@ INSTALL_SH = 'DIR="${BASH_SOURCE[0]%/*}"\nCOMMAND "$DIR/fetch.py"\n'
 
 @pytest.mark.parametrize("command", ["python3", "uv run", "python"])
 def test_a_python_fetch_that_checks_a_digest_fires(rooted, command):
-    """The step runs a shell script that hands a Python file to an
-    interpreter, and that file hashes what it fetched and compares the hash."""
+    """The step's shell script runs a Python file that compares the hash of what it
+    fetched."""
     _tree(
         rooted,
         {
@@ -2003,9 +1967,9 @@ def test_what_the_python_walk_leaves_alone(rooted, install, check):
     assert uc.check_file(path) == []
 
 
-# A Python module that downloads through a `bash -c` script, the way
-# agent-glovebox's pkg_fetch.py calls fetch.bash. Its directory reaches
-# `sys.path` only through another module, from a base the fold cannot read.
+# A Python module that downloads through a `bash -c` script, as agent-glovebox's
+# pkg_fetch.py does. Its directory reaches `sys.path` only through another module,
+# from a base the fold cannot read.
 SUBPROCESS_FETCHER = """\
 import subprocess
 from pathlib import Path
@@ -2109,9 +2073,8 @@ download()
     ids=["at-import", "under-the-main-guard"],
 )
 def test_a_download_an_imported_module_runs_at_import_fires(rooted, call, fires):
-    """The module calls its downloader at module level, so importing it is
-    enough: the importer names nothing from it. A main guard runs nothing on
-    import."""
+    """A module that calls its downloader at module level downloads on import. A main
+    guard runs nothing on import."""
     fetcher = IMPORT_TIME_FETCHER.replace("download()\n", call)
     _tree(rooted, {"main.py": "import fetcher\n", "fetcher.py": fetcher})
     assert len(_messages(_write(rooted, _job(_run("python3 main.py"))))) == fires
@@ -2135,8 +2098,8 @@ def test_a_local_binding_shadows_a_module_constant_in_argv(rooted, local, fires)
 
 
 def test_a_hash_compare_in_another_function_does_not_pin_a_method_fetch(rooted):
-    """The fetch sits in a class method, and the only compare sits in a
-    different function, so nothing checks the bytes this fetch reads."""
+    """The only compare sits in another function, so nothing checks the bytes that
+    this fetch reads."""
     _tree(
         rooted,
         {
@@ -2163,9 +2126,8 @@ def test_a_python_file_another_program_reads_is_not_the_step_script(rooted, run)
 
 # ── the measured case ───────────────────────────────────────────────────────
 
-# The osv-scanner fetch path of agent-glovebox's `js-scan-run` job, through its
-# `scan.sh` and `osv-scanner.bash`. The fetch sits two script hops below the
-# `run:` body, so only a walk that follows scripts sees it.
+# The osv-scanner fetch path of agent-glovebox's `js-scan-run` job. The fetch sits two
+# script hops below the `run:` body.
 GLOVEBOX_SCAN = """\
 set -euo pipefail
 
@@ -2213,7 +2175,7 @@ jobs:
 {cache}      - name: Scan pnpm-lock.yaml for known vulnerabilities
         run: bash .github/scripts/deps-vuln/scan.sh js
 """
-# glovebox PR #9135: a cache keyed on the file that pins the version and digest.
+# A cache keyed on the file that pins the version and digest.
 GLOVEBOX_CACHE = """\
       - name: Cache the pinned osv-scanner
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -2293,10 +2255,10 @@ def _pin_step(script: str, step_id: str = "pin") -> str:
     ],
 )
 def test_a_step_output_in_a_key_reads_what_the_step_writes(rooted, writer, fires):
-    """`steps.pin.outputs.v` is the value the step's script gives `v`. A key that
-    holds it names the pin when the script writes `v=$TOOL_VERSION`. A value the
-    lint cannot fix (a command substitution, two writes, no write) could be the
-    pin, so that cache covers every download in the job."""
+    """`steps.pin.outputs.v` is the value that the step's script gives `v`, so a key
+    names the pin when the script writes `v=$TOOL_VERSION`. A value that the lint
+    cannot fix (a command substitution, two writes, no write) could be the pin, so
+    that cache covers every download in the job."""
     _tree(rooted, PIN_LIB)
     path = _write(
         rooted,
@@ -2310,8 +2272,7 @@ def test_a_step_output_in_a_key_reads_what_the_step_writes(rooted, writer, fires
 
 
 def test_a_step_output_only_a_later_step_writes_is_not_read(rooted):
-    """A step after the cache cannot set its key, so the key reads no pin from
-    it and covers like any key the lint cannot read."""
+    """A step after the cache cannot set its key, so the lint cannot read that key."""
     _tree(rooted, PIN_LIB)
     cache = _cache("tool-${{ steps.pin.outputs.v }}")
     late = _pin_step('echo "v=$OTHER" >> "$GITHUB_OUTPUT"')
@@ -2319,9 +2280,8 @@ def test_a_step_output_only_a_later_step_writes_is_not_read(rooted):
     assert _messages(path) == []
 
 
-# The shape of a prefetch that tries each mirror in turn: the hosts come from a
-# here-string, a `local url` in the loop's function hides the `url` of the
-# library's own downloader, and the downloader is a function.
+# A prefetch that tries each mirror in turn. The hosts come from a here-string, and
+# the loop's `local url` hides the `url` of the library's own downloader.
 PREFETCH = {
     "s/versions.sh": "UV_VERSION=0.13.7\n",
     "s/lib.sh": 'pinned_curl() { local url="$1" dest="$2"; curl -fsSLo "$dest" "$url"; }\n',
@@ -2351,9 +2311,8 @@ UV_KEY = "uv-python-${{ steps.pin.outputs.uv }}"
 def test_a_mirror_loop_download_needs_a_cache_restored_before_it(
     rooted, before, after, why
 ):
-    """Each host the loop tries is a URL, and the URL names the pinned uv, so
-    the fetch is pinned. A cache that `gha_output` keys on the pin covers it
-    only when it restores before the fetch runs."""
+    """Each URL that the loop tries names the pinned uv. A cache that `gha_output`
+    keys on the pin covers the fetch only when it restores before the fetch runs."""
     _tree(rooted, PREFETCH)
     pin = _pin_step('source s/versions.sh\ngha_output "uv=$UV_VERSION"')
     workflow = _job(pin + before + _run("bash s/prefetch.sh") + after)
@@ -2385,9 +2344,8 @@ def test_a_mirror_loop_download_needs_a_cache_restored_before_it(
 def test_a_url_held_in_a_variable_is_pinned_by_the_version_the_text_fixes(
     tmp_path, script, fires
 ):
-    """A URL read through a variable is pinned when its text fixes a version.
-    A version the run reads (`latest`) floats, so the download is not pinned,
-    though the variable that holds it is named `version`."""
+    """A URL read through a variable is pinned when its text fixes a version. A version
+    that the run reads (`latest`) floats, even in a variable named `version`."""
     assert len(_messages(_write(tmp_path, _job(_run(script))))) == fires
 
 
@@ -2407,8 +2365,8 @@ def test_a_url_held_in_a_variable_is_pinned_by_the_version_the_text_fixes(
 def test_a_cache_steps_outputs_read_as_its_own_key(
     rooted, restore_key, save_key, fires
 ):
-    """A save step keyed on the restore step's primary key has the restore
-    step's key. `cache-hit` reports how the restore went and names no pin."""
+    """A save step keyed on the restore step's primary key has that step's key.
+    `cache-hit` names no pin."""
     _tree(rooted, PIN_LIB)
     restore = _step(
         f"        with:\n          path: {ANY_PATH}\n          key: {restore_key}\n",
@@ -2456,9 +2414,8 @@ ACTION_CACHE = (
 def test_a_composite_actions_key_reads_the_inputs_its_caller_passes(
     rooted, with_block, default, fires
 ):
-    """`inputs.tool` in a composite action is what the step that uses it passes,
-    or the input's default. `format()` and `hashFiles()` then read the file
-    that sets the pin. An input the caller computes covers every download."""
+    """`inputs.tool` in a composite action is what the calling step passes, or the
+    input's default. An input that the caller computes covers every download."""
     _tree(rooted, PIN_LIB)
     directory = rooted / ".github" / "actions" / "cache-tool"
     directory.mkdir(parents=True)
@@ -2513,12 +2470,10 @@ def test_a_composite_actions_key_reads_the_inputs_its_caller_passes(
     ],
 )
 def test_a_cache_path_reads_the_env_and_globs_the_rest(rooted, cache_path, env, fires):
-    """`env.*` in a path reads the workflow's `env:`. A part the text does not
-    fix is a `**`, so `/tmp/${{ runner.os }}` and `${{ runner.temp }}/tool-cache`
-    can hold `/tmp/tool-cache/tool`, and `${{ runner.temp }}/other-cache`
-    cannot. An expression the lint cannot read is a `**` too, and so is the
-    computed part of an `env:` value. A path the text fixes no part of holds
-    nothing the lint can tie to a download."""
+    """`env.*` in a path reads the workflow's `env:`. A part that the text does not fix
+    is a `**`, so `/tmp/${{ runner.os }}` can hold `/tmp/tool-cache/tool`, and
+    `${{ runner.temp }}/other-cache` cannot. A path with no fixed part holds nothing
+    that the lint can tie to a download."""
     _tree(rooted, PIN_LIB)
     body = _job(_cache("deps-${{ runner.os }}", cache_path) + _run(PIN_FETCH))
     path = _write(rooted, body.replace("jobs:\n", env + "jobs:\n"))
@@ -2526,7 +2481,7 @@ def test_a_cache_path_reads_the_env_and_globs_the_rest(rooted, cache_path, env, 
 
 
 def test_an_expression_with_an_operator_covers_every_download(rooted):
-    """GitHub's operators coerce by rules the lint does not re-implement, so the
+    """The lint does not re-implement the coercion rules of GitHub's operators, so the
     key's value is unknown and could name the pin."""
     _tree(rooted, PIN_LIB)
     cache = _cache("tool-${{ inputs.a || 'x' }}")
@@ -2566,12 +2521,10 @@ def test_an_expression_with_an_operator_covers_every_download(rooted):
 def test_a_pin_read_from_a_file_is_named_by_a_hash_of_that_file(
     rooted, read, hashed, fires
 ):
-    """`TOOL_VERSION="$(jq -r .version pins/tool.json)"` takes the pin from
-    that file, so a key that hashes it names the pin. A part of the path the
-    text does not fix reads as `*`, and a word the text fixes no part of could
-    be any file. A relative path lands in the directory the `cd` left, and a
-    variable the pin is computed from counts as the pin's source. A flag
-    names no file."""
+    """A key that hashes the file `jq` reads the pin from names the pin. An unfixed
+    part of the path reads as `*`, and a word with no fixed part could be any file. A
+    relative path lands in the directory the `cd` left. A variable that the pin is
+    computed from counts as its source. A flag names no file."""
     script = read + '\ncurl -fsSLo /tmp/t "https://example.com/v${TOOL_VERSION}/tool"'
     path = _write(
         rooted, _job(_cache(f"t-${{{{ hashFiles('{hashed}') }}}}") + _run(script))
@@ -2608,9 +2561,9 @@ def test_a_pin_read_from_a_file_is_named_by_a_hash_of_that_file(
     ],
 )
 def test_a_download_lands_where_its_copies_and_calls_put_it(rooted, script, fires):
-    """A download copied into the cache path, or handed to a downloader function
-    as an absolute path under it, is held by that cache. `${X:-$HOME/…}` with no
-    file that assigns X spells its default."""
+    """A cache holds a download that is copied into its path, or that a downloader
+    function writes there. `${X:-$HOME/…}` spells its default when no file assigns
+    X."""
     cache = _cache("deps-${{ runner.os }}", "/tmp/tool-cache")
     if "HOME" in script:
         cache = _cache("deps-${{ runner.os }}", "~/.cache/tool")
@@ -2644,8 +2597,8 @@ def test_a_download_lands_where_its_copies_and_calls_put_it(rooted, script, fire
 def test_a_cache_of_an_installers_store_holds_its_installs(
     tmp_path, install, cache_path, fires
 ):
-    """An installer keeps each download in its own store, so a cache whose path
-    holds that store holds the install, whatever its key."""
+    """An installer keeps each download in its own store, so a cache of that store
+    holds the install, whatever its key."""
     path = _write(
         tmp_path, _job(_cache("deps-${{ runner.os }}", cache_path) + _run(install))
     )
@@ -2656,7 +2609,7 @@ def test_a_cache_of_an_installers_store_holds_its_installs(
     ("passed", "fires"), [("", 0), ('          cache: "false"\n', 1)]
 )
 def test_a_setup_actions_cache_input_reads_the_composite_input(rooted, passed, fires):
-    """`enable-cache: ${{ inputs.cache }}` is on or off as the caller says."""
+    """The caller decides whether `enable-cache: ${{ inputs.cache }}` is on."""
     _action(
         rooted,
         "uv",
@@ -2734,11 +2687,10 @@ def test_a_setup_actions_cache_input_reads_the_composite_input(rooted, passed, f
     ],
 )
 def test_an_install_reads_the_specs_an_array_holds(tmp_path, script, named):
-    """`pip install "${specs[@]}"` installs what every assignment of `specs`
-    gives it. An unpinned element makes the install take a moving index, even
-    when a condition adds it, so no pinned-download finding names it. A pinned
-    element added under a condition is not fixed by the text, so no finding
-    names it."""
+    """`pip install "${specs[@]}"` installs what every assignment of `specs` gives it.
+    An unpinned element makes the install take a moving index, even when a condition
+    adds it. The text does not fix a pinned element added under a condition, so no
+    finding names it."""
     messages = _messages(_write(tmp_path, _job(_run(script))))
     pinned = [m for m in messages if "moving package index" not in m]
     assert [named in m for m in pinned] == ([True] if named else [])
@@ -2780,8 +2732,8 @@ APT = _run("apt-get install -y curl")
     ],
 )
 def test_a_moving_index_install_in_an_uncached_job_is_flagged(tmp_path, script, named):
-    """An install with no version fetches from the package host on every run.
-    A `pin-exempt` reason excuses the missing pin, not the missing store."""
+    """An install with no version fetches from the package host on every run. A
+    `pin-exempt` reason excuses the missing pin, not the missing cache."""
     message = _finding(_write(tmp_path, _job(_run(script))))
     assert MOVING in message
     assert named in message
@@ -2851,19 +2803,17 @@ def _store(key: str, path: str = APT_STORE, restore: str = "") -> str:
     ],
 )
 def test_a_moving_install_needs_a_store_that_can_hit_and_refresh(rooted, steps, fires):
-    """The cache must restore before the install and hold the installer's store.
-    Its key must also change with the file that lists the packages, or change
-    on every run with `restore-keys` to fall back on. A fixed key saves one
-    entry and never refreshes it. A per-run key with no fallback never
-    restores."""
+    """The cache must restore before the install and hold the installer's store. A
+    fixed key saves one entry and never refreshes it, so the key must change with the
+    file that lists the packages, or on every run with `restore-keys`. A per-run key
+    with no fallback never restores."""
     messages = _messages(_write(rooted, _job(steps)))
     assert len(messages) == int(fires), messages
     assert not fires or (MOVING in messages[0] and uc.MOVING_NO_COVER in messages[0])
 
 
 def test_a_key_on_the_script_that_lists_the_packages_covers_its_install(rooted):
-    """The walk follows the script, so the file that lists the packages is the
-    script. A key that hashes it changes when the list changes."""
+    """The script lists the packages, so a key that hashes it changes with the list."""
     _tree(rooted, {"scripts/deps.sh": "sudo apt-get install -y curl jq\n"})
     run = _run("bash scripts/deps.sh")
     keyed = _store("apt-${{ hashFiles('scripts/deps.sh') }}")
@@ -2979,8 +2929,8 @@ BOOT = _run("limactl start t.yaml")
     ],
 )  # fmt: skip
 def test_an_install_in_a_machine_the_job_starts(rooted, files, steps, fires):
-    """A live install in an image, guest or container fails the job the same
-    way a host install does, and the host step names none of it."""
+    """A live install in an image, guest or container fails the job as a host install
+    does, and the host step names none of it."""
     _tree(rooted, files)
     messages = [m for m in _messages(_write(rooted, _job(steps))) if MACHINE in m]
     assert bool(messages) is fires, messages

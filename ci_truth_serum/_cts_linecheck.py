@@ -183,13 +183,9 @@ def run_source_checks(
 def _refusals() -> tuple[type[BaseException], ...]:
     """The errors that say a file could not be READ, so its result is no pass.
 
-      * ``yaml.YAMLError``: PyYAML cannot compose the workflow.
-      * ``_cts_bash_ast.PathologicalInputError``: the shell could exhaust memory.
-
-    The bash module is looked up, never imported. A check that never loaded it
-    cannot have raised its error. An import here would put `tree_sitter_bash` in
-    every check's environment. Python evaluates an `except` clause's expression only
-    when an error reaches it, so the lookup sees the module the detector loaded.
+    ``PathologicalInputError`` means the shell could exhaust memory. Look up the bash
+    module, never import it: an import would put `tree_sitter_bash` in every check's
+    environment. A check that never loaded it cannot have raised its error.
     """
     bash = sys.modules.get("_cts_bash_ast")
     if bash is None:

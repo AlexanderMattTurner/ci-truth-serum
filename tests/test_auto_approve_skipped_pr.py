@@ -1,24 +1,14 @@
 """The stand-in approver must not redden every pull request the reviewer skips.
 
-Under a review-required ruleset the Claude review IS the approval for the pull
-requests it reads. A chore, style, `release:` or bot-authored pull request is
-never read, so this script posts the approval instead. It ran with the default
-Actions token, and GitHub refuses `addPullRequestReview` for that token whatever
-its permissions. Release PR #176 failed there, and so did every other skipped
-pull request: a check that can only fail teaches nothing.
+The Claude review IS the approval for the pull requests it reads. This script approves
+the ones it skips: chore, style, `release:` and bot-authored.
 
-The refusal is structural, so the script stands down loudly and the workflow
-hands it a PAT first. These tests drive the real script with `gh` stubbed, so
-the behaviour is observed rather than asserted about the source text. The last
-two keep the first honest: a stand-down that swallowed a real fault would be
-worse than no stand-down at all.
+GitHub refuses `addPullRequestReview` for the default Actions token, whatever its
+permissions. So the workflow tries a PAT first. The script stands down loudly on that
+refusal and on a self-approval. Any other fault must still fail.
 
-The job also needs a second chance. It fires once, on `opened` or
-`ready_for_review`, so a firing that fails leaves the pull request with no
-approval forever: `synchronize` does not re-run it, and a later push cannot
-recover it. PR #176 stranded that way. The last three tests pin the on-demand
-label that re-arms it, and above all that the label re-arms the EVENT only: a
-label that escaped the skip set would approve any pull request a person labels.
+The job fires once, on `opened` or `ready_for_review`, so a failed firing needs the
+on-demand label. That label re-arms the EVENT only and never bypasses the skip set.
 """
 
 import os
@@ -33,12 +23,10 @@ SCRIPT = REPO_ROOT / ".github" / "scripts" / "auto-approve-skipped-pr.sh"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "claude-review.yaml"
 JOB = "auto-approve-skipped"
 REVIEW_JOB = "review"
-# The label a human adds to re-arm the approver, and the reviewer's own label.
-# They must differ: one label that did both would send a release PR to a reader
-# the skip set exists to spare.
+# The labels must differ: one label that did both would send a release PR to the reviewer.
 APPROVE_LABEL = "needs-auto-approve"
 REVIEW_LABEL = "needs-auto-review"
-# The candidates the sibling reviewer-hold approver already takes, in its order.
+# The same candidates, in the same order, as the sibling reviewer-hold approver.
 TOKEN_LADDER = (
     "${{ secrets.TEMPLATE_SYNC_TOKEN_ORG || secrets.TEMPLATE_SYNC_TOKEN "
     "|| secrets.GITHUB_TOKEN }}"
@@ -56,11 +44,8 @@ def _run(
 ) -> subprocess.CompletedProcess:
     """Run the approver with `gh` stubbed per subcommand.
 
-    REVIEWS is what the reviews read prints (the script's `--jq` yields one
-    state per line); COMMENTS is what the comment read prints. MESSAGE and CODE
-    belong to `gh pr review` alone, so a refusal there is observed without the
-    reads failing first. Every call is appended to `calls`.
-    """
+    REVIEWS and COMMENTS are what the two reads print. MESSAGE and CODE belong to
+    `gh pr review` alone, so a refusal there is observed without a failed read first."""
     bindir = tmp_path / "bin"
     bindir.mkdir(parents=True)
     (bindir / "gh").write_text(
@@ -135,11 +120,7 @@ def test_any_other_failure_still_goes_red(tmp_path) -> None:
 
 
 def test_the_job_takes_a_pat_before_the_actions_token() -> None:
-    """The stand-down keeps the check green; the PAT is what makes it useful.
-
-    Without this the job would stand down on every pull request, which is a
-    green that approves nothing.
-    """
+    """Without the PAT, the job would stand down on every pull request."""
     doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     steps = [
         step
@@ -151,12 +132,10 @@ def test_the_job_takes_a_pat_before_the_actions_token() -> None:
 
 
 def test_the_approval_carries_no_body(tmp_path) -> None:
-    """A bodied approval would satisfy the review-findings gate by itself.
+    """An approval with a body would satisfy the review-findings gate with zero reads.
 
-    reviewer-identity.bash reads "the reviewer has spoken" as a review by the
-    reviewer WITH a body. Under the Actions-token fallback this approval IS
-    that identity, so a body here greens the merge gate with zero reads.
-    """
+    reviewer-identity.bash counts any review WITH a body by the reviewer's identity, and
+    the Actions-token fallback approves as that identity."""
     result = _run(tmp_path)
     approve = [c for c in result.calls if c.startswith("pr review ")]
     assert approve == ["pr review 176 --repo owner/name --approve"], result.calls
@@ -185,11 +164,8 @@ def test_the_offer_posts_once(tmp_path) -> None:
 
 
 def test_a_pull_request_the_reviewer_reads_gets_no_stand_in_approval(tmp_path) -> None:
-    """The job `if:` only saves a runner; the skip set is what decides.
-
-    A drift in that expression would otherwise approve a pull request nothing
-    has read, which is the whole failure a review-required ruleset prevents.
-    """
+    """The skip set decides. The job `if:` only saves a runner, so a drift there must not
+    approve a pull request that nothing has read."""
     result = _run(tmp_path, skip="reviewed")
     assert result.returncode == 0, result.stderr
     assert not [c for c in result.calls if c.startswith("pr review ")]
@@ -204,9 +180,7 @@ def _workflow() -> dict:
 def _top_level_alternatives(guard: str) -> list[str]:
     """GUARD split on every `||` that sits outside a bracket.
 
-    The nesting is the whole question here, so the split tracks depth. A term
-    the parser reports at depth 0 is one the job fires on ALONE.
-    """
+    The job fires on any one depth-0 term ALONE."""
     terms: list[str] = []
     depth = 0
     start = 0
@@ -246,12 +220,8 @@ def test_a_label_re_arms_the_approver() -> None:
 def test_the_label_cannot_approve_a_pull_request_the_reviewer_reads() -> None:
     """The label re-arms the EVENT. It never bypasses the skip set.
 
-    A label hoisted out to a top-level `||` approves whatever a person labels:
-    a draft, or a `feat:` whose review is still open. The approval body then
-    says the reviewer skipped the pull request, which is false, and one label
-    satisfies a review-required ruleset. This is the shape the first version of
-    this change shipped, so the assertion pins behaviour, not the diff.
-    """
+    A label in a top-level `||` would approve whatever a person labels, such as a draft
+    or a `feat:` whose review is still open."""
     guard = str(_workflow()["jobs"][JOB]["if"])
     alternatives = _top_level_alternatives(guard)
     assert len(alternatives) == 1, (
@@ -271,11 +241,7 @@ def test_the_label_cannot_approve_a_pull_request_the_reviewer_reads() -> None:
 
 
 def test_the_two_on_demand_labels_differ() -> None:
-    """Non-vacuity for the label above, and a real hazard of its own.
-
-    The reviewer job carries a label of its own. One shared label would make a
-    `release:` PR both approved and read, which defeats the skip set.
-    """
+    """One shared label would make a `release:` PR both approved and read."""
     review_guard = str(_workflow()["jobs"][REVIEW_JOB]["if"])
     assert f"github.event.label.name == '{REVIEW_LABEL}'" in review_guard, (
         "the reviewer's own label clause is gone, so the idiom this mirrors no "

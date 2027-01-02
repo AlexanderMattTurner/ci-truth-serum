@@ -120,11 +120,9 @@ def test_main_github_token_alone_needs_no_allowlist(tmp_path, monkeypatch) -> No
 
 
 # ── comments are not references ──────────────────────────────────────────
-# The round-trip is bidirectional, so `main() == 0` against an allowlist naming
-# exactly the expected names asserts the extracted set EQUALS that set: a name
-# wrongly harvested from a comment shows up as "referenced but not listed", and
-# a real name wrongly dropped shows up as "stale". Nothing here reads the
-# checker's source.
+# The round-trip is bidirectional, so `main() == 0` proves the extracted set EQUALS
+# the allowlist. A name harvested from a comment reads as "referenced but not
+# listed", and a dropped real name reads as "stale".
 def test_main_name_only_mentioned_in_a_comment_is_not_demanded(
     tmp_path, monkeypatch
 ) -> None:
@@ -196,10 +194,8 @@ def test_main_real_reference_is_still_demanded(tmp_path, monkeypatch) -> None:
 @pytest.mark.parametrize(
     "value, expected",
     [
-        # A `#` inside a quoted scalar is content, not a comment start: a
-        # reference AFTER it on the same line must still be demanded. Cutting at
-        # the first `#` would silently stop checking these names — a false
-        # negative, strictly worse than the false positive being fixed.
+        # A `#` inside a quoted scalar is content, so a reference AFTER it on the
+        # same line must still be demanded.
         ('"issue #42 handled by ${{ secrets.DQ_AFTER_HASH }}"', "DQ_AFTER_HASH"),
         ("'issue #42 handled by ${{ secrets.SQ_AFTER_HASH }}'", "SQ_AFTER_HASH"),
         ('"#general"  # ${{ secrets.NOT_A_REF }}', None),
@@ -215,9 +211,8 @@ def test_main_hash_inside_quotes_does_not_truncate_the_line(
 def test_main_hash_in_a_run_block_scalar_does_not_truncate_the_block(
     tmp_path, monkeypatch
 ) -> None:
-    # Block-scalar content is literal text, so `#` never opens a YAML comment
-    # there and every `${{ … }}` in it is interpolated by GitHub — including
-    # inside a shell comment. Both names below are real references.
+    # In a block scalar `#` never opens a YAML comment, and GitHub interpolates every
+    # `${{ … }}` in it, even inside a shell comment. Both names are real references.
     _repo(
         tmp_path,
         monkeypatch,

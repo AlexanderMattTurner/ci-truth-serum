@@ -1,21 +1,12 @@
 """Property/fuzz tests for the ci-truth-serum lint parsers.
 
-The single most important invariant for a linter is CRASH RESISTANCE: a hook is
-fed whatever bytes happen to be staged -- adversarial shell, malformed YAML, weird
-Unicode, BOMs, gigantic inputs, CR/CRLF/LS/PS line endings -- and must never raise
-an *unexpected* exception. A crash turns a pre-commit hook into a hard block on an
-unrelated commit; worse, in CI it can mask the very failure the lint exists to
-surface. Each public text/doc entrypoint is driven here over generated input and
-asserted to either return findings or cleanly do nothing.
+A hook is fed whatever bytes are staged, so it must never raise an *unexpected*
+exception: a crash blocks an unrelated commit. For every input:
 
-Beyond no-crash, we assert domain invariants that hold for every input:
+  * every reported line number refers to a real line;
+  * the same input gives the same result.
 
-  * every reported line number is in range (1..#lines) and refers to a real line;
-  * idempotence/stability where the API is a pure function of its text;
-  * determinism -- the same input yields the same result.
-
-These complement (do not replace) the example-based suites, which pin the exact
-rule semantics. Fuzzing pins the contract that holds for ALL inputs.
+The example-based suites pin the exact rule semantics.
 """
 
 import ast
@@ -57,17 +48,14 @@ gh_slurp_jq = load_hook("check_gh_slurp_jq.py", "fuzz_gh_slurp_jq")
 main_push = load_hook("check_main_push.py", "fuzz_main_push")
 py_ast = load_hook("_cts_py_ast.py", "fuzz_py_ast")
 
-# `violations(text) -> list[int]` line-oriented detectors. Each maps text to the
-# 1-based physical line numbers it flags.
+# `violations(text)` detectors. Each returns the 1-based physical lines it flags.
 LINE_DETECTORS = {
     "check_exit_suppression": exit_suppression.violations,
     "check_stderr_suppression": stderr_suppression.violations,
     "check_pipefail_grep_pipe": pipefail_grep_pipe.violations,
     "check_substitution_exit_swallow": substitution_exit_swallow.violations,
     "check_argument_exit_swallow": argument_exit_swallow.violations,
-    # check_pinned_downloads returns (line, message) pairs — one detector fires
-    # two distinct messages on the same download (unverified vs. run-with-no-
-    # content-check) — so only the line half goes through this shared contract.
+    # It returns (line, message) pairs, and only the line half fits this contract.
     "check_pinned_downloads": lambda text: [
         line for line, _ in pinned_downloads.violations(text)
     ],
@@ -82,9 +70,7 @@ LINE_DETECTORS = {
 
 # --- Input strategies --------------------------------------------------------
 
-# A grab-bag of tokens the detectors actually look for, so generated text isn't
-# all inert noise -- it hits real branches (suppressors, downloaders, redirects,
-# heredocs, FROM lines, stdio swaps, annotations, comment/quote boundaries).
+# Tokens the detectors look for, so generated text reaches real branches.
 _INTERESTING_TOKENS = [
     "git push origin HEAD:main",
     "|| true",
@@ -172,15 +158,13 @@ _INTERESTING_TOKENS = [
     "\t",
 ]
 
-# Newline variants the parsers must tolerate: LF, CRLF, lone CR, vertical tab,
-# form feed, and the Unicode breaks str.splitlines() recognises -- U+0085 (NEL),
-# U+2028 (line sep), U+2029 (paragraph sep). Written as escapes so no invisible
-# byte hides in this source (CLAUDE.md: centralize/escape special chars).
+# Newlines the parsers must tolerate: LF, CRLF, lone CR, vertical tab, form feed,
+# U+0085 (NEL), U+2028 (line sep), U+2029 (paragraph sep). Escapes, so no invisible byte
+# hides in this source.
 _NEWLINES = ["\n", "\r\n", "\r", "\x0b", "\x0c", "\x85", "\u2028", "\u2029"]
 
-# Adversarial unicode: bidi override (U+202E), zero-width space/joiner
-# (U+200B/U+200D), BOM (U+FEFF), a combining acute (U+0301), an astral emoji,
-# and bracket noise. Escapes only -- a literal here once smuggled a NUL in.
+# Bidi override (U+202E), zero-width space/joiner (U+200B/U+200D), BOM (U+FEFF), a
+# combining acute (U+0301), an astral emoji, and brackets. Escapes only.
 _WEIRD_CHARS = st.sampled_from(
     ["\u202e", "\u200b", "\u200d", "\ufeff", "\u0301", "\U0001f600"] + list("(){}[]")
 )
@@ -208,12 +192,9 @@ def source_text(draw: st.DrawFn) -> str:
     text = sep.join(lines)
     if draw(st.booleans()):
         text += draw(st.sampled_from(_NEWLINES))
-    # Bound the pipe density: tree-sitter-bash allocates quadratically on
-    # chained pipeline stages (~330 MB at 5k stages, measured), so a maximally
-    # pipe-dense example costs hundreds of MB per xdist worker and the bursts
-    # stack into allocation failures INSIDE the C parser (a segfault, not a
-    # Python error). 600 stages keeps the property adversarial (well past any
-    # real script) at single-digit-MB parse cost.
+    # Bound the pipe density. tree-sitter-bash allocates quadratically on chained
+    # pipeline stages (~330 MB at 5k stages), and a failed allocation INSIDE the C
+    # parser is a segfault, not a Python error.
     if text.count("|") > 600:
         head, _, tail = text.partition("|")
         while tail.count("|") >= 600:
@@ -222,8 +203,7 @@ def source_text(draw: st.DrawFn) -> str:
     return text
 
 
-# YAML-ish strategy: real YAML mixed with garbage so the doc-level analyzers see
-# both parseable documents (exercising the traversal) and parse errors.
+# Real YAML mixed with garbage, so the analyzers see documents and parse errors.
 _YAML_FRAGMENTS = [
     "on:\n  pull_request:\n    paths: ['a']\n",
     "on:\n  pull_request: null\n",
@@ -247,7 +227,6 @@ _YAML_FRAGMENTS = [
 
 @st.composite
 def yaml_text(draw: st.DrawFn) -> str:
-    """A blob of concatenated YAML fragments plus optional garbage lines."""
     parts = draw(st.lists(st.sampled_from(_YAML_FRAGMENTS), max_size=4))
     if draw(st.booleans()):
         parts.append(draw(st.text(max_size=60)))
@@ -261,10 +240,8 @@ def _assert_valid_linenos(text: str, hits: list[int]) -> None:
     n = len(text.splitlines())
     for lineno in hits:
         assert isinstance(lineno, int)
-        # Every reported line must exist (1-based, within the file).
         assert 1 <= lineno <= n, (lineno, n)
-    # Findings are line numbers, reported once each, in nondecreasing order
-    # (the scanners walk the file top-to-bottom).
+    # Each line is reported once, in order.
     assert hits == sorted(hits)
     assert len(hits) == len(set(hits))
 
@@ -279,9 +256,8 @@ def test_line_detectors_never_crash_and_report_real_lines(text: str) -> None:
 
 @given(text=source_text())
 def test_py_ast_trees_stay_inside_the_source(text: str) -> None:
-    """Every node ``_cts_py_ast.trees`` hands back must anchor on a line the SOURCE
-    has — the per-line recovery shifts line numbers, and an off-by-one there would
-    make its callers report a line the file does not contain."""
+    """Per-line recovery shifts line numbers. Every node must still anchor on a line
+    that the SOURCE has."""
     count = len(py_ast.lines(text))
     for tree in py_ast.trees(text):
         for node in ast.walk(tree):
@@ -291,17 +267,14 @@ def test_py_ast_trees_stay_inside_the_source(text: str) -> None:
 
 @given(text=source_text())
 def test_line_detectors_are_deterministic(text: str) -> None:
-    # A pure text -> findings function must be stable across calls; CI relies
-    # on this, and a hidden global-state leak (e.g. a regex
-    # accumulating state, a shared mutable default) would surface here.
+    # Global state that leaks between calls would show here.
     for detect in LINE_DETECTORS.values():
         assert detect(text) == detect(text)
 
 
 @given(text=source_text())
 def test_line_detectors_idempotent_under_repeat(text: str) -> None:
-    # Doubling the file (with a separating newline) can only re-flag lines, never
-    # crash or invent out-of-range numbers.
+    # A doubled file must not crash or give out-of-range numbers.
     doubled = (text + "\n" + text).replace("\r", "\n")
     for detect in LINE_DETECTORS.values():
         _assert_valid_linenos(doubled, detect(doubled))
@@ -311,8 +284,7 @@ def test_line_detectors_idempotent_under_repeat(text: str) -> None:
 
 
 def _is_line_message(item: object) -> bool:
-    """analyze() yields (line, message): line is the step's source line (int) or
-    None when the doc carried no line tags; message is the human-readable string."""
+    """analyze() yields (line, message). The line is None when the doc has no line tags."""
     if not (isinstance(item, tuple) and len(item) == 2):
         return False
     line, msg = item
@@ -356,8 +328,7 @@ def test_inline_run_length_analyze_never_crashes(text: str) -> None:
     )
 )
 def test_doc_analyzers_tolerate_arbitrary_parsed_objects(obj: object) -> None:
-    # safe_load can return any JSON-ish shape (scalar, list, nested dict). The
-    # analyzers must treat a non-workflow shape as "nothing to report", not crash.
+    # safe_load can return any shape. A non-workflow shape is "nothing to report".
     assert isinstance(workflow_pipefail.analyze(obj), list)
     assert isinstance(inline_run_length.analyze(obj), list)
 
@@ -367,11 +338,8 @@ def test_doc_analyzers_tolerate_arbitrary_parsed_objects(obj: object) -> None:
 
 @given(text=yaml_text())
 def test_required_check_contexts_never_crashes(text: str) -> None:
-    # required_check_contexts mirrors the path-based workflow lints: it does NOT
-    # swallow a YAMLError (a malformed/non-printable workflow makes pre-commit and
-    # sync-required-checks surface the parse error loudly, by design). On any
-    # PARSEABLE input it must return a clean list of strings rather than crash on
-    # the traversal -- that is the invariant this guards.
+    # By design, required_check_contexts raises on malformed YAML, so that the error is
+    # loud. On any PARSEABLE input it must return a list of strings.
     import yaml
 
     try:
@@ -385,8 +353,8 @@ def test_required_check_contexts_never_crashes(text: str) -> None:
 
 @given(caller=yaml_text(), callee=yaml_text())
 def test_tree_required_contexts_never_crashes(caller: str, callee: str) -> None:
-    # Two parseable workflows, one of which the other may call. The walk returns
-    # a list of strings, or raises ValueError for a call it refuses to follow.
+    # The caller may call the callee. The walk returns a list of strings, or raises
+    # ValueError for a call it refuses to follow.
     import tempfile
 
     import yaml
@@ -421,12 +389,10 @@ def test_job_blocks_linenos_in_range(text: str) -> None:
 
 @given(
     matrix=st.dictionaries(
-        # 'include' and 'exclude' are 7 characters: a shorter cap can never
-        # generate the two keys whose value shape this function branches on.
+        # A random key rarely spells these two, and the function branches on them.
         st.sampled_from(["include", "exclude"])
         | st.text(alphabet=string.ascii_letters + "_-", min_size=1, max_size=8),
-        # A bare string is the dynamic `${{ fromJSON(...) }}` spelling, which
-        # only the run expands.
+        # A bare string is the dynamic `${{ fromJSON(...) }}` spelling.
         st.text(max_size=12)
         | st.lists(st.integers() | st.text(max_size=6), max_size=4)
         | st.lists(
@@ -442,8 +408,7 @@ def test_matrix_combinations_never_crashes(matrix: dict) -> None:
 
 
 def test_matrix_combinations_reads_no_combination_from_a_dynamic_include() -> None:
-    # Only the run expands `${{ fromJSON(...) }}`, so no key it binds is
-    # readable here. Iterating the string walked it one character at a time.
+    # Only the run expands `${{ fromJSON(...) }}`, so no key it binds is readable here.
     dynamic = "${{ fromJSON(needs.plan.outputs.matrix) }}"
     assert required_checks.matrix_combinations({"include": dynamic}) == [{}]
     assert required_checks.matrix_combinations({"exclude": dynamic}) == [{}]
@@ -468,9 +433,7 @@ def test_expand_name_never_crashes(name: str, matrix: dict) -> None:
 
 @given(text=yaml_text())
 def test_yaml_comment_view_keeps_every_line_and_column(text: str) -> None:
-    # A caller indexes the view with the source's own line and column numbers,
-    # so each view line is as long as its source line, and each character that
-    # it keeps is the source character at that place.
+    # Callers index the view with the source's own line and column numbers.
     lines = text.splitlines()
     view = yaml_views.yaml_comment_view(text)
     assert len(view) == len(lines)
@@ -531,9 +494,7 @@ def test_group_is_per_ref_needs_an_expression(group: str, events: list[str]) -> 
 
 @given(a=source_text(), b=source_text())
 def test_env_symmetry_analyze_never_crashes(a: str, b: str) -> None:
-    # The scanner is fed arbitrary tree text (a shell file and a YAML file). Its
-    # detectors must return well-typed sets and analyze() a well-typed result list
-    # for any input, and the two-direction result is mutually exclusive per name.
+    # Any tree text gives well-typed results.
     prefix = "GLOVEBOX_"
     for text, path, is_yaml in ((a, "f.sh", False), (b, "g.yaml", True)):
         assert isinstance(env_symmetry.find_writes(text, prefix, is_yaml), set)
@@ -557,9 +518,8 @@ def test_env_symmetry_analyze_never_crashes(a: str, b: str) -> None:
 
 @given(text=source_text())
 def test_fix_text_offline_never_crashes(text: str) -> None:
-    # Resolve is injected so no network is touched; a stub that always fails
-    # exercises the unfixed path. With every resolution failing, nothing is
-    # rewritten: the text is unchanged and every violation is reported unfixed.
+    # The stub keeps the test off the network. Every resolution fails, so nothing is
+    # rewritten and every violation is unfixed.
     def fail(_image: str) -> str:
         raise pinned_base_images.DigestResolutionError("offline")
 
@@ -579,12 +539,10 @@ def test_fix_text_with_stub_digest_preserves_line_count(text: str) -> None:
 
     new_text, fixed, unfixed = pinned_base_images.fix_text(text, resolve=ok)
     assert unfixed == []
-    # The rewrite is line-local: it never changes how many lines the file has.
     assert len(new_text.splitlines(keepends=True)) == len(
         text.splitlines(keepends=True)
     )
-    # Every line that was fixed is now digest-pinned, so a re-scan never re-flags
-    # it (the set of fixed lines and the new violation set are disjoint).
+    # A fixed line is digest-pinned, so a re-scan never flags it again.
     assert set(pinned_base_images.violations(new_text)).isdisjoint(fixed)
 
 
@@ -592,9 +550,8 @@ def test_fix_text_with_stub_digest_preserves_line_count(text: str) -> None:
 def test_split_ref_never_crashes(image: str) -> None:
     name, tag = pinned_base_images._split_ref(image)
     assert isinstance(name, str) and isinstance(tag, str)
-    # A ref carrying no tag at all defaults to "latest"; a ref with an explicit
-    # (even empty, e.g. "node:") tag keeps what it spelled. Either way two strings
-    # come back and nothing raises -- a bad/empty tag degrades to a registry 404
-    # (DigestResolutionError), leaving the FROM flagged rather than crashing --fix.
+    # A ref with no tag defaults to "latest". An explicit tag stays as spelled, even an
+    # empty one ("node:"). A bad tag then fails at the registry, and --fix leaves the
+    # FROM flagged.
     if "@" not in image and ":" not in image.rsplit("/", 1)[-1]:
         assert tag == "latest"

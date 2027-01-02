@@ -1,7 +1,4 @@
-"""Tests for ci_truth_serum/check_collapsing_job_group.py — the (opinionated)
-lint that flags a JOB-level concurrency group whose per-ref key is empty or
-fixed on an event the job's own `if:` still admits, so every run of that event
-shares one slot and cancels work on an unrelated commit."""
+"""Tests for ci_truth_serum/check_collapsing_job_group.py."""
 
 from pathlib import Path
 
@@ -57,9 +54,7 @@ def test_a_job_with_no_if_admits_every_declared_event(tmp_path):
 
 
 def test_an_opaque_gate_reads_as_admitting_every_event(tmp_path):
-    """A job gated through `needs.<gate>.outputs` restricts nothing this lint can
-    read, so the one-sided reading reports it — that is what the annotation is
-    for."""
+    """This lint cannot read `needs.<gate>.outputs`, so it reports the job."""
     body = COLLAPSING_JOB.replace(
         "    if: github.event_name == 'schedule' || github.event_name == 'pull_request'\n",
         "    if: needs.decide.outputs.run == 'true'\n",
@@ -68,9 +63,8 @@ def test_an_opaque_gate_reads_as_admitting_every_event(tmp_path):
 
 
 def test_an_unreadable_disjunct_unbounds_the_union(tmp_path):
-    """`||` must answer "cannot tell" when ANY arm is unreadable: the opaque arm
-    can be true on a cron run, so the readable arm must not be allowed to bound
-    the union and hide the collapse."""
+    """An unreadable `||` arm can be true on a cron run, so the readable arm must
+    not hide the collapse."""
     body = COLLAPSING_JOB.replace(
         "    if: github.event_name == 'schedule' || github.event_name == 'pull_request'\n",
         "    if: github.event_name == 'pull_request' || needs.decide.outputs.run == 'true'\n",
@@ -79,8 +73,8 @@ def test_an_unreadable_disjunct_unbounds_the_union(tmp_path):
 
 
 def test_an_unreadable_conjunct_leaves_the_readable_arm_bounding(tmp_path):
-    """`&&` must KEEP the readable arms: an opaque conjunct only fails to narrow,
-    so `pull_request` still bounds the job and the cron collapse stays inert."""
+    """An unreadable `&&` arm only fails to narrow, so `pull_request` still bounds
+    the job."""
     body = COLLAPSING_JOB.replace(
         "    if: github.event_name == 'schedule' || github.event_name == 'pull_request'\n",
         "    if: needs.decide.outputs.run == 'true' && github.event_name == 'pull_request'\n",
@@ -103,8 +97,7 @@ def test_github_ref_collapses_on_pull_request_target(tmp_path):
 
 
 def test_every_collapsing_event_is_named(tmp_path):
-    """Two declared events can both flatten one group; the report names both so
-    a fix is not written against the first alone."""
+    """Two declared events can both flatten one group; the report names both."""
     events = "  pull_request:\n  schedule:\n    - cron: '0 * * * *'\n  workflow_run:\n    workflows: [x]\n"
     body = (
         "    runs-on: ubuntu-latest\n"
@@ -142,8 +135,7 @@ def test_a_payload_demand_excludes_the_collapsing_event(tmp_path):
 
 def test_a_null_tolerant_comparison_does_not_count_as_an_exclusion(tmp_path):
     """GitHub reads an absent path as null, and `null != 'Bot'` is TRUE, so this
-    condition does not keep the job off a cron run. Reading it as an exclusion
-    would fail the lint open on the exact shape it exists to catch."""
+    condition does not keep the job off a cron run."""
     body = COLLAPSING_JOB.replace(
         "    if: github.event_name == 'schedule' || github.event_name == 'pull_request'\n",
         "    if: github.event.pull_request.user.type != 'Bot'\n",
@@ -152,9 +144,7 @@ def test_a_null_tolerant_comparison_does_not_count_as_an_exclusion(tmp_path):
 
 
 def test_a_parenthesised_conjunct_inside_a_disjunction_still_excludes(tmp_path):
-    """`(A && B) || C` is the shape a real event fan-out takes. Reading the
-    parenthesised arm is what keeps the union bounded, so the cron event stays
-    excluded."""
+    """In `(A && B) || C`, the lint must read the parenthesised arm to exclude cron."""
     body = COLLAPSING_JOB.replace(
         "    if: github.event_name == 'schedule' || github.event_name == 'pull_request'\n",
         "    if: >-\n"
@@ -164,16 +154,14 @@ def test_a_parenthesised_conjunct_inside_a_disjunction_still_excludes(tmp_path):
     )
     events = PR_AND_SCHEDULE + "  merge_group:\n"
     found = cjg.check_file(_write(tmp_path, _workflow(events, body)))
-    # merge_group survives (the group is empty there too), 'schedule' does not —
-    # and only reading the parenthesised arm can drop it.
+    # The group is empty on merge_group too, so that event is still reported.
     assert len(found) == 1
     assert "'merge_group'" in found[0][1] and "'schedule'" not in found[0][1]
 
 
 def test_two_parenthesised_arms_are_not_read_as_one_wrapping_pair(tmp_path):
-    """`(A) || (B)` opens and closes with a parenthesis without being wrapped by
-    one. Stripping those would hand the reader `A) || (B` and lose the split, so
-    the cron arm would vanish and the defect would go unreported."""
+    """`(A) || (B)` starts and ends with a parenthesis that does not wrap the whole.
+    Stripping those would lose the split and the cron arm."""
     body = COLLAPSING_JOB.replace(
         "    if: github.event_name == 'schedule' || github.event_name == 'pull_request'\n",
         "    if: (github.event_name == 'schedule') || (github.event_name == 'pull_request')\n",
@@ -182,9 +170,8 @@ def test_two_parenthesised_arms_are_not_read_as_one_wrapping_pair(tmp_path):
 
 
 def test_a_group_with_no_per_ref_key_is_out_of_scope(tmp_path):
-    """Moving a static workflow-level group down onto the expensive job is the
-    remedy check_static_concurrency prescribes, so flagging it would fire on
-    every application of the blessed fix."""
+    """check_static_concurrency prescribes a static group on the job, so this lint
+    must not flag it."""
     body = (
         "    runs-on: ubuntu-latest\n"
         "    concurrency:\n"
@@ -217,8 +204,7 @@ def test_a_workflow_level_group_is_not_this_lint(tmp_path):
 
 def test_a_merge_group_action_gate_does_not_exclude_the_merge_queue(tmp_path):
     """A merge-queue payload carries `action: checks_requested`, so that gate
-    admits `merge_group` — and the merge queue is the one place a run has no PR
-    number at all. Reading merge_group as actionless would drop the report."""
+    admits `merge_group`, where a run has no PR number."""
     events = "  pull_request:\n  merge_group:\n"
     body = COLLAPSING_JOB.replace(
         "    if: github.event_name == 'schedule' || github.event_name == 'pull_request'\n",
@@ -277,9 +263,7 @@ def test_a_reasoned_annotation_suppresses(tmp_path, where):
 
 
 def test_an_annotation_inside_a_quoted_scalar_does_not_suppress(tmp_path):
-    """YAML reads `#` inside a quoted scalar as data, so this is a job name that
-    happens to mention the token. Honouring it would let any job silence the
-    lint through a string value nobody reads as a directive."""
+    """YAML reads `#` inside a quoted scalar as data, so this is only a job name."""
     job = (
         '  sweep:\n    name: "# collapsing-group-ok: an example in the docs"\n'
         + COLLAPSING_JOB

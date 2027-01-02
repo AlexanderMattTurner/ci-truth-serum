@@ -15,8 +15,6 @@ def _wf(body: str) -> str:
 
 
 # ── has_decide_gate / has_always_reporter ────────────────────────────────
-# The required-check-shape probes shared by check_always_reporter and
-# check_concurrency; unit-tested here where they live.
 
 
 @pytest.mark.parametrize(
@@ -40,8 +38,7 @@ def test_has_decide_gate(jobs: dict, expected: bool) -> None:
         # The ${{ }} wrapper is evaluated identically by GitHub — a reporter.
         ({"reporter": {"if": "${{ always() }}"}}, True),
         ({"work": {"if": "needs.decide.outputs.run == 'true'"}}, False),
-        # A compound condition does not always run, so it is no reporter — even
-        # when wrapped. This stays excluded by design.
+        # A compound condition does not always run, so it is no reporter.
         ({"job": {"if": "always() && some.condition"}}, False),
         ({"job": {"if": "${{ always() && some.condition }}"}}, False),
         ({"odd": "scalar"}, False),  # non-dict job config is skipped
@@ -79,9 +76,8 @@ def test_is_always_reporter(if_value: str, expected: bool) -> None:
             "always() && (needs.a.result != 'success' || needs.b.result != 'success')",
             True,
         ),
-        # Unparenthesized disjuncts are still fail-closed: `&&` binds tighter
-        # than `||`, and always() is constant true, so the job runs exactly
-        # when some gate did not succeed.
+        # `&&` binds tighter than `||`, and always() is constant true, so this job
+        # runs exactly when some gate did not succeed.
         (
             "always() && needs.a.result != 'success' || needs.b.result != 'success'",
             True,
@@ -125,8 +121,7 @@ def test_has_fail_closed_twin(jobs: dict, expected: bool) -> None:
 
 
 # ── twin gate-name awareness ─────────────────────────────────────────────
-# The `if:` shape says WHEN a twin runs and nothing about WHICH gates it covers.
-# These are the fail-opens that shape alone accepts.
+# The `if:` shape says WHEN a twin runs, not WHICH gates it covers.
 
 
 @pytest.mark.parametrize(
@@ -138,8 +133,7 @@ def test_has_fail_closed_twin(jobs: dict, expected: bool) -> None:
             {"decide-docs": {"uses": "./.github/workflows/decide-reusable.yaml"}},
             {"decide-docs"},
         ),
-        # The expression names the gate `decide` even with no job by that name,
-        # which is what makes a twin pointed at a missing job visible.
+        # The expression names the gate `decide` even with no job by that name.
         ({"work": {"if": "needs.decide.outputs.run == 'true'"}}, {"decide"}),
         ({"build": {"runs-on": "ubuntu-latest"}}, set()),
         ({"odd": "scalar"}, set()),
@@ -207,8 +201,8 @@ def test_is_fail_closed_twin_against_gate_names(
 
 
 def test_has_fail_closed_twin_requires_the_gate_in_needs() -> None:
-    # `needs.decide.result` reads as empty in a job that does not depend on
-    # `decide`, so the disjunct never fires and the twin never runs.
+    # `needs.decide.result` is empty in a job that does not `needs:` `decide`, so the
+    # twin never runs.
     twin = {"if": "always() && needs.decide.result != 'success'"}
     assert required.has_fail_closed_twin({"twin": twin}, {"decide"}) is False
     assert required.has_fail_closed_twin(
@@ -237,9 +231,8 @@ def test_has_fail_closed_twin_requires_the_gate_in_needs() -> None:
             },
             required.TWIN_SHAPE,
         ),
-        # A twin that protects nothing is no shape: it exits 0 on the run that
-        # needs it red, so reading it as one would have every caller defend a
-        # required check this workflow does not have.
+        # A twin that protects nothing is no shape: it stays green on the run that
+        # needs it red.
         (
             {
                 "decide": {"uses": "./.github/workflows/decide-reusable.yaml"},
@@ -293,8 +286,8 @@ def test_last_run_step(cfg: dict, expected: str | None) -> None:
         ("bash", True),
         ("bash --noprofile --norc -eo pipefail {0}", True),
         ("bash -e {0}", True),
-        # `-c` makes bash run the command string that follows and leaves the
-        # step's own script as `$0`, so the script never executes.
+        # `-c` runs the command string that follows, so the step's own script is only
+        # `$0` and never runs.
         ("bash -c true {0}", False),
         ("bash -ec true {0}", False),
         # A long option is not the short `-c`, whatever letters it spells.
@@ -330,8 +323,7 @@ def test_step_always_runs(step: dict, expected: bool) -> None:
         ("false", False),
         ("False", False),
         (True, True),
-        # No offline check can resolve an expression, so it is refused rather
-        # than accepted on a guess about what it evaluates to.
+        # No offline check can resolve an expression, so it counts as true.
         ("${{ github.event_name == 'push' }}", True),
     ],
 )
@@ -348,26 +340,19 @@ def test_continues_on_error(value: object, expected: bool) -> None:
         ("( exit 1 )", True),
         # `&&` short-circuits to the left status on failure, so both paths fail.
         ("echo a && exit 1", True),
-        # A script that redefines the command this analysis reads as an
-        # unconditional failure is no longer read that way.
+        # The script redefines the command, so it is no longer a sure failure.
         ("false() { return 0; }\nfalse && echo reached", False),
         ("exit() { return 0; }\nexit 1", False),
-        # A definition one level down still takes effect at call time, which is
-        # why the scan is not scoped to the top-level statements.
+        # A nested definition still takes effect at call time.
         ("f() { false() { return 0; }; }\nfalse", False),
-        # A `( … )` subshell forks, so its definition cannot reach the `exit 1`
-        # that follows it.
+        # A `( … )` subshell forks, so its definition cannot reach the `exit 1`.
         ("( exit() { return 0; }; true )\nexit 1", True),
-        # Inside that same subshell the definition DOES reach, so the subshell
-        # is not read as an unconditional failure.
+        # Inside that same subshell the definition DOES reach it.
         ("( exit() { return 0; }; exit 1 )", False),
-        # A left operand that ALWAYS fails decides the list on its own: the right
-        # one never runs, and the status is the left one's.
+        # The left side always fails, so the right side never runs.
         ("false && echo unreachable", True),
         ("exit 1 && true", True),
-        # `||` runs the right side ONLY when the left failed — `echo` succeeds,
-        # so this whole script exits 0. A regex cannot separate it from the line
-        # above; the grammar can.
+        # `||` runs the right side ONLY when the left fails, so this script exits 0.
         ("echo a || exit 1", False),
         ("false || exit 1", True),
         ('echo "the gate failed"', False),
@@ -375,9 +360,8 @@ def test_continues_on_error(value: object, expected: bool) -> None:
         ("exit", False),  # bare exit re-raises the previous status
         ("exit 256", False),  # wraps to 0
         ('echo "exit 1"', False),  # a string a command prints, not a command
-        # A `${{ … }}` span is GitHub syntax, not bash. tree-sitter drops nodes
-        # for the REST of the input once it hits one, so an un-neutralized
-        # expression on line 1 used to hide this `exit 1` on line 2.
+        # `${{ … }}` is GitHub syntax, not bash. tree-sitter drops nodes for the REST
+        # of the input after one, so the reader must neutralize it.
         ('echo "${{ github.sha }} gate failed"\nexit 1', True),
         ("exit ${{ env.CODE }}", False),  # a computed status is no fixed failure
         ("", False),
@@ -392,8 +376,7 @@ def test_classification_text_empty_block_is_empty() -> None:
 
 
 def test_classification_text_only_key_line_when_no_children() -> None:
-    """The key line is eligible, and it carries no comment, so it reads blank.
-    What comes back is the COMMENTS on the eligible lines, not the lines."""
+    """The view returns the COMMENTS on the eligible lines, and this line has none."""
     assert required._classification_text("  solo:").strip() == ""
 
 
@@ -405,8 +388,7 @@ def test_classification_text_keeps_a_comment_and_its_column() -> None:
 
 
 def test_classification_text_blanks_a_marker_inside_a_quoted_value() -> None:
-    """A `#` inside a scalar is content an author controls. Reading the raw line
-    let `name: "# required-check: true"` classify the job."""
+    """A `#` inside a scalar is content, so it must not classify the job."""
     block = '  gate:\n    name: "# required-check: true"\n'
     assert required._classification_text(block).strip() == ""
 
@@ -466,9 +448,8 @@ def test_matrix_include_appends_when_no_axis_match() -> None:
 
 
 def test_matrix_multi_axis_exclude_then_include_extends_every_match() -> None:
-    # exclude drops one product row; the include's axis key (`a: 2`) matches the
-    # two surviving `a==2` rows and extends BOTH (the extendable-loop), never
-    # appending a duplicate — pins the exact GitHub-scheduled set.
+    # `exclude` drops one product row. The include matches the two surviving `a==2`
+    # rows and extends BOTH, as GitHub does, with no appended duplicate.
     assert required.matrix_combinations(
         {
             "a": [1, 2],
@@ -529,8 +510,8 @@ def test_matrix_value_equal_keeps_booleans_apart_from_numbers(
 
 
 def test_matrix_include_number_does_not_extend_a_boolean_combo() -> None:
-    # Python's `True == 1` would extend the `flag: true` combo and overwrite
-    # its value with 1. GitHub keeps them apart and appends a new combo.
+    # Python's `True == 1` would extend the `flag: true` combo. GitHub keeps the two
+    # apart and appends a new combo.
     assert required.matrix_combinations(
         {"flag": [True, False], "include": [{"flag": 1, "x": "y"}]}
     ) == [{"flag": True}, {"flag": False}, {"flag": 1, "x": "y"}]
@@ -585,12 +566,8 @@ def test_expand_name_two_refs_one_axis() -> None:
 
 
 def test_expand_name_ref_is_a_strict_subset_of_the_matrix_axes() -> None:
-    # The name references only `arch`, but the matrix also varies `os`. The combo
-    # filter must accept any combo whose keys are a SUPERSET of the refs (refs <=
-    # keys), then dedup once `os` is substituted away -- yielding one context per
-    # distinct arch. Pins the `refs <= keys` subset test against the `refs == keys`
-    # mutant, which would demand an exact key match and drop every combo (the combo
-    # always carries the extra `os` key), collapsing the result to [].
+    # The name references only `arch`, but every combo also carries `os`. This kills
+    # the mutant that turns the `refs <= keys` test into `refs == keys`.
     name = "Build (${{ matrix.arch }})"
     matrix = {"arch": ["amd64", "arm64"], "os": ["linux", "mac"]}
     assert required.expand_name(name, matrix) == ["Build (amd64)", "Build (arm64)"]
@@ -610,10 +587,8 @@ def test_expand_name_ref_is_a_strict_subset_of_the_matrix_axes() -> None:
 def test_expand_name_renders_values_as_github_does(
     values: list, expected: list[str]
 ) -> None:
-    # GitHub writes a YAML boolean as `true`, a null as an empty string, and
-    # 1.0 as `1`; Python's str() writes `True`, `None`, and `1.0`.
-    # The int and str cases pin that only a real bool is rewritten, and the
-    # mixed axis pins that `True` and `1` stay two distinct names.
+    # GitHub writes a YAML boolean as `true`, a null as an empty string, and 1.0 as
+    # `1`. In the mixed axis, `True` and `1` stay two distinct names.
     name = "Test (${{ matrix.flag }})"
     assert required.expand_name(name, {"flag": values}) == expected
 
@@ -630,8 +605,7 @@ def test_required_check_contexts_jobs_not_a_mapping() -> None:
 
 
 def test_required_check_contexts_reads_marker_from_any_job_not_just_reporters() -> None:
-    # A cheap always-run linter (no `if: always()`) still produces a required
-    # check — the marker is read from EVERY job, the apply-side semantics.
+    # The marker is read from EVERY job, with or without `if: always()`.
     text = _wf(
         """\
         jobs:

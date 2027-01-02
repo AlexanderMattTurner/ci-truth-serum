@@ -1,9 +1,5 @@
-"""Tests for ci_truth_serum/check_main_push.py — the lint that refuses a shell
-``git push`` whose destination is a protected branch.
-
-Drives ``violations()`` and ``workflow_violations()`` directly so each rule is
-asserted alone, then drives ``main()`` over real files for the CLI contract.
-"""
+"""Tests for ci_truth_serum/check_main_push.py, the lint that refuses a shell
+``git push`` whose destination is a protected branch."""
 
 import pytest
 
@@ -26,8 +22,7 @@ mod = load_hook("check_main_push.py", "check_main_push")
         "git push origin :main",
         # The second default protected branch.
         "git push origin HEAD:master",
-        # A continued push is ONE command, so the refspec two lines down belongs
-        # to the `git push` on the first.
+        # A continued push is ONE command.
         "git push --no-verify \\\n  origin \\\n  HEAD:main",
         # A wrapper in front does not change what git does.
         "sudo git push origin main",
@@ -41,9 +36,7 @@ mod = load_hook("check_main_push.py", "check_main_push")
         "git push $(remote_name) main",
         # A push option's value is skipped, and the refspec after it still reads.
         "git push -o ci.skip origin main",
-        # git consumes the word after `--recurse-submodules`, so `origin` is its
-        # value and `HEAD:main` the first positional word, read as the remote.
-        # The refspec after the remote still reads.
+        # `--recurse-submodules` takes `on-demand` as its value.
         "git push --recurse-submodules on-demand origin HEAD:main",
         # Inside a substitution, a condition, or a pipeline it still runs.
         'out="$(git push origin HEAD:main 2>&1)"',
@@ -77,8 +70,7 @@ def test_fires_on_a_push_to_a_protected_branch(text: str) -> None:
         "git push origin '^main'",
         # A push option's VALUE is not a refspec.
         "git push origin -o main topic",
-        # With `--repo`, git still reads the first positional word as the remote
-        # (`git push --repo origin HEAD:main` fails: `HEAD:main` is no remote).
+        # With `--repo`, git still reads the first positional word as the remote.
         "git push --repo origin HEAD:main",
         # Other git verbs reach main without writing it.
         "git fetch origin main",
@@ -116,7 +108,7 @@ def test_a_heredoc_body_naming_the_push_is_text() -> None:
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        # The comment block directly above counts, even when it wraps.
+        # The comment block directly above counts when it wraps.
         (
             "# main-push-ok: the release\n# reads it off main\ngit push origin main\n",
             [],
@@ -267,8 +259,7 @@ def test_main_refuses_an_empty_file_list(capsys) -> None:
 
 
 def test_a_flagged_pwsh_step_can_carry_its_opt_out() -> None:
-    """Findings come from every `run:` value, so the markers must too: a push
-    from a `pwsh` step is flagged, and its author's comment beside it clears it."""
+    """A push in a `pwsh` step is flagged, so a comment beside it must clear it."""
     step = "steps:\n  - shell: pwsh\n    run: |\n      git push origin main{}\n"
     assert mod.workflow_violations(step.format("")) == [4]
     assert mod.workflow_violations(step.format("  # main-push-ok: release job")) == []

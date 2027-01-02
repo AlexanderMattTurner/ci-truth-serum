@@ -167,13 +167,10 @@ def test_a_target_outside_the_repository_is_left_alone(
 def test_a_link_whose_path_holds_a_blank_is_judged_on_its_exact_path(
     empty_git_repo: Path, copy_script, blank: str
 ) -> None:
-    """The index splits mode, hash and path on blanks, so a blank in the path is
-    where a field split goes wrong. Plain `git ls-files -s` also quotes a path
-    that holds a tab or a newline, and a script that reads it reports `"a\\tb"`
-    rather than the link. Both the link's directory and its own name hold the
-    blank, so the `..` join runs on the exact path too: a join that stops at a
-    newline resolves `tools`, which no rule ignores, and the finding is lost.
-    The target ends in the blank, because `$(…)` strips a trailing newline."""
+    """A blank in the path must not split a field or stop the `..` join.
+
+    Plain `git ls-files -s` also quotes a path that holds a tab or a newline. The
+    target ends in the blank, because `$(…)` strips a trailing newline."""
     link_at = f"tools{blank}dir/link{blank}name"
     target = f"../node_modules/pkg/bin.js{blank}"
     _ignored_tree(empty_git_repo, link_at, target)

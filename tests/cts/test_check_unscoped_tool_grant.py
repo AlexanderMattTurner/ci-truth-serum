@@ -143,12 +143,9 @@ def test_a_two_slash_absolute_path_is_accepted(tmp_path):
 
 
 def test_a_single_slash_path_is_deliberately_not_flagged(tmp_path):
-    """A single leading slash is NOT a broken rule — it anchors the pattern at the
-    CLI's own working directory, which is a working (if easily mistaken) meaning:
-    against CLI 2.1.220, `Edit(/f.txt)` permitted an edit of `<cwd>/f.txt`. Only an
-    author who MEANT a filesystem-absolute path is bitten, and nothing in the text
-    distinguishes the two intents — so the two-slash requirement is stated in the
-    message rather than guessed at by a detector."""
+    """A single leading slash anchors the pattern at the CLI's own working directory,
+    so it is a working rule. Nothing in the text shows that an author meant a
+    filesystem-absolute path, so the lint's message states the two-slash form."""
     assert (
         _verdict(tmp_path, _run_wf('--allowedTools "Read(/src/**),Edit(/src/**)"'))
         == []

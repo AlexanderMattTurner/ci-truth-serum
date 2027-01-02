@@ -1,20 +1,8 @@
 """Every exported hook must have a README row, and every row a real hook.
 
-The bug class this pins closed: `check-frozen-head-sha` and
-`check-cancellable-required-check` both shipped in `.pre-commit-hooks.yaml`
-and appeared in no README table at all. A consumer reading the README to
-decide what to enable could not learn they existed, and the omission was
-silent for as long as nobody hand-audited the two lists. Adding a hook and
-forgetting its row is the natural way to write that bug, because the manifest
-entry is what makes the hook work and the row is what makes it known.
-
-The reverse direction is the same defect mirrored: a row naming a hook the
-manifest no longer exports sends a consumer to add an `- id:` that fails at
+Without its row, no consumer learns that a hook exists. A row for a hook that the
+manifest does not export sends a consumer to add an `- id:` that fails at
 `pre-commit install-hooks`.
-
-The tier aggregates (`check-tier1`, `check-tier2`, `check-extras`) are
-excluded. They are not individual checks, and the README documents them in the
-"Enable a whole tier with one id" section rather than as table rows.
 """
 
 import re
@@ -24,10 +12,8 @@ import yaml
 
 from tests._helpers import REPO_ROOT
 
-# A hook id in the first column of a README table row: `| `check-foo` | … |`.
 _README_ROW = re.compile(r"^\|\s*`(?P<hook>check-[\w-]+)`", re.MULTILINE)
-# The aggregates: one id per tier, plus the tag/tier selector. Each runs other
-# checks rather than being one, so each is documented in prose, not as a row.
+# Each runs other checks, so the README documents it in prose, not as a row.
 AGGREGATES = frozenset({"check-tier1", "check-tier2", "check-extras", "check-select"})
 
 
@@ -49,8 +35,7 @@ def _documented_hooks() -> set[str]:
 )
 def test_every_exported_hook_has_a_readme_row() -> None:
     exported, documented = _exported_hooks(), _documented_hooks()
-    # Non-vacuity: both sides must be populated, or an empty regex match (a
-    # changed table format) would satisfy the subset test for the wrong reason.
+    # Non-vacuity: a changed table format could leave either side empty.
     assert len(exported) > 20, f"only {len(exported)} exported hooks — parse broke?"
     assert len(documented) > 20, f"only {len(documented)} README rows — parse broke?"
     assert exported - documented == set(), (
@@ -70,8 +55,7 @@ def test_every_readme_row_names_an_exported_hook() -> None:
 
 
 def test_the_row_matcher_reads_a_real_table_row() -> None:
-    """Non-vacuity for the matcher itself: it must accept the shipped row shape
-    and reject a hook id merely mentioned in prose or in the usage YAML."""
+    """Non-vacuity: the matcher accepts a row, and rejects an id in prose or YAML."""
     assert _README_ROW.findall("| `check-job-timeout` | Catches a job … |") == [
         "check-job-timeout"
     ]

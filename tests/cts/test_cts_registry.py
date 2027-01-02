@@ -1,10 +1,7 @@
-"""Tests for ci_truth_serum/_cts_registry.py — the metadata SSOT that says which
-checks this pack ships, what tier each sits in, and what each one is about.
+"""Tests for ci_truth_serum/_cts_registry.py, the metadata SSOT for the checks this pack
+ships: their tiers and their topic tags.
 
-The contract tests pin the registry to the two surfaces that must agree with it:
-`.pre-commit-hooks.yaml` (every tagged check has a hook id, and its primary tag
-agrees with the category its `name:` prefix declares) and the README (every tag
-in the vocabulary is documented). A tag nobody documents is a tag nobody selects.
+The contract tests pin the registry to `.pre-commit-hooks.yaml` and to the README.
 """
 
 import yaml
@@ -18,9 +15,8 @@ MANIFEST = yaml.safe_load(
 )
 README = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
 
-# The category a hook's `name:` prefix declares, mapped to the tag that says the
-# same thing. `opinionated` and `extra` name a tier, not a topic, so they are
-# absent: those hooks carry whatever topic tags apply.
+# The tag that matches each `name:` prefix. `opinionated` and `extra` name a tier, not
+# a topic, so they are absent.
 PREFIX_TAG = {
     "honesty": "honesty",
     "identity": "supply-chain",
@@ -61,9 +57,7 @@ def test_every_registered_check_has_a_hook_in_the_manifest():
 
 
 def test_the_name_prefix_and_the_tag_agree():
-    """The manifest states each check's category in prose, in its `name:`. The
-    registry states it as a tag. A check whose two statements disagree is the
-    drift this test exists to catch."""
+    """The manifest's `name:` prefix and the registry's tag state the same category."""
     by_id = {c.hook_id: c for c in reg.CHECKS}
     checked = 0
     for hook in MANIFEST:
@@ -73,8 +67,7 @@ def test_the_name_prefix_and_the_tag_agree():
             continue
         assert PREFIX_TAG[prefix] in check.tags, hook["id"]
         checked += 1
-    # Non-vacuity: those three prefixes are exactly the Tier 1 hooks, so the
-    # loop must have judged every one of them.
+    # Non-vacuity: those three prefixes are exactly the Tier 1 hooks.
     assert checked == len(reg.TIERS["1"])
 
 
@@ -95,8 +88,7 @@ def test_by_tag_returns_the_carriers_only():
 
 
 def test_a_check_can_carry_several_tags():
-    """Tags are a multi-label axis; a single-label one would force
-    check_token_fallback to choose between secrets and security."""
+    """Tags are multi-label, so check_token_fallback is both secrets and security."""
     token = next(c for c in reg.CHECKS if c.module == "check_token_fallback")
     assert {"secrets", "security"} <= token.tags
 

@@ -1,18 +1,11 @@
-"""SSOT obligation gate: every hook that parses untrusted input MUST be exercised
-by at least one property/fuzz suite.
+"""Every hook that parses untrusted input MUST have at least one property/fuzz suite.
 
-This is the same discipline as agent-input-sanitizer's fuzz-coverage gate, ported
-to Python: line coverage can be 100% while a passthrough bug ships (a parser runs
-the line without violating any *asserted* invariant), so a percentage cannot catch
-"this parser has no crash-resistance test". Requiring a named fuzz target per
-input-parsing hook can.
+Line coverage cannot show this: a parser can run every line with no
+crash-resistance test.
 
-Non-vacuity (CLAUDE.md): the gate enumerates the required modules as an explicit
-set and asserts (a) the set is non-empty, (b) it exactly matches the live set of
-hooks that read external input (so a NEW input-parsing hook fails this test until
-fuzzed), and (c) at least one real ``@given``-driven suite exists. A negative
-"module X is referenced" assertion is paired with the positive "fuzz suites were
-discovered" marker so it can never pass because discovery silently found nothing.
+The gate enumerates the required modules. It asserts that the set is non-empty, that
+it matches the live input-parsing hooks, and that discovery found a real ``@given``
+suite.
 """
 
 import re
@@ -30,16 +23,9 @@ REPO_ROOT = Path(
 HOOKS_DIR = REPO_ROOT / "ci_truth_serum"
 FUZZ_DIR = REPO_ROOT / "tests" / "cts"
 
-# Every hook that ingests external/untrusted input (file text, parsed YAML, a CLI
-# command line) and so owes a property/fuzz target. Keyed by module stem; the
-# value is the public symbol a fuzz suite must reference.
-#
-# Intentionally EXCLUDED (documented so each omission is a choice, not a miss):
-#   - run_tier, sync_required_checks, sync_merge_queue: orchestrators. run_tier
-#     dispatches argv to other hooks (each fuzzed on its own); the two sync tools
-#     are network/REST plumbing, and the only parser of the first,
-#     tree_required_contexts (in _cts_required_checks), IS fuzzed in test_fuzz_parsers.
-#   - check_absolute_symlinks.sh: a shell hook, not a Python parser.
+# Each hook that reads external input, by module stem, and the public symbol that a
+# fuzz suite must reference. `_NON_PARSER_HOOKS` holds the excluded modules. The glob
+# reads only `*.py`, so the shell hook check-absolute-symlinks.sh is out of scope.
 FUZZ_REQUIRED = {
     "_cts_bash_ast": "parse",
     "_cts_js_ast": "parse",
@@ -175,16 +161,11 @@ FUZZ_REQUIRED = {
     "_cts_machine_installs": "machine_installs",
 }
 
-# Hooks that take only argv-of-paths / orchestrate and are deliberately not in the
-# required set. Listed so the "exactly covers the live hooks" check below can
-# subtract them and prove the required set is exhaustive over real parsers.
-# ``_version`` is not a hook at all: it hands the build backend this repo's own
-# package.json version, and a malformed first-party manifest must crash the build
-# rather than be tolerated, so it has no untrusted-input surface to fuzz.
-# Orchestrators, not input parsers: each drives the GitHub REST API or dispatches
-# other hooks, so there is no attacker-shaped text for a property to fuzz.
-# ``_cts_registry`` is data, not a parser: it declares which checks ship, in which
-# tier, with which tags, and it reads no input at all.
+# Modules with no untrusted input to fuzz. Most drive the GitHub REST API or dispatch
+# other hooks. ``_cts_registry`` is data. ``_version`` reads this repo's own
+# package.json, where a malformed manifest must crash the build.
+# `tree_required_contexts`, which sync_required_checks uses, is fuzzed in
+# test_fuzz_parsers.
 _NON_PARSER_HOOKS = {
     "run_tier",
     "run_selection",
@@ -200,9 +181,8 @@ _NON_PARSER_HOOKS = {
 
 
 def _strip_comments(source: str) -> str:
-    """Drop import lines and comments so a name only counts when it appears in
-    actual test code -- a name in an ``import`` or a comment is NOT evidence that a
-    property exercises it (mirrors the JS gate's stripImportsAndComments)."""
+    """Drop import lines and comments, because a name there is NOT evidence that a
+    property exercises it."""
     out_lines = []
     for line in source.splitlines():
         if re.match(r"\s*(?:from|import)\b", line):
@@ -212,10 +192,10 @@ def _strip_comments(source: str) -> str:
 
 
 def _fuzz_suites() -> list[tuple[str, str]]:
-    """(filename, comment-stripped source) for every test file that actually drives
-    Hypothesis -- discovered by the ``@given(`` sentinel, not by filename, so a
-    renamed suite is still found. This gate file is excluded: it names every
-    required symbol as a string literal, so scanning it would pass vacuously."""
+    """(filename, comment-stripped source) for every test file that holds ``@given(``.
+
+    This gate file is excluded: it names every required symbol as a string literal,
+    so a scan of it would pass vacuously."""
     suites = []
     for path in sorted(FUZZ_DIR.glob("test_*.py")):
         if path.name == Path(__file__).name:
@@ -230,16 +210,12 @@ SUITES = _fuzz_suites()
 
 
 def test_gate_is_not_vacuous() -> None:
-    # If discovery found no @given suites, every "is referenced" check below would
-    # pass for the wrong reason. Pin both sides so the gate cannot pass empty.
     assert SUITES, "no @given fuzz suites discovered -- the gate would be vacuous"
     assert FUZZ_REQUIRED, "FUZZ_REQUIRED is empty -- nothing would be enforced"
 
 
 def test_required_set_exactly_covers_live_input_parsing_hooks() -> None:
-    # SSOT contract: the enumerated required set must match the live hooks on disk
-    # (minus the documented non-parser orchestrators). A new check_*.py that reads
-    # input fails here until added to FUZZ_REQUIRED and given a fuzz suite.
+    # A new module that reads input fails here until FUZZ_REQUIRED lists it.
     live = {p.stem for p in HOOKS_DIR.glob("*.py") if p.stem not in _NON_PARSER_HOOKS}
     assert set(FUZZ_REQUIRED) == live, (
         "FUZZ_REQUIRED drifted from the live hooks: "
@@ -249,8 +225,7 @@ def test_required_set_exactly_covers_live_input_parsing_hooks() -> None:
 
 
 def test_every_required_symbol_is_a_real_module_member() -> None:
-    # A stale entry (module/symbol renamed away) must fail loudly rather than be
-    # silently satisfied by a string-literal match in some unrelated test.
+    # A string-literal match in an unrelated test must not satisfy a stale entry.
     import importlib.util
 
     for stem, symbol in FUZZ_REQUIRED.items():
@@ -264,11 +239,8 @@ def test_every_required_symbol_is_a_real_module_member() -> None:
 
 
 def test_non_parser_hooks_expose_no_fuzzable_parser_symbol() -> None:
-    # The positive half of the exemption. REQUIRED (above) is disk-derived and
-    # reddens for a new parser, but nothing proved _NON_PARSER_HOOKS members truly
-    # lack a parser -- a real `violations()` mis-filed here would turn the gate
-    # green with no fuzz suite ever written. Reuse FUZZ_REQUIRED's own symbol set
-    # so the two halves cannot drift apart.
+    # A real parser in _NON_PARSER_HOOKS would make the gate green with no fuzz suite.
+    # FUZZ_REQUIRED supplies the symbols, so the two halves cannot drift apart.
     import importlib.util
 
     parser_symbols = set(FUZZ_REQUIRED.values())
@@ -279,10 +251,8 @@ def test_non_parser_hooks_expose_no_fuzzable_parser_symbol() -> None:
         assert spec and spec.loader
         loaded = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(loaded)
-        # Only symbols DEFINED in this module count -- an imported helper (e.g.
-        # sync_required_checks importing _cts_required_checks.required_check_contexts) keeps
-        # its origin module's __module__ and is fuzzed under that module's own
-        # entry, not this one.
+        # Only symbols DEFINED here count. An imported helper keeps its origin's
+        # __module__ and is fuzzed under that module's own entry.
         own_symbols = {
             name
             for name, value in vars(loaded).items()
@@ -298,15 +268,10 @@ def test_non_parser_hooks_expose_no_fuzzable_parser_symbol() -> None:
 
 def test_every_input_parsing_hook_has_a_fuzz_suite() -> None:
     for stem, symbol in FUZZ_REQUIRED.items():
-        # The module must be loaded by a fuzz suite (its name appears) AND its
-        # required parser symbol must be referenced there -- both, so importing a
-        # module without driving its parser does not satisfy the obligation.
         module_hits = [name for name, code in SUITES if stem in code]
         symbol_re = re.compile(rf"\b{re.escape(symbol)}\b")
-        # Intersect: the symbol must be referenced in a suite that ALSO loads this
-        # module. Otherwise a symbol shared across parsers (e.g. `check_file`) is
-        # satisfied by some *other* module's suite, and this module could ship with
-        # its parser undriven while the obligation reads as met.
+        # The symbol must appear in a suite that ALSO loads this module. Otherwise
+        # another module's suite satisfies a shared name such as `check_file`.
         symbol_hits = [
             name for name, code in SUITES if stem in code and symbol_re.search(code)
         ]
